@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 006d97038f9005da24c84004f25187c7ded51c76
-worktree_fingerprint: 224f3e318998510d4b1ed1ca775217381084fd16b13db8d18ee0a396440f3106
+git_head: 6e4d21769ebb7a959c0fd15f89c490af3e04c3b4
+worktree_fingerprint: 89062a0a8abdddc5b29930a36db070cbab57e4155ad6c1e24c78c07fc179b3cf
 db_head: c4a1d2e8f903
-last_verified_at: 2026-12-10T12:27:06.496275+00:00
+last_verified_at: 2026-12-10T12:27:17.547209+00:00
 -->
 
 ## 1. 项目目标
@@ -113,7 +113,7 @@ uv build
 ## 15. 最近 Git 基线
 
 ```text
-006d970 chore: establish Phase 1B baseline
+6e4d217 feat: add project development harness and quality gates
 ```
 
 ## 16. 重要变更文件
