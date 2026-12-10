@@ -1,0 +1,79 @@
+# EvalHub 项目级开发约束
+
+## 架构原则
+
+1. Engine First：核心评测引擎不得依赖 FastAPI、SQLAlchemy、Celery、Redis、Ragas、DeepEval 或前端。
+2. RAG、Agent、Agentic RAG 和通用 LLM 共用 `Runner`、`Trial`、`ExecutionResult`、`EvaluationBatch`、`EvaluationResult`、`Score`。
+3. `TargetAdapter` 只能接收 `TargetInput` 和运行时依赖，不得接收完整 `TestCase`、黄金答案、标准上下文或预期终态。
+4. 评测专用数据放入 `EvaluationContext`，只传给 Evaluator/Judge。
+5. `ExecutionResult` 提交后不可变；重新评分不得重新调用 Target，不得覆盖旧 `EvaluationBatch`/`Score`。
+6. Agent 默认使用隔离 Mock 环境，以业务终态和确定性规则为核心，不把最终文字回答作为唯一完成标准。
+7. 不把单一参考轨迹当唯一正确路径，除非协议显式声明。
+8. 不宣称 Exactly Once 外部调用；依靠幂等键、租约、fencing token 和补偿机制实现可恢复的至少一次处理。
+9. 可序列化 Pydantic DTO 与运行时对象（EnvironmentHandle、HTTP Client、ArtifactWriter）必须分离。
+10. 第三方评测库只能作为可选依赖或独立插件；未安装时核心确定性指标仍须完整运行。
+11. PostgreSQL 是正式任务、原始结果和评分账本；Redis/Celery Result Backend 不得作为事实源。
+12. Run、Trial、OutboxEvent 和幂等记录必须在同一数据库事务中提交。
+13. Claim、Lease、Heartbeat、Fencing 和状态更新必须使用 PostgreSQL 事务与约束，不使用进程内锁冒充分布式控制。
+14. API Route 只做校验、权限、服务调用和序列化；不得复制 Runner、Claim 或评分逻辑。
+15. 密钥只能通过 `env://`/`secret://` SecretRef 解析；Target/Judge 配置不得接受明文凭据。
+16. 全局 Target Host Allowlist 是上界，TargetVersion 配置只能收窄，不能扩张。
+
+## 状态与错误语义
+
+- 任务失败、Target 执行失败、平台基础设施失败、Evaluator 错误、Judge 错误、指标不适用、数据缺失、取消必须分别建模。
+- 正常空检索不是执行异常；有标准证据时是真实零分。
+- 未采集字段与已采集但为空必须区分。
+- Judge 非法 JSON、超时、Schema 错误不得转为零分。
+- 必需指标缺失时，Run 为评测不完整，不得通过门禁。
+- 自动重试不得把真实业务失败改写成成功。
+
+## 目录边界
+
+- `src/evalhub/domain/`：Pydantic DTO、枚举、纯领域逻辑。
+- `src/evalhub/protocols/`：Target、Evaluator、Judge、Collector、Aggregator、Environment、Repository 协议。
+- `src/evalhub/runner/`：统一执行、认领、重试、超时、评分和聚合。
+- `src/evalhub/adapters/`：Configurable HTTP、Python Function、Offline Result。
+- `src/evalhub/evaluators/`：确定性指标和 Judge 指标。
+- `src/evalhub/judges/`：OpenAI-compatible JudgeProvider。
+- `src/evalhub/environments/`：Mock 环境和状态验证。
+- `src/evalhub/repositories/`：内存/文件 MVP Repository。
+- `src/evalhub/persistence/`：SQLAlchemy 模型、PostgreSQL Repository、迁移配套代码。
+- `src/evalhub/services/`：应用服务与事务编排。
+- `src/evalhub/api/`：FastAPI 认证、Schema、路由和错误映射。
+- `src/evalhub/worker/`：Celery Task、Outbox Dispatcher、Recovery 和 Worker Runner 工厂。
+- `src/evalhub/demos/`：两个最小、真实可运行的 Demo。
+- `migrations/`：Alembic 迁移；已发布迁移不得原地改变语义，应追加新 revision。
+- `tests/unit/`、`tests/contract/`、`tests/integration/`：按测试规模分层。
+- `docs/`：设计与运行证据；Schema/状态变化必须同步更新文档。
+
+## 开发要求
+
+- 新行为先写失败测试，再写最小实现。
+- 每个逻辑增量后运行相关测试；提交前运行完整测试与 Ruff。
+- 外部输入、HTTP URL、Judge 输出和 Tool 参数均视为不可信数据。
+- 不在仓库、日志、异常或测试快照中写入真实密钥。
+- 不运行用户动态上传的 Python 代码；插件使用受控注册。
+- RAG/Agent Demo 必须通过同一 Runner 和同一结果协议执行。
+- 禁止硬编码评测分数；测试替身结果必须标记为确定性测试。
+- 不得用 SQLite 或纯 Mock 测试替代 PostgreSQL 并发、Fencing、Outbox 语义验证。
+- 不得宣称对外部 Target 实现 Exactly Once；只能保证受控数据库中的唯一有效提交和可恢复补偿。
+- Docker 不可用或凭据缺失时必须如实记录阻塞，不得伪造 Compose/E2E/真实模型通过。
+
+## 验证命令
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+uv lock --check
+uv build
+uv run evalhub --help
+uv run evalhub run-rag --state .evalhub/state.json
+uv run evalhub run-agent --state .evalhub/state.json
+uv run pytest -q -m postgres
+EVALHUB_E2E_BASE_URL=http://127.0.0.1:58000 \
+  uv run pytest -q -m e2e tests/e2e/test_phase1b_e2e.py -m e2e
+```
+
+真实模型测试仅在提供内部 OpenAI-compatible 配置时运行，并与离线确定性测试分开报告。

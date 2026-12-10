@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from evalhub.api.main import create_app
+from evalhub.config import settings
+from evalhub.persistence.db import create_database_engine, create_session_factory
+from evalhub.persistence.tables import Base
+
+DATABASE_URL = os.getenv(
+    "EVALHUB_TEST_DATABASE_URL",
+    "postgresql+psycopg://evalhub:evalhub_dev_password@127.0.0.1:55432/evalhub_test",
+)
+
+
+@pytest.fixture()
+def client():
+    try:
+        engine = create_database_engine(DATABASE_URL)
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"PostgreSQL unavailable: {exc}")
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    factory = create_session_factory(engine)
+    with TestClient(create_app(session_factory=factory)) as test_client:
+        yield test_client
+    engine.dispose()
+
+
+def create_project(client: TestClient) -> tuple[str, str]:
+    response = client.post(
+        "/api/v1/projects",
+        headers={"X-Admin-Token": settings.admin_token},
+        json={"name": f"api-project-{time.time_ns()}"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    return payload["id"], payload["token"]
+
+
+def auth_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.postgres
+def test_api_project_auth_pagination_and_hidden_context(client: TestClient) -> None:
+    project_id, token = create_project(client)
+    other_project_id, _other_token = create_project(client)
+
+    unauthorized = client.get(f"/api/v1/projects/{project_id}/datasets")
+    assert unauthorized.status_code == 401
+    assert unauthorized.json()["error"]["code"] == "UNAUTHORIZED"
+    cross_project = client.get(
+        f"/api/v1/projects/{other_project_id}/datasets",
+        headers=auth_headers(token),
+    )
+    assert cross_project.status_code == 403
+    assert cross_project.json()["error"]["code"] == "PROJECT_MISMATCH"
+    forbidden_admin = client.post(
+        "/api/v1/projects",
+        headers={"X-Admin-Token": "wrong"},
+        json={"name": "forbidden"},
+    )
+    assert forbidden_admin.status_code == 403
+
+    dataset = client.post(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=auth_headers(token),
+        json={"name": "rag-golden", "kind": "GOLDEN"},
+    )
+    assert dataset.status_code == 200
+    dataset_id = dataset.json()["id"]
+    record = {
+        "caseKey": "rag-1",
+        "caseType": "RAG",
+        "targetInput": {"query": "policy"},
+        "evaluationContext": {
+            "expected": {
+                "answer": "secret gold answer",
+                "evidence": [
+                    {
+                        "locator": {
+                            "documentId": "doc",
+                            "documentVersion": "v1",
+                            "chunkId": "chunk"
+                        }
+                    }
+                ],
+            }
+        },
+    }
+    imported = client.post(
+        f"/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/import",
+        headers=auth_headers(token),
+        files={"file": ("dataset.jsonl", json.dumps(record), "application/x-ndjson")},
+        data={"caseType": "RAG", "publish": "true"},
+    )
+    assert imported.status_code == 200, imported.text
+    version_id = imported.json()["id"]
+
+    detail = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/{version_id}",
+        headers=auth_headers(token),
+    )
+    assert detail.status_code == 200
+    assert "secret gold answer" not in detail.text
+    assert "evaluationContext" not in detail.text
+
+    page = client.get(
+        f"/api/v1/projects/{project_id}/datasets?page=1&pageSize=1",
+        headers=auth_headers(token),
+    )
+    assert page.status_code == 200
+    assert page.json()["pagination"]["pageSize"] == 1
+
+    target = client.post(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=auth_headers(token),
+        json={"name": "secret-target", "targetType": "RAG"},
+    ).json()
+    inline_target_secret = client.post(
+        f"/api/v1/projects/{project_id}/targets/{target['id']}/versions",
+        headers=auth_headers(token),
+        json={
+            "adapterName": "configurable-http",
+            "adapterConfig": {"api_key": "plaintext"},
+        },
+    )
+    assert inline_target_secret.status_code == 422
+
+    inline_judge_secret = client.post(
+        f"/api/v1/projects/{project_id}/judge-configs",
+        headers=auth_headers(token),
+        json={
+            "name": "bad-judge",
+            "model": "judge",
+            "promptTemplate": "answer={answer}",
+            "generationParams": {"api_key": "plaintext"},
+            "responseSchema": {"type": "object"},
+        },
+    )
+    assert inline_judge_secret.status_code == 422
+
+    judge = client.post(
+        f"/api/v1/projects/{project_id}/judge-configs",
+        headers=auth_headers(token),
+        json={
+            "name": "judge",
+            "model": "judge",
+            "promptTemplate": "answer={answer}",
+            "generationParams": {},
+            "responseSchema": {"type": "object"},
+        },
+    ).json()
+    judge_connection = client.post(
+        f"/api/v1/projects/{project_id}/judge-configs/{judge['id']}/connection-tests",
+        headers=auth_headers(token),
+    )
+    assert judge_connection.status_code == 200
+    assert judge_connection.json()["status"] == "NOT_CONFIGURED"
+
+
+@pytest.mark.postgres
+def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None:
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+    dataset = client.post(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=headers,
+        json={"name": "rag-api", "kind": "GOLDEN"},
+    ).json()
+    record = {
+        "caseKey": "rag-1",
+        "caseType": "RAG",
+        "targetInput": {"query": "退款期限"},
+        "evaluationContext": {
+            "expected": {
+                "evidence": [
+                    {
+                        "locator": {
+                            "documentId": "refund",
+                            "documentVersion": "v1",
+                            "chunkId": "refund#1"
+                        }
+                    }
+                ]
+            }
+        },
+    }
+    version = client.post(
+        f"/api/v1/projects/{project_id}/datasets/{dataset['id']}/versions/import",
+        headers=headers,
+        files={"file": ("dataset.jsonl", json.dumps(record), "application/x-ndjson")},
+        data={"caseType": "RAG", "publish": "true"},
+    ).json()
+    target = client.post(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=headers,
+        json={"name": "rag-target", "targetType": "RAG"},
+    ).json()
+    target_version = client.post(
+        f"/api/v1/projects/{project_id}/targets/{target['id']}/versions",
+        headers=headers,
+        json={
+            "adapterName": "deterministic-bm25-rag",
+            "adapterConfig": {},
+            "capabilities": ["RETRIEVAL"],
+            "publish": True,
+        },
+    ).json()
+    benchmark = client.post(
+        f"/api/v1/projects/{project_id}/benchmarks",
+        headers=headers,
+        json={"name": "rag-benchmark", "benchmarkType": "RAG"},
+    ).json()
+    benchmark_version = client.post(
+        f"/api/v1/projects/{project_id}/benchmarks/{benchmark['id']}/versions",
+        headers=headers,
+        json={
+            "datasetVersionId": version["id"],
+            "evaluatorNames": ["recall_at_k"],
+            "trialsPerCase": 1,
+            "thresholdPolicy": {"recall_at_k": 0.5},
+            "publish": True,
+        },
+    ).json()
+    run_body = {
+        "name": "rag-run",
+        "benchmarkVersionId": benchmark_version["id"],
+        "targetVersionId": target_version["id"],
+        "maxConcurrency": 2,
+        "timeoutSeconds": 30,
+        "maxAttempts": 2,
+        "evaluatorMaxAttempts": 1,
+        "seed": 42,
+    }
+
+    first = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "rag-run-idem-001"},
+        json=run_body,
+    )
+    second = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "rag-run-idem-001"},
+        json=run_body,
+    )
+
+    assert first.status_code == 202, first.text
+    assert second.status_code == 202, second.text
+    assert first.json()["id"] == second.json()["id"]
+    conflict = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "rag-run-idem-001"},
+        json={**run_body, "name": "different-body"},
+    )
+    assert conflict.status_code == 422
+    run_id = first.json()["id"]
+    progress = client.get(
+        f"/api/v1/projects/{project_id}/runs/{run_id}/progress",
+        headers=headers,
+    )
+    assert progress.status_code == 200
+    assert progress.json()["totalTrials"] == 1
+
+    evaluators = client.get(
+        f"/api/v1/projects/{project_id}/evaluators",
+        headers=headers,
+    ).json()
+    recall = next(item for item in evaluators if item["name"] == "recall_at_k")
+    assert "execution.retrieval.items" in recall["requiredFields"]
+
+    with client.app.state.session_factory() as session, session.begin():
+        session.execute(
+            text(
+                "UPDATE evaluation_runs SET status = 'COMPLETED' "
+                "WHERE id = :run_id"
+            ),
+            {"run_id": run_id},
+        )
+    cancel_completed = client.post(
+        f"/api/v1/projects/{project_id}/runs/{run_id}/cancel",
+        headers=headers,
+    )
+    assert cancel_completed.status_code == 409
+    assert cancel_completed.json()["error"]["code"] == "HTTP_409"
+    completed = client.get(
+        f"/api/v1/projects/{project_id}/runs/{run_id}",
+        headers=headers,
+    )
+    assert completed.json()["status"] == "COMPLETED"
+
+
+@pytest.mark.postgres
+def test_experiment_batch_endpoints_return_404_for_unknown_batch(
+    client: TestClient,
+) -> None:
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+    params = {"leftBatchId": "missing-left", "rightBatchId": "missing-right"}
+
+    for path in (
+        "compare-batches",
+        "sample-diff",
+    ):
+        response = client.get(
+            f"/api/v1/projects/{project_id}/experiments/{path}",
+            headers=headers,
+            params=params,
+        )
+
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "HTTP_404"

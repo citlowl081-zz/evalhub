@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "caseKey": "sample-llm-001",
+      "caseType": "LLM",
+      "capabilities": [],
+      "targetInput": {
+        "query": "What is the capital of France?",
+        "messages": [],
+        "tools": [],
+        "contextInjection": {
+          "mode": "NONE",
+          "contexts": []
+        },
+        "options": {}
+      },
+      "evaluationContext": {
+        "expected": {
+          "answer": "Paris"
+        },
+        "rubric": {},
+        "businessRules": []
+      },
+      "metadata": {
+        "source": "sample"
+      }
+    }
+  ]
+}

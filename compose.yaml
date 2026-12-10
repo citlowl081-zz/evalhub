@@ -1,0 +1,154 @@
+name: evalhub
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && uvicorn evalhub.api.main:app --host 0.0.0.0 --port 8000
+    environment:
+      EVALHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-evalhub}:${POSTGRES_PASSWORD:-evalhub_dev_password}@postgres:5432/${POSTGRES_DB:-evalhub}
+      EVALHUB_REDIS_URL: redis://redis:6379/0
+      EVALHUB_ADMIN_TOKEN: ${EVALHUB_ADMIN_TOKEN:-dev-admin-token}
+      EVALHUB_ALLOWED_TARGET_HOSTS: ${EVALHUB_ALLOWED_TARGET_HOSTS:-}
+      EVALHUB_ALLOW_PRIVATE_TARGETS: ${EVALHUB_ALLOW_PRIVATE_TARGETS:-false}
+    ports:
+      - "127.0.0.1:58000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 768m
+    cpus: 1.0
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - celery
+      - -A
+      - evalhub.worker.celery_app:celery_app
+      - worker
+      - --loglevel=INFO
+      - --concurrency=2
+      - --prefetch-multiplier=1
+    environment:
+      EVALHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-evalhub}:${POSTGRES_PASSWORD:-evalhub_dev_password}@postgres:5432/${POSTGRES_DB:-evalhub}
+      EVALHUB_REDIS_URL: redis://redis:6379/0
+      EVALHUB_ALLOWED_TARGET_HOSTS: ${EVALHUB_ALLOWED_TARGET_HOSTS:-}
+      EVALHUB_ALLOW_PRIVATE_TARGETS: ${EVALHUB_ALLOW_PRIVATE_TARGETS:-false}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A evalhub.worker.celery_app:celery_app inspect ping --timeout=5 | grep -q pong
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    mem_limit: 1g
+    cpus: 1.5
+    restart: unless-stopped
+
+  dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "evalhub.worker.dispatcher"]
+    environment:
+      EVALHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-evalhub}:${POSTGRES_PASSWORD:-evalhub_dev_password}@postgres:5432/${POSTGRES_DB:-evalhub}
+      EVALHUB_REDIS_URL: redis://redis:6379/0
+      EVALHUB_DISPATCHER_POLL_SECONDS: "1"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib,sys; sys.exit(0 if b'evalhub.worker.dispatcher' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+
+  recovery:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "evalhub.worker.recovery"]
+    environment:
+      EVALHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-evalhub}:${POSTGRES_PASSWORD:-evalhub_dev_password}@postgres:5432/${POSTGRES_DB:-evalhub}
+      EVALHUB_REDIS_URL: redis://redis:6379/0
+      EVALHUB_DISPATCHER_POLL_SECONDS: "2"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib,sys; sys.exit(0 if b'evalhub.worker.recovery' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-evalhub}
+      POSTGRES_USER: ${POSTGRES_USER:-evalhub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-evalhub_dev_password}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - evalhub_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-evalhub} -d ${POSTGRES_DB:-evalhub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 512m
+
+  redis:
+    image: redis:7.4.5-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - evalhub_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 256m
+
+volumes:
+  evalhub_postgres:
+  evalhub_redis:

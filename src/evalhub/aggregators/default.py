@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from collections import defaultdict
+
+from evalhub.domain.models import (
+    EvaluationBatch,
+    EvaluationBatchStatus,
+    EvaluationResult,
+    EvaluationRun,
+    ExecutionResult,
+    ExecutionStatus,
+    MetricStatus,
+    MetricSummary,
+    RunSummary,
+    ScoreValue,
+    Trial,
+    TrialStatus,
+)
+
+VALID_METRIC_STATUSES = {MetricStatus.PASSED, MetricStatus.FAILED}
+
+
+class DefaultAggregator:
+    def aggregate(
+        self,
+        *,
+        run: EvaluationRun,
+        trials: list[Trial],
+        executions: list[ExecutionResult],
+        batches: list[EvaluationBatch],
+        results: list[EvaluationResult],
+    ) -> RunSummary:
+        execution_by_id = {execution.id: execution for execution in executions}
+        batch_by_trial = {
+            batch.trial_id: batch
+            for batch in batches
+            if batch.status != EvaluationBatchStatus.CANCELLED
+        }
+        results_by_batch: dict[str, list[EvaluationResult]] = defaultdict(list)
+        for result in results:
+            results_by_batch[result.evaluation_batch_id].append(result)
+
+        non_cancelled = [
+            trial for trial in trials if trial.status != TrialStatus.CANCELLED
+        ]
+        target_success_count = 0
+        target_failure_count = 0
+        task_success_count = 0
+        task_failure_count = 0
+        cancelled_count = sum(
+            1 for trial in trials if trial.status == TrialStatus.CANCELLED
+        )
+        infrastructure_error_count = 0
+        evaluator_error_count = 0
+        judge_error_count = 0
+        incomplete_count = 0
+        expected_evaluations = 0
+        covered_evaluations = 0
+        valid_quality_values: list[float] = []
+        metric_values: dict[str, list[float]] = defaultdict(list)
+        judge_evaluations = 0
+
+        metrics: dict[str, MetricSummary] = {}
+        for trial in trials:
+            execution = _execution_for_trial(trial, execution_by_id)
+            if execution is None:
+                if trial.status == TrialStatus.PLATFORM_FAILED:
+                    infrastructure_error_count += 1
+                if trial.status in {
+                    TrialStatus.TARGET_FAILED,
+                    TrialStatus.TIMED_OUT,
+                }:
+                    target_failure_count += 1
+                    task_failure_count += 1
+                elif trial.status not in {
+                    TrialStatus.CANCELLED,
+                    TrialStatus.PLATFORM_FAILED,
+                }:
+                    incomplete_count += 1
+                continue
+            target_success = execution.status in {
+                ExecutionStatus.SUCCEEDED,
+                ExecutionStatus.PARTIAL,
+            }
+            if target_success:
+                target_success_count += 1
+            elif execution.status == ExecutionStatus.PLATFORM_FAILED:
+                infrastructure_error_count += 1
+            else:
+                target_failure_count += 1
+                if trial.status != TrialStatus.CANCELLED:
+                    task_failure_count += 1
+                continue
+
+            batch = batch_by_trial.get(trial.id)
+            if batch is None:
+                if trial.status != TrialStatus.CANCELLED:
+                    incomplete_count += 1
+                continue
+            trial_results = results_by_batch.get(batch.id, [])
+            expected_evaluations += len(batch.evaluator_version_ids)
+            required_error = False
+            valid_failure = False
+            valid_success = True
+            has_valid_result = False
+            for result in trial_results:
+                summary = metrics.setdefault(
+                    result.score.metric_key,
+                    MetricSummary(metric_key=result.score.metric_key),
+                )
+                _count_status(summary, result.status)
+                if result.judge_config_version_id is not None:
+                    judge_evaluations += 1
+                if result.status == MetricStatus.EVALUATOR_ERROR:
+                    evaluator_error_count += 1
+                    required_error = True
+                elif result.status == MetricStatus.JUDGE_ERROR:
+                    judge_error_count += 1
+                    required_error = True
+                elif result.status == MetricStatus.INFRASTRUCTURE_ERROR:
+                    infrastructure_error_count += 1
+                    required_error = True
+                if result.status in {
+                    MetricStatus.PASSED,
+                    MetricStatus.FAILED,
+                    MetricStatus.NOT_APPLICABLE,
+                }:
+                    covered_evaluations += 1
+                if result.status == MetricStatus.FAILED:
+                    valid_failure = True
+                    valid_success = False
+                if result.status in VALID_METRIC_STATUSES:
+                    has_valid_result = True
+                    value = _score_value(result.score.value)
+                    if value is not None:
+                        valid_quality_values.append(value)
+                        metric_values[result.score.metric_key].append(value)
+            if required_error or not has_valid_result:
+                incomplete_count += 1
+            elif valid_failure:
+                task_failure_count += 1
+            elif valid_success:
+                task_success_count += 1
+
+        for metric_key, values in metric_values.items():
+            if values:
+                metrics[metric_key].value = sum(values) / len(values)
+
+        e2e_denominator = max(1, len(non_cancelled))
+        execution_denominator = max(1, target_success_count + target_failure_count)
+        return RunSummary(
+            run_id=run.id,
+            total_trials=len(trials),
+            target_success_count=target_success_count,
+            target_failure_count=target_failure_count,
+            task_success_count=task_success_count,
+            task_failure_count=task_failure_count,
+            cancelled_count=cancelled_count,
+            infrastructure_error_count=infrastructure_error_count,
+            evaluator_error_count=evaluator_error_count,
+            judge_error_count=judge_error_count,
+            incomplete_count=incomplete_count,
+            conditional_quality_score=(
+                sum(valid_quality_values) / len(valid_quality_values)
+                if valid_quality_values
+                else None
+            ),
+            execution_success_rate=target_success_count / execution_denominator,
+            end_to_end_task_success_rate=task_success_count / e2e_denominator,
+            evaluation_coverage=(
+                covered_evaluations / expected_evaluations
+                if expected_evaluations
+                else None
+            ),
+            infrastructure_error_rate=infrastructure_error_count / max(1, len(trials)),
+            judge_error_rate=judge_error_count / judge_evaluations
+            if judge_evaluations
+            else None,
+            metrics=metrics,
+        )
+
+
+def _execution_for_trial(
+    trial: Trial,
+    execution_by_id: dict[str, ExecutionResult],
+) -> ExecutionResult | None:
+    if trial.execution_result_id:
+        return execution_by_id.get(trial.execution_result_id)
+    if trial.active_attempt_id:
+        return next(
+            (
+                execution
+                for execution in execution_by_id.values()
+                if execution.attempt_id == trial.active_attempt_id
+            ),
+            None,
+        )
+    return None
+
+
+def _count_status(summary: MetricSummary, status: MetricStatus) -> None:
+    if status == MetricStatus.PASSED:
+        summary.passed_count += 1
+        summary.valid_count += 1
+    elif status == MetricStatus.FAILED:
+        summary.failed_count += 1
+        summary.valid_count += 1
+    elif status == MetricStatus.NOT_APPLICABLE:
+        summary.not_applicable_count += 1
+    elif status == MetricStatus.DATA_MISSING:
+        summary.data_missing_count += 1
+    elif status == MetricStatus.EVALUATOR_ERROR:
+        summary.evaluator_error_count += 1
+    elif status == MetricStatus.JUDGE_ERROR:
+        summary.judge_error_count += 1
+    elif status == MetricStatus.INFRASTRUCTURE_ERROR:
+        summary.infrastructure_error_count += 1
+    elif status == MetricStatus.CANCELLED:
+        summary.cancelled_count += 1
+
+
+def _score_value(value: ScoreValue) -> float | None:
+    if value.value_type.value == "NUMERIC":
+        return value.numeric
+    if value.value_type.value == "BOOLEAN":
+        return 1.0 if value.boolean else 0.0
+    return None
