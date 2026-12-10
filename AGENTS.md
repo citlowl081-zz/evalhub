@@ -18,6 +18,10 @@
 14. API Route 只做校验、权限、服务调用和序列化；不得复制 Runner、Claim 或评分逻辑。
 15. 密钥只能通过 `env://`/`secret://` SecretRef 解析；Target/Judge 配置不得接受明文凭据。
 16. 全局 Target Host Allowlist 是上界，TargetVersion 配置只能收窄，不能扩张。
+17. 开发任务必须遵守 `GOALS.md` 中当前批准阶段，不得擅自进入非目标功能。
+18. 每个代码变更任务结束前必须更新 `HANDOFF.md`、运行对应 Quality Gate，并记录未解决阻塞。
+19. 新发现的长期错误必须写入 `docs/engineering/LESSONS_LEARNED.md`；未解决债写入 `KNOWN_ISSUES.md`。
+20. Codex Hooks 属于项目级开发辅助，不替代人工代码审查、测试和用户授权。
 
 ## 状态与错误语义
 
@@ -46,6 +50,8 @@
 - `migrations/`：Alembic 迁移；已发布迁移不得原地改变语义，应追加新 revision。
 - `tests/unit/`、`tests/contract/`、`tests/integration/`：按测试规模分层。
 - `docs/`：设计与运行证据；Schema/状态变化必须同步更新文档。
+- `.codex/hooks.json`、`.codex/hooks/`：项目级 Codex Hooks；`.codex/state/` 仅保存本地短期状态。
+- `scripts/quality_gate.py`：Quick/Task/Phase/Release 统一质量门禁入口。
 
 ## 开发要求
 
@@ -59,6 +65,28 @@
 - 不得用 SQLite 或纯 Mock 测试替代 PostgreSQL 并发、Fencing、Outbox 语义验证。
 - 不得宣称对外部 Target 实现 Exactly Once；只能保证受控数据库中的唯一有效提交和可恢复补偿。
 - Docker 不可用或凭据缺失时必须如实记录阻塞，不得伪造 Compose/E2E/真实模型通过。
+- 纯读取、概念问答和代码浏览任务不得触发全量测试；变更相关 Hook 必须使用文件指纹节流。
+- Stop Hook 自动续跑最多 1 次；超过上限必须停止并保留失败报告。
+
+## Development Harness
+
+```bash
+uv run python scripts/quality_gate.py --level quick
+uv run python scripts/quality_gate.py --level task
+uv run python scripts/quality_gate.py --level phase
+uv run python scripts/quality_gate.py --level release
+```
+
+独立检查：
+
+```bash
+uv run python scripts/architecture_check.py
+uv run python scripts/security_check.py
+uv run python scripts/handoff_check.py
+uv run python scripts/handoff_check.py --update-meta
+```
+
+项目 Hooks 配置位于 `.codex/hooks.json`。首次使用或 Hook 内容变化后，必须在 Codex 的 `/hooks` 中人工审查并信任；未信任的 Hook 不会在内置会话中执行。
 
 ## 验证命令
 

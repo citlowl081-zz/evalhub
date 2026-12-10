@@ -1,0 +1,18 @@
+# EvalHub Known Issues
+
+> 本文件只记录尚未解决的问题。已解决项见 Lessons Learned。
+
+| ID | 严重程度 | 影响范围 | 复现条件 | 当前缓解 | 计划阶段 | 阻塞正式交付 |
+|---|---|---|---|---|---|---|
+| KI-001 | High | HTTP Target 出站安全 | 攻击者控制 DNS 并在校验后重绑定 | 全局 Host Allowlist、私网拒绝、生产网络出口控制 | Phase 3 | 是 |
+| KI-002 | High | 多租户权限与数据库隔离 | 绕过应用层 Repository 过滤 | 项目 Token + Repository project_id 过滤 | Phase 3 | 是 |
+| KI-003 | High | 认证体系 | 生产使用 OIDC/SSO | 开发期 Admin/Project Token | Phase 3 | 是 |
+| KI-004 | High | Worker JudgeProvider | 使用 Judge-backed Evaluator | 无 Provider 时明确 `JUDGE_ERROR` | Phase 2 | 是 |
+| KI-005 | Medium | 严格 Run 并发配额 | 单 Run 请求高并发 | Celery 全局并发和 prefetch=1 | Phase 2/3 | 是 |
+| KI-006 | Medium | Artifact 对象存储 | Trace/原始响应大对象 | PostgreSQL JSONB 小对象 | Phase 3 | 是 |
+| KI-007 | Medium | 正式前端 | 无评测工作台 | OpenAPI/Swagger | Phase 3 | 否 |
+| KI-008 | High | 真实模型验证 | 未提供公司模型凭据 | 契约测试和测试替身 | Phase 2 | 是 |
+| KI-009 | Medium | Docker Compose Bake | 当前 Docker Desktop 客户端构建 | 原生 `docker build` 后 Compose `--no-build` | 环境修复后关闭 | 否 |
+| KI-010 | Medium | Recovery orphan 延迟 | 消息未形成 Attempt | 30 秒 orphan scanner 补偿 | Phase 2 | 否 |
+| KI-011 | Medium | 速率限制与完整审计 | 高流量或合规审计 | Request ID/基础日志 | Phase 3 | 是 |
+| KI-012 | Medium | 真实 RAG 黄金集专家审核 | 使用候选黄金集宣称正式质量 | 标记人工候选集 | Phase 2/3 | 是 |
