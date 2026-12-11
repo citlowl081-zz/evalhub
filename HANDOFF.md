@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 4cedf91c6eecee3aa5002ee1ebb7ca55a209b61d
-worktree_fingerprint: 327e03cd06f9f191f04372acfbff163f2b6dbfebe3d210ee8c3d9e803d8c5400
+git_head: 655826b6b459ad98f90fb9811cb5acdcea4b7bb1
+worktree_fingerprint: 1d08150f35314ae15ea682ead90884cb56c259d156995d5c5380280cc4f6c142
 db_head: a9d2e4f6b801
-last_verified_at: 2026-12-11T01:32:58.319581+00:00
+last_verified_at: 2026-12-11T01:33:09.432967+00:00
 -->
 
 ## 1. 项目目标
@@ -178,13 +178,11 @@ EVALHUB_REAL_JUDGE_MODEL
 
 ## 15. 最近 Git 基线
 
-Phase 1C 归档基线：
+Phase 2 实现提交：
 
 ```text
-4cedf91 docs: archive Phase 1C handoff
+655826b feat: deliver phase 2 rag evaluation platform
 ```
-
-Phase 2 提交将在最终检查通过后创建。
 
 ## 16. 重要变更文件
 
