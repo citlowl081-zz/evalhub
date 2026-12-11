@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 from sqlalchemy import select, text
@@ -14,6 +14,9 @@ from evalhub.domain.models import (
     CaseType,
     CompletionCheck,
     DatasetVersion,
+    ErrorClass,
+    ErrorInfo,
+    EvaluationAttempt,
     EvaluationBatch,
     EvaluationBatchStatus,
     EvaluationContext,
@@ -26,23 +29,29 @@ from evalhub.domain.models import (
     ExperimentSpec,
     MetricStatus,
     MetricValueType,
+    ModelProviderCapability,
+    ModelProviderPurpose,
+    ModelProviderVersion,
     RagExpected,
     RelevantEvidence,
     RunSpec,
     RunSummary,
     Score,
     ScoreValue,
+    Span,
     TargetInput,
     TargetVersion,
     TestCase,
     ToolExpectation,
+    Trace,
     Trial,
     TrialStatus,
 )
 from evalhub.persistence.db import create_database_engine, create_session_factory
 from evalhub.persistence.postgres import PostgresRepository
-from evalhub.persistence.tables import Base, EvaluationRunRow
+from evalhub.persistence.tables import Base, EvaluationResultRow, EvaluationRunRow
 from evalhub.repositories.memory import LeaseError, RepositoryError
+from evalhub.worker.tasks import _execution_slots, _finalize_failed_initialization
 
 DATABASE_URL = os.getenv(
     "EVALHUB_TEST_DATABASE_URL",
@@ -133,7 +142,10 @@ def seed_run(repository: PostgresRepository, *, cases=None):
         benchmark_version_id=benchmark.id,
         target_version_id=target.id,
         evaluator_version_ids=[evaluator.id],
-        experiment=ExperimentSpec(name="pg"),
+        experiment=ExperimentSpec(
+            name="pg",
+            allowed_changes={"target_version_id", "rag_mode"},
+        ),
         max_attempts=2,
     )
     run = EvaluationRun(spec=spec)
@@ -156,6 +168,15 @@ def execution_for_claim(claim) -> ExecutionResult:
         status=ExecutionStatus.SUCCEEDED,
         target_input=TargetInput(query="policy"),
         output={"answer": "ok"},
+        trace=Trace(
+            spans=[
+                Span(
+                    span_type="RETRIEVER",
+                    name="bm25",
+                    status="OK",
+                )
+            ]
+        ),
     )
 
 
@@ -166,6 +187,7 @@ def test_asset_immutability_and_project_isolation(repository) -> None:
 
     assert repo.get_dataset(dataset.id) == dataset
     assert repo.list_trials(run.id) == trials
+    assert repo.get_run(run.id).spec.experiment == run.spec.experiment
 
     altered = DatasetVersion(
         id=dataset.id,
@@ -183,6 +205,42 @@ def test_asset_immutability_and_project_isolation(repository) -> None:
     other = PostgresRepository(factory, other_project.id)
     with pytest.raises(RepositoryError, match="not found"):
         other.get_dataset(dataset.id)
+
+
+@pytest.mark.postgres
+def test_model_provider_version_is_frozen_and_project_scoped(repository) -> None:
+    repo, factory, project_id = repository
+    provider_id = repo.create_model_provider(
+        name="judge-provider",
+        purpose=ModelProviderPurpose.JUDGE,
+    )
+    version = ModelProviderVersion(
+        provider_id=provider_id,
+        name="judge-provider",
+        purpose=ModelProviderPurpose.JUDGE,
+        base_url="https://judge.example/v1",
+        model_id="judge-v1",
+        secret_ref="env://JUDGE_KEY",
+        allowed_hosts={"judge.example"},
+        capabilities={
+            ModelProviderCapability.CHAT,
+            ModelProviderCapability.STRUCTURED_OUTPUT,
+        },
+    )
+    repo.save_model_provider_version(version)
+
+    assert repo.get_model_provider_version(version.id) == version
+    altered = version.model_copy(update={"model_id": "other-model", "config_sha256": ""})
+    with pytest.raises(RepositoryError, match="immutable"):
+        repo.save_model_provider_version(altered)
+
+    other_project = repo.create_project(
+        name=f"provider-other-{time.time_ns()}",
+        token_hash=f"{time.time_ns():064x}"[-64:],
+    )
+    other = PostgresRepository(factory, other_project.id)
+    with pytest.raises(RepositoryError, match="not found"):
+        other.get_model_provider_version(version.id)
 
 
 @pytest.mark.postgres
@@ -261,6 +319,178 @@ def test_concurrent_run_summary_save_is_idempotent(repository) -> None:
 
 
 @pytest.mark.postgres
+def test_postgres_advisory_slots_enforce_run_and_provider_limits(repository) -> None:
+    repo, _factory, _project_id = repository
+
+    with repo.resource_slot(key="run:test", limit=1) as first:
+        assert first is True
+        with repo.resource_slot(key="run:test", limit=1) as blocked:
+            assert blocked is False
+
+    with repo.resource_slot(key="run:test", limit=1) as released:
+        assert released is True
+
+
+@pytest.mark.postgres
+def test_execution_slots_serialize_duplicate_trial_work(repository) -> None:
+    repo, factory, project_id = repository
+    run, trials, *_ = seed_run(repo)
+    entered = Event()
+    release = Event()
+    acquired_results: list[bool] = []
+
+    def worker() -> None:
+        local = PostgresRepository(factory, project_id)
+        with _execution_slots(local, run.id, trials[0].id) as acquired:
+            acquired_results.append(acquired)
+            if acquired:
+                entered.set()
+                assert release.wait(timeout=5)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(worker)
+        assert entered.wait(timeout=5)
+        second = pool.submit(worker)
+        second.result(timeout=5)
+        release.set()
+        first.result(timeout=5)
+
+    assert sorted(acquired_results) == [False, True]
+
+
+@pytest.mark.postgres
+def test_concurrent_main_batch_start_returns_single_batch(repository) -> None:
+    repo, factory, project_id = repository
+    run, trials, *_ = seed_run(repo)
+    claim = repo.claim_trial(
+        trial_id=trials[0].id,
+        worker_id="worker-a",
+        lease_seconds=10,
+    )
+    assert claim is not None
+    execution = execution_for_claim(claim)
+    repo.commit_execution(claim, execution)
+    barrier = Barrier(2)
+
+    def start() -> EvaluationBatch:
+        local = PostgresRepository(factory, project_id)
+        batch = EvaluationBatch(
+            execution_result_id=execution.id,
+            trial_id=trials[0].id,
+            status=EvaluationBatchStatus.INCOMPLETE,
+            evaluator_version_ids=["eval-1"],
+        )
+        barrier.wait()
+        return local.start_evaluation_batch(batch)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batches = list(pool.map(lambda _: start(), range(2)))
+
+    assert batches[0].id == batches[1].id
+    assert len(repo.list_batches(execution.id)) == 1
+
+
+@pytest.mark.postgres
+def test_concurrent_evaluation_attempt_allocation_is_unique(repository) -> None:
+    repo, factory, project_id = repository
+    run, trials, *_ = seed_run(repo)
+    claim = repo.claim_trial(
+        trial_id=trials[0].id,
+        worker_id="worker-a",
+        lease_seconds=10,
+    )
+    assert claim is not None
+    execution = execution_for_claim(claim)
+    repo.commit_execution(claim, execution)
+    batch = repo.start_evaluation_batch(
+        EvaluationBatch(
+            execution_result_id=execution.id,
+            trial_id=trials[0].id,
+            status=EvaluationBatchStatus.INCOMPLETE,
+            evaluator_version_ids=["eval-1"],
+        )
+    )
+    barrier = Barrier(2)
+
+    def allocate():
+        barrier.wait()
+        return PostgresRepository(factory, project_id).allocate_evaluation_attempt(
+            batch_id=batch.id,
+            evaluator_version_id="eval-1",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = list(pool.map(lambda _: allocate(), range(2)))
+
+    assert sorted(attempt.attempt_no for attempt in attempts) == [1, 2]
+
+
+@pytest.mark.postgres
+def test_concurrent_result_commit_keeps_one_result_per_evaluator(repository) -> None:
+    repo, factory, project_id = repository
+    run, trials, *_ = seed_run(repo)
+    claim = repo.claim_trial(
+        trial_id=trials[0].id,
+        worker_id="worker-a",
+        lease_seconds=10,
+    )
+    assert claim is not None
+    execution = execution_for_claim(claim)
+    repo.commit_execution(claim, execution)
+    batch = repo.start_evaluation_batch(
+        EvaluationBatch(
+            execution_result_id=execution.id,
+            trial_id=trials[0].id,
+            status=EvaluationBatchStatus.COMPLETED,
+            evaluator_version_ids=["eval-1"],
+        )
+    )
+    attempt_one = repo.allocate_evaluation_attempt(
+        batch_id=batch.id,
+        evaluator_version_id="eval-1",
+    )
+    attempt_two = repo.allocate_evaluation_attempt(
+        batch_id=batch.id,
+        evaluator_version_id="eval-1",
+    )
+    barrier = Barrier(2)
+
+    def commit(attempt_no: int, attempt_id: str):
+        result = EvaluationResult(
+            evaluation_batch_id=batch.id,
+            evaluation_attempt_id=attempt_id,
+            execution_result_id=execution.id,
+            evaluator_version_id="eval-1",
+            status=MetricStatus.PASSED,
+            score=Score(
+                metric_key="recall",
+                metric_name="recall",
+                value=ScoreValue(
+                    value_type=MetricValueType.NUMERIC,
+                    numeric=float(attempt_no),
+                ),
+                status=MetricStatus.PASSED,
+                normalized=1.0,
+            ),
+        )
+        barrier.wait()
+        return PostgresRepository(factory, project_id).commit_evaluation_results(
+            batch,
+            [result],
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(commit, 1, attempt_one.id),
+            pool.submit(commit, 2, attempt_two.id),
+        ]
+        returned = [future.result(timeout=5) for future in futures]
+
+    assert returned[0][0].id == returned[1][0].id
+    assert len(repo.list_results(batch.id)) == 1
+
+
+@pytest.mark.postgres
 def test_expired_fence_is_rejected(repository) -> None:
     repo, factory, _ = repository
     run, *_ = seed_run(repo)
@@ -274,6 +504,46 @@ def test_expired_fence_is_rejected(repository) -> None:
 
     with pytest.raises(LeaseError):
         repo.commit_execution(claim, execution_for_claim(claim))
+
+
+@pytest.mark.postgres
+def test_trial_initialization_failure_is_terminal_and_not_recovered(repository) -> None:
+    repo, _factory, _project_id = repository
+    run, trials, *_ = seed_run(repo, cases=[rag_case(), agent_case()])
+    claim = repo.claim_trial(
+        trial_id=trials[0].id,
+        worker_id="worker-a",
+        lease_seconds=10,
+    )
+    assert claim is not None
+
+    repo.fail_trial_initialization(
+        run_id=run.id,
+        trial_id=trials[0].id,
+        error=ErrorInfo(
+            error_class=ErrorClass.PLATFORM_INFRA,
+            code="WORKER_INITIALIZATION_ERROR",
+            message="runner configuration is invalid",
+        ),
+    )
+    _finalize_failed_initialization(repo, run.id)
+
+    trial = next(item for item in repo.list_trials(run.id) if item.id == trials[0].id)
+    assert trial.status == TrialStatus.PLATFORM_FAILED
+    assert repo.get_run(run.id).status.value == "QUEUED"
+
+    repo.fail_trial_initialization(
+        run_id=run.id,
+        trial_id=trials[1].id,
+        error=ErrorInfo(
+            error_class=ErrorClass.PLATFORM_INFRA,
+            code="WORKER_INITIALIZATION_ERROR",
+            message="runner configuration is invalid",
+        ),
+    )
+    _finalize_failed_initialization(repo, run.id)
+    assert repo.get_run(run.id).status.value == "COMPLETED_WITH_ERRORS"
+    assert repo.recover_expired_attempts() == 0
 
 
 @pytest.mark.postgres
@@ -297,8 +567,15 @@ def test_execution_commit_and_batch_append(repository) -> None:
         evaluator_version_ids=["eval-1"],
     )
     repo.start_evaluation_batch(batch)
+    attempt = EvaluationAttempt(
+        evaluation_batch_id=batch.id,
+        evaluator_version_id="eval-1",
+        attempt_no=2,
+    )
+    repo.save_evaluation_attempt(attempt)
     result = EvaluationResult(
         evaluation_batch_id=batch.id,
+        evaluation_attempt_id=attempt.id,
         execution_result_id=execution.id,
         evaluator_version_id="eval-1",
         status=MetricStatus.PASSED,
@@ -316,8 +593,11 @@ def test_execution_commit_and_batch_append(repository) -> None:
 
     restored = repo.get_execution(execution.id)
     assert restored.content_sha256 == execution.content_sha256
+    assert repo.get_trace(execution.id).spans[0].name == "bm25"
     assert repo.list_batches(execution.id) == [batch]
     assert repo.list_results(batch.id) == [result]
+    with factory() as session:
+        assert session.get(EvaluationResultRow, result.id).attempt_no == 2
 
 
 @pytest.mark.postgres

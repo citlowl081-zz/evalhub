@@ -3,7 +3,7 @@
 > 日期：2026-12-10  
 > 本地 API：`http://127.0.0.1:58000`  
 > OpenAPI：`http://127.0.0.1:58000/docs`  
-> 适用：Phase 1B 开发/验收环境
+> 适用：Phase 2 开发/验收环境
 
 ## 1. 环境依赖
 
@@ -116,10 +116,10 @@ uv run alembic current
 当前 Head：
 
 ```text
-c4a1d2e8f903
+a9d2e4f6b801
 ```
 
-当前 public schema 共 28 张表，其中 27 张业务/基础设施表和 1 张 `alembic_version`。
+当前 public schema 共 30 张表，其中 29 张业务/基础设施表和 1 张 `alembic_version`。
 
 ## 5. 首次 API 调用
 
@@ -179,12 +179,13 @@ RAG 使用真实本地 BM25 风格检索结果；Agent 使用隔离 Mock Tool �
 
 ### 6.1 最终容器化 E2E 证据
 
-最终运行耗时 `3.46s`，Project 为 `cb699ac2-16f3-4305-b0d7-06a2ce42f62f`。
+Phase 2 最终容器化 E2E 为 `2 passed in 5.93s`，同时覆盖 Phase 1B RAG/Agent 和 Phase 2 40 条 BM25 RAG。
 
 | Run | Run ID | 结果 |
 |---|---|---|
-| RAG | `563fd9e1-bd7d-46b5-b08b-9ab900c8c2c2` | `COMPLETED`，4 Trial / 4 Attempt / 0 orphan |
-| Agent | `886b8e64-c3db-41c0-a551-f7e293aaa423` | `COMPLETED`，6 Trial / 6 Attempt / 0 orphan |
+| RAG | `39c3e5cd-b744-415f-917b-061ce897523c` | `COMPLETED`，4 Trial |
+| Agent | `532e4108-bdff-4eee-93a9-c1fdeb04962e` | `COMPLETED`，6 Trial |
+| Phase 2 BM25 RAG | `3d5f4124-d056-4195-83d5-85c3bdbdc873` | `COMPLETED`，40 Trial |
 
 RAG 指标：
 
@@ -243,9 +244,12 @@ uv build
 
 | 命令 | 结果 |
 |---|---|
-| `uv run pytest -q` | `58 passed, 1 deselected` |
-| `uv run pytest -q -m postgres` | `12 passed, 47 deselected` |
-| 容器化 E2E | `1 passed` |
+| 非 PostgreSQL/非 E2E | `83 passed, 23 deselected` |
+| `uv run pytest -q -m postgres` | `20 passed, 86 deselected` |
+| Ragas 原生契约 | `6 passed` |
+| 本地 RAG + Agent E2E | `2 passed` |
+| Mock Judge E2E | `1 passed` |
+| 最终容器 E2E | `2 passed` |
 | `uv run ruff check .` | passed |
 | `uv lock --check` | passed |
 | `uv build` | passed |

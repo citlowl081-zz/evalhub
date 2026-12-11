@@ -4,6 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_HTTP_TIMEOUT=600 \
+    UV_CONCURRENT_DOWNLOADS=2 \
     PATH="/app/.venv/bin:$PATH"
 
 RUN pip install --no-cache-dir uv==0.11.28 \
@@ -16,7 +18,8 @@ COPY src ./src
 COPY migrations ./migrations
 COPY alembic.ini ./
 
-RUN uv sync --frozen --no-dev \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --group ragas \
     && chown -R evalhub:evalhub /app
 
 USER evalhub

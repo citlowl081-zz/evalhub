@@ -167,6 +167,58 @@ def test_api_project_auth_pagination_and_hidden_context(client: TestClient) -> N
     assert judge_connection.status_code == 200
     assert judge_connection.json()["status"] == "NOT_CONFIGURED"
 
+    provider = client.post(
+        f"/api/v1/projects/{project_id}/model-providers",
+        headers=auth_headers(token),
+        json={"name": "judge-provider", "purpose": "JUDGE"},
+    )
+    assert provider.status_code == 200
+    provider_id = provider.json()["id"]
+    inline_provider_secret = client.post(
+        f"/api/v1/projects/{project_id}/model-providers/{provider_id}/versions",
+        headers=auth_headers(token),
+        json={
+            "baseUrl": "https://judge.example/v1",
+            "modelId": "judge-model-v1",
+            "secretRef": "env://EVALHUB_JUDGE_API_KEY",
+            "allowedHosts": ["judge.example"],
+            "capabilities": ["CHAT", "STRUCTURED_OUTPUT"],
+            "extraParams": {"api_key": "sk-plaintext"},
+        },
+    )
+    assert inline_provider_secret.status_code == 422
+    provider_version = client.post(
+        f"/api/v1/projects/{project_id}/model-providers/{provider_id}/versions",
+        headers=auth_headers(token),
+        json={
+            "baseUrl": "https://judge.example/v1",
+            "modelId": "judge-model-v1",
+            "secretRef": "env://EVALHUB_JUDGE_API_KEY",
+            "allowedHosts": ["judge.example"],
+            "capabilities": ["CHAT", "STRUCTURED_OUTPUT"],
+        },
+    )
+    assert provider_version.status_code == 200, provider_version.text
+    assert provider_version.json()["purpose"] == "JUDGE"
+    mismatched_judge_model = client.post(
+        f"/api/v1/projects/{project_id}/judge-configs",
+        headers=auth_headers(token),
+        json={
+            "name": "mismatched-judge",
+            "providerVersionId": provider_version.json()["id"],
+            "model": "different-model",
+            "promptTemplate": "answer={answer}",
+            "generationParams": {},
+            "responseSchema": {"type": "object"},
+        },
+    )
+    assert mismatched_judge_model.status_code == 422
+    providers = client.get(
+        f"/api/v1/projects/{project_id}/model-providers",
+        headers=auth_headers(token),
+    ).json()
+    assert any(item["id"] == provider_version.json()["id"] for item in providers)
+
 
 @pytest.mark.postgres
 def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None:
@@ -221,6 +273,19 @@ def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None
         headers=headers,
         json={"name": "rag-benchmark", "benchmarkType": "RAG"},
     ).json()
+    duplicate_evaluator_benchmark = client.post(
+        f"/api/v1/projects/{project_id}/benchmarks/{benchmark['id']}/versions",
+        headers=headers,
+        json={
+            "datasetVersionId": version["id"],
+            "evaluatorNames": ["recall_at_k", "recall_at_k"],
+            "trialsPerCase": 1,
+            "thresholdPolicy": {},
+            "ragMode": "END_TO_END",
+            "publish": True,
+        },
+    )
+    assert duplicate_evaluator_benchmark.status_code == 422
     benchmark_version = client.post(
         f"/api/v1/projects/{project_id}/benchmarks/{benchmark['id']}/versions",
         headers=headers,
@@ -229,9 +294,22 @@ def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None
             "evaluatorNames": ["recall_at_k"],
             "trialsPerCase": 1,
             "thresholdPolicy": {"recall_at_k": 0.5},
+            "ragMode": "END_TO_END",
             "publish": True,
         },
     ).json()
+    compatibility = client.post(
+        f"/api/v1/projects/{project_id}/rag/compatibility-checks",
+        headers=headers,
+        json={
+            "benchmarkVersionId": benchmark_version["id"],
+            "targetVersionId": target_version["id"],
+            "ragMode": "END_TO_END",
+            "evaluatorVersionIds": [benchmark_version["evaluatorVersionIds"][0]],
+        },
+    )
+    assert compatibility.status_code == 200
+    assert compatibility.json()["incompatibleMetrics"] == []
     run_body = {
         "name": "rag-run",
         "benchmarkVersionId": benchmark_version["id"],
@@ -242,6 +320,31 @@ def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None
         "evaluatorMaxAttempts": 1,
         "seed": 42,
     }
+
+    invalid_judge = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "invalid-judge-run"},
+        json={**run_body, "judgeConfigVersionIds": ["missing-judge"]},
+    )
+    assert invalid_judge.status_code == 422
+    disallowed_mode_change = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "disallowed-mode-change"},
+        json={**run_body, "ragMode": "RETRIEVAL_ONLY"},
+    )
+    assert disallowed_mode_change.status_code == 422
+    duplicate_evaluators = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "duplicate-evaluators"},
+        json={
+            **run_body,
+            "evaluatorVersionIds": [
+                benchmark_version["evaluatorVersionIds"][0],
+                benchmark_version["evaluatorVersionIds"][0],
+            ],
+        },
+    )
+    assert duplicate_evaluators.status_code == 422
 
     first = client.post(
         f"/api/v1/projects/{project_id}/runs",
@@ -277,6 +380,18 @@ def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None
     ).json()
     recall = next(item for item in evaluators if item["name"] == "recall_at_k")
     assert "execution.retrieval.items" in recall["requiredFields"]
+    ragas_metrics = client.get(
+        f"/api/v1/projects/{project_id}/ragas/metrics",
+        headers=headers,
+    ).json()
+    assert {item["name"] for item in ragas_metrics} == {
+        "ragas_context_precision",
+        "ragas_context_recall",
+        "ragas_faithfulness",
+        "ragas_answer_correctness",
+        "ragas_answer_relevancy",
+    }
+    assert all(item["requiredFields"] for item in ragas_metrics)
 
     with client.app.state.session_factory() as session, session.begin():
         session.execute(

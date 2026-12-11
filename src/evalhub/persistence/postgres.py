@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -12,6 +13,7 @@ from evalhub.domain.models import (
     Attempt,
     AttemptStatus,
     BenchmarkVersion,
+    Capability,
     CaseType,
     DatasetVersion,
     EvaluationAttempt,
@@ -28,9 +30,13 @@ from evalhub.domain.models import (
     JudgeConfigVersion,
     MetricStatus,
     MetricValueType,
+    ModelProviderCapability,
+    ModelProviderPurpose,
+    ModelProviderVersion,
     OutboxEvent,
     OutboxEventStatus,
     Project,
+    RagEvaluationMode,
     RunSpec,
     RunStatus,
     RunSummary,
@@ -42,6 +48,7 @@ from evalhub.domain.models import (
     Trace,
     Trial,
     TrialStatus,
+    Usage,
     utc_now,
 )
 from evalhub.persistence.tables import (
@@ -59,6 +66,8 @@ from evalhub.persistence.tables import (
     ExecutionResultRow,
     IdempotencyKeyRow,
     JudgeConfigRow,
+    ModelProviderRow,
+    ModelProviderVersionRow,
     OutboxEventRow,
     ProjectRow,
     RunEventRow,
@@ -86,6 +95,38 @@ class PostgresRepository:
     def __init__(self, session_factory: sessionmaker[Session], project_id: str) -> None:
         self.session_factory = session_factory
         self.project_id = project_id
+
+    @contextmanager
+    def resource_slot(self, *, key: str, limit: int):
+        """Acquire one PostgreSQL advisory slot without blocking other work."""
+        with self.session_factory() as session, session.begin():
+            slot = None
+            for candidate in range(limit):
+                acquired = session.scalar(
+                    select(
+                        func.pg_try_advisory_lock(
+                            func.hashtext(f"evalhub:{self.project_id}:{key}"),
+                            candidate,
+                        )
+                    )
+                )
+                if acquired:
+                    slot = candidate
+                    break
+            if slot is None:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                session.execute(
+                    select(
+                        func.pg_advisory_unlock(
+                            func.hashtext(f"evalhub:{self.project_id}:{key}"),
+                            slot,
+                        )
+                    )
+                )
 
     def save_dataset(
         self,
@@ -172,6 +213,7 @@ class PostgresRepository:
                     evaluator_version_ids=benchmark.evaluator_version_ids,
                     trials_per_case=benchmark.trials_per_case,
                     metric_policy=benchmark.metric_policy,
+                    rag_mode=benchmark.rag_mode.value if benchmark.rag_mode else None,
                     status=status,
                     config_sha256=self._benchmark_hash(benchmark),
                     created_at=benchmark.created_at,
@@ -255,6 +297,8 @@ class PostgresRepository:
                 if (
                     existing.config_json != evaluator.config
                     or existing.required_fields != sorted(evaluator.required_fields)
+                    or existing.supported_modes
+                    != sorted(item.value for item in evaluator.supported_modes)
                 ):
                     raise RepositoryError("evaluator version is immutable")
                 return
@@ -270,6 +314,9 @@ class PostgresRepository:
                         item.value for item in evaluator.required_capabilities
                     ),
                     required_fields=sorted(evaluator.required_fields),
+                    supported_modes=sorted(
+                        item.value for item in evaluator.supported_modes
+                    ),
                     config_json=evaluator.config,
                     judge_config_version_id=evaluator.judge_config_version_id,
                     status="PUBLISHED",
@@ -287,8 +334,13 @@ class PostgresRepository:
                 name=row.name,
                 version=row.version_no,
                 applies_to={CaseType(item) for item in row.applies_to},
-                required_capabilities=set(),
+                required_capabilities={
+                    Capability(item) for item in row.required_capabilities
+                },
                 required_fields=set(row.required_fields),
+                supported_modes={
+                    RagEvaluationMode(item) for item in row.supported_modes
+                },
                 config=row.config_json,
                 judge_config_version_id=row.judge_config_version_id,
             )
@@ -303,6 +355,7 @@ class PostgresRepository:
                     project_id=self.project_id,
                     name=name,
                     version_no=config.version,
+                    provider_version_id=config.provider_version_id,
                     provider_name=config.provider_name,
                     model=config.model,
                     prompt_template=config.prompt_template,
@@ -321,6 +374,7 @@ class PostgresRepository:
             return JudgeConfigVersion(
                 id=row.id,
                 version=row.version_no,
+                provider_version_id=row.provider_version_id,
                 provider_name=row.provider_name,
                 model=row.model,
                 prompt_template=row.prompt_template,
@@ -329,6 +383,114 @@ class PostgresRepository:
                 created_at=_utc(row.created_at),
                 config_sha256=row.config_sha256,
             )
+
+    def create_model_provider(
+        self,
+        *,
+        name: str,
+        purpose: ModelProviderPurpose,
+    ) -> str:
+        with self.session_factory() as session, session.begin():
+            row = ModelProviderRow(
+                id=str(uuid4()),
+                project_id=self.project_id,
+                name=name,
+                purpose=purpose.value,
+            )
+            session.add(row)
+            return row.id
+
+    def get_model_provider(self, provider_id: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            row = session.get(ModelProviderRow, provider_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("model provider not found")
+            return {
+                "id": row.id,
+                "name": row.name,
+                "purpose": row.purpose,
+            }
+
+    def save_model_provider_version(
+        self,
+        config: ModelProviderVersion,
+        *,
+        provider_name: str | None = None,
+    ) -> None:
+        with self.session_factory() as session, session.begin():
+            parent = session.get(ModelProviderRow, config.provider_id)
+            if parent is None or parent.project_id != self.project_id:
+                raise RepositoryError("model provider not found")
+            existing = session.get(ModelProviderVersionRow, config.id)
+            if existing is not None:
+                if existing.config_sha256 != config.config_sha256:
+                    raise RepositoryError("model provider version is immutable")
+                return
+            session.add(
+                ModelProviderVersionRow(
+                    id=config.id,
+                    project_id=self.project_id,
+                    provider_id=config.provider_id,
+                    version_no=config.version,
+                    name=provider_name or parent.name,
+                    provider_name=config.provider_name,
+                    purpose=config.purpose.value,
+                    base_url=config.base_url,
+                    model_id=config.model_id,
+                    model_version=config.model_version,
+                    secret_ref=config.secret_ref,
+                    timeout_seconds=config.timeout_seconds,
+                    max_tokens=config.max_tokens,
+                    temperature=config.temperature,
+                    max_concurrency=config.max_concurrency,
+                    max_retries=config.max_retries,
+                    embedding_dimensions=config.embedding_dimensions,
+                    allowed_hosts=sorted(config.allowed_hosts),
+                    capabilities=sorted(
+                        item.value for item in config.capabilities
+                    ),
+                    extra_params=config.extra_params,
+                    config_sha256=config.config_sha256,
+                    created_at=config.created_at,
+                )
+            )
+
+    def get_model_provider_version(
+        self, provider_version_id: str
+    ) -> ModelProviderVersion:
+        with self.session_factory() as session:
+            row = session.get(ModelProviderVersionRow, provider_version_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("model provider version not found")
+            return self._model_provider_from_row(row)
+
+    def list_model_provider_versions(self) -> list[dict[str, Any]]:
+        with self.session_factory() as session:
+            rows = session.scalars(
+                select(ModelProviderVersionRow)
+                .where(ModelProviderVersionRow.project_id == self.project_id)
+                .order_by(
+                    ModelProviderVersionRow.name,
+                    ModelProviderVersionRow.version_no.desc(),
+                )
+            ).all()
+            return [
+                {
+                    "id": row.id,
+                    "providerId": row.provider_id,
+                    "name": row.name,
+                    "version": row.version_no,
+                    "purpose": row.purpose,
+                    "providerName": row.provider_name,
+                    "modelId": row.model_id,
+                    "modelVersion": row.model_version,
+                    "capabilities": row.capabilities,
+                    "maxConcurrency": row.max_concurrency,
+                    "embeddingDimensions": row.embedding_dimensions,
+                    "configSha256": row.config_sha256,
+                }
+                for row in rows
+            ]
 
     def create_run(
         self,
@@ -366,6 +528,7 @@ class PostgresRepository:
                     target_version_id=run.spec.target_version_id,
                     evaluator_version_ids=run.spec.evaluator_version_ids,
                     judge_config_version_ids=run.spec.judge_config_version_ids,
+                    rag_mode=run.spec.rag_mode.value if run.spec.rag_mode else None,
                     spec_hash=run.spec.manifest_sha256,
                     max_concurrency=run.spec.max_concurrency,
                     timeout_seconds=run.spec.timeout_seconds,
@@ -447,26 +610,38 @@ class PostgresRepository:
     def get_run(self, run_id: str) -> EvaluationRun:
         with self.session_factory() as session:
             row = self._get_run_row(session, run_id)
-            spec = RunSpec(
-                id=row.id,
-                name=row.name,
-                dataset_version_id=self._benchmark_dataset_id(
-                    session, row.benchmark_version_id
-                ),
-                benchmark_version_id=row.benchmark_version_id,
-                target_version_id=row.target_version_id,
-                evaluator_version_ids=row.evaluator_version_ids,
-                judge_config_version_ids=row.judge_config_version_ids,
-                experiment=ExperimentSpec(name=row.name),
-                max_concurrency=row.max_concurrency,
-                timeout_seconds=row.timeout_seconds,
-                max_attempts=row.max_attempts,
-                evaluator_max_attempts=row.evaluator_max_attempts,
-                seed=row.seed,
-                created_at=_utc(row.created_at),
-                manifest=row.manifest,
-                manifest_sha256=row.spec_hash,
+            snapshot = session.scalar(
+                select(RunSpecSnapshotRow).where(
+                    RunSpecSnapshotRow.project_id == self.project_id,
+                    RunSpecSnapshotRow.run_id == row.id,
+                )
             )
+            if snapshot is not None:
+                spec = RunSpec.model_validate(snapshot.canonical_json)
+            else:
+                spec = RunSpec(
+                    id=row.id,
+                    name=row.name,
+                    dataset_version_id=self._benchmark_dataset_id(
+                        session, row.benchmark_version_id
+                    ),
+                    benchmark_version_id=row.benchmark_version_id,
+                    target_version_id=row.target_version_id,
+                    evaluator_version_ids=row.evaluator_version_ids,
+                    judge_config_version_ids=row.judge_config_version_ids,
+                    rag_mode=(
+                        RagEvaluationMode(row.rag_mode) if row.rag_mode else None
+                    ),
+                    experiment=ExperimentSpec(name=row.name),
+                    max_concurrency=row.max_concurrency,
+                    timeout_seconds=row.timeout_seconds,
+                    max_attempts=row.max_attempts,
+                    evaluator_max_attempts=row.evaluator_max_attempts,
+                    seed=row.seed,
+                    created_at=_utc(row.created_at),
+                    manifest=row.manifest,
+                    manifest_sha256=row.spec_hash,
+                )
             return EvaluationRun(
                 id=row.id,
                 spec=spec,
@@ -590,6 +765,7 @@ class PostgresRepository:
                     recorded_at=execution.recorded_at,
                 )
             )
+            session.flush()
             if execution.trace is not None:
                 session.add(
                     TraceRow(
@@ -599,6 +775,7 @@ class PostgresRepository:
                         payload=execution.trace.model_dump(mode="json"),
                     )
                 )
+                session.flush()
                 for span in execution.trace.spans:
                     session.add(
                         SpanRow(
@@ -640,10 +817,11 @@ class PostgresRepository:
             )
             return Trace.model_validate(row.payload) if row else None
 
-    def start_evaluation_batch(self, batch: EvaluationBatch) -> None:
+    def start_evaluation_batch(self, batch: EvaluationBatch) -> EvaluationBatch:
         with self.session_factory() as session, session.begin():
-            if session.get(EvaluationBatchRow, batch.id) is not None:
-                return
+            existing_row = session.get(EvaluationBatchRow, batch.id)
+            if existing_row is not None:
+                return self._batch_from_row(existing_row)
             if batch.kind == EvaluationBatchKind.MAIN:
                 session.scalar(
                     select(TrialRow)
@@ -651,14 +829,14 @@ class PostgresRepository:
                     .with_for_update()
                 )
                 existing = session.scalar(
-                    select(EvaluationBatchRow.id).where(
+                    select(EvaluationBatchRow).where(
                         EvaluationBatchRow.project_id == self.project_id,
                         EvaluationBatchRow.trial_id == batch.trial_id,
                         EvaluationBatchRow.kind == EvaluationBatchKind.MAIN.value,
                     )
                 )
                 if existing is not None:
-                    raise RepositoryError("trial already has a MAIN evaluation batch")
+                    return self._batch_from_row(existing)
             session.add(
                 EvaluationBatchRow(
                     id=batch.id,
@@ -676,6 +854,7 @@ class PostgresRepository:
                     finished_at=batch.finished_at,
                 )
             )
+            return batch
 
     def save_evaluation_attempt(self, attempt: EvaluationAttempt) -> None:
         with self.session_factory() as session, session.begin():
@@ -704,6 +883,52 @@ class PostgresRepository:
                     attempt.error.model_dump(mode="json") if attempt.error else None
                 )
                 existing.finished_at = attempt.finished_at
+
+    def allocate_evaluation_attempt(
+        self,
+        *,
+        batch_id: str,
+        evaluator_version_id: str,
+    ) -> EvaluationAttempt:
+        with self.session_factory() as session, session.begin():
+            batch = session.scalar(
+                select(EvaluationBatchRow)
+                .where(
+                    EvaluationBatchRow.project_id == self.project_id,
+                    EvaluationBatchRow.id == batch_id,
+                )
+                .with_for_update()
+            )
+            if batch is None:
+                raise RepositoryError("evaluation batch not found")
+            attempt_no = (
+                session.scalar(
+                    select(func.max(EvaluationAttemptRow.attempt_no)).where(
+                        EvaluationAttemptRow.project_id == self.project_id,
+                        EvaluationAttemptRow.evaluation_batch_id == batch_id,
+                        EvaluationAttemptRow.evaluator_version_id
+                        == evaluator_version_id,
+                    )
+                )
+                or 0
+            ) + 1
+            attempt = EvaluationAttempt(
+                evaluation_batch_id=batch_id,
+                evaluator_version_id=evaluator_version_id,
+                attempt_no=attempt_no,
+            )
+            session.add(
+                EvaluationAttemptRow(
+                    id=attempt.id,
+                    project_id=self.project_id,
+                    evaluation_batch_id=attempt.evaluation_batch_id,
+                    evaluator_version_id=attempt.evaluator_version_id,
+                    attempt_no=attempt.attempt_no,
+                    status=attempt.status.value,
+                    started_at=attempt.started_at,
+                )
+            )
+            return attempt
 
     def list_evaluation_attempts(self, batch_id: str) -> list[EvaluationAttempt]:
         with self.session_factory() as session:
@@ -735,9 +960,16 @@ class PostgresRepository:
         self,
         batch: EvaluationBatch,
         results: list[EvaluationResult],
-    ) -> None:
+    ) -> list[EvaluationResult]:
         with self.session_factory() as session, session.begin():
-            batch_row = session.get(EvaluationBatchRow, batch.id)
+            batch_row = session.scalar(
+                select(EvaluationBatchRow)
+                .where(
+                    EvaluationBatchRow.project_id == self.project_id,
+                    EvaluationBatchRow.id == batch.id,
+                )
+                .with_for_update()
+            )
             if batch_row is None:
                 raise RepositoryError("evaluation batch not found")
             existing_count = session.scalar(
@@ -749,10 +981,34 @@ class PostgresRepository:
                 .where(EvaluationResultRow.evaluation_batch_id == batch.id)
             )
             if existing_count:
-                raise RepositoryError("evaluation batch already has results")
+                rows = session.execute(
+                    select(EvaluationResultRow, ScoreRow)
+                    .join(
+                        ScoreRow,
+                        ScoreRow.evaluation_result_id == EvaluationResultRow.id,
+                    )
+                    .where(
+                        EvaluationResultRow.project_id == self.project_id,
+                        EvaluationResultRow.evaluation_batch_id == batch.id,
+                    )
+                    .order_by(EvaluationResultRow.created_at)
+                ).all()
+                return [
+                    self._result_from_rows(result_row, score_row)
+                    for result_row, score_row in rows
+                ]
             batch_row.status = batch.status.value
             batch_row.finished_at = batch.finished_at
             for result in results:
+                attempt_no = (
+                    session.scalar(
+                        select(EvaluationAttemptRow.attempt_no).where(
+                            EvaluationAttemptRow.id == result.evaluation_attempt_id
+                        )
+                    )
+                    if result.evaluation_attempt_id
+                    else 1
+                ) or 1
                 session.add(
                     EvaluationResultRow(
                         id=result.id,
@@ -762,14 +1018,14 @@ class PostgresRepository:
                         execution_result_id=result.execution_result_id,
                         evaluator_version_id=result.evaluator_version_id,
                         judge_config_version_id=result.judge_config_version_id,
-                        attempt_no=1,
+                        attempt_no=attempt_no,
                         status=result.status.value,
                         error_json=(
                             result.error.model_dump(mode="json")
                             if result.error
                             else None
                         ),
-                        usage_json={},
+                        usage_json=result.usage.model_dump(mode="json"),
                         created_at=result.created_at,
                     )
                 )
@@ -794,6 +1050,7 @@ class PostgresRepository:
                         created_at=result.created_at,
                     )
                 )
+            return results
 
     def complete_claim(self, claim: TrialClaim, trial: Trial) -> None:
         with self.session_factory() as session, session.begin():
@@ -872,6 +1129,46 @@ class PostgresRepository:
             row.execution_result_id = trial.execution_result_id
             row.evaluation_batch_id = trial.evaluation_batch_id
             row.updated_at = utc_now()
+
+    def fail_trial_initialization(
+        self,
+        *,
+        run_id: str,
+        trial_id: str,
+        error: Any,
+    ) -> bool:
+        with self.session_factory() as session, session.begin():
+            trial = session.scalar(
+                select(TrialRow)
+                .where(
+                    TrialRow.project_id == self.project_id,
+                    TrialRow.run_id == run_id,
+                    TrialRow.id == trial_id,
+                )
+                .with_for_update()
+            )
+            if trial is None:
+                raise RepositoryError("trial not found")
+            if trial.status in {
+                TrialStatus.COMPLETED.value,
+                TrialStatus.COMPLETED_WITH_ERRORS.value,
+                TrialStatus.TARGET_FAILED.value,
+                TrialStatus.PLATFORM_FAILED.value,
+                TrialStatus.CANCELLED.value,
+            }:
+                return False
+            now = utc_now()
+            if trial.active_attempt_id:
+                attempt = session.get(AttemptRow, trial.active_attempt_id)
+                if attempt is not None:
+                    attempt.status = AttemptStatus.LOST.value
+                    attempt.error_json = _error_dict(error)
+                    attempt.finished_at = now
+            trial.status = TrialStatus.PLATFORM_FAILED.value
+            trial.error_json = _error_dict(error)
+            trial.active_attempt_id = None
+            trial.updated_at = now
+            return True
 
     def save_run(self, run: EvaluationRun) -> None:
         with self.session_factory() as session, session.begin():
@@ -1209,6 +1506,7 @@ class PostgresRepository:
             "dataset": DatasetVersionRow,
             "benchmark": BenchmarkVersionRow,
             "target": TargetVersionRow,
+            "model_provider": ModelProviderVersionRow,
         }.get(kind)
         if table is None:
             raise ValueError("unsupported version kind")
@@ -1374,6 +1672,7 @@ class PostgresRepository:
             "dataset": DatasetVersionRow,
             "benchmark": BenchmarkVersionRow,
             "target": TargetVersionRow,
+            "model_provider": ModelProviderVersionRow,
         }.get(kind)
         if table is None:
             raise ValueError("unsupported version kind")
@@ -1381,6 +1680,7 @@ class PostgresRepository:
             DatasetVersionRow: DatasetVersionRow.dataset_id,
             BenchmarkVersionRow: BenchmarkVersionRow.benchmark_id,
             TargetVersionRow: TargetVersionRow.target_id,
+            ModelProviderVersionRow: ModelProviderVersionRow.provider_id,
         }[table]
         with self.session_factory() as session:
             rows = session.scalars(
@@ -1395,7 +1695,7 @@ class PostgresRepository:
                 {
                     "id": row.id,
                     "version": row.version_no,
-                    "status": row.status,
+                    "status": getattr(row, "status", "PUBLISHED"),
                     "createdAt": _utc(row.created_at).isoformat(),
                 }
                 for row in rows
@@ -1406,6 +1706,7 @@ class PostgresRepository:
             "dataset": DatasetVersionRow,
             "benchmark": BenchmarkVersionRow,
             "target": TargetVersionRow,
+            "model_provider": ModelProviderVersionRow,
         }.get(kind)
         if table is None:
             raise ValueError("unsupported version kind")
@@ -1413,6 +1714,7 @@ class PostgresRepository:
             DatasetVersionRow: DatasetVersionRow.dataset_id,
             BenchmarkVersionRow: BenchmarkVersionRow.benchmark_id,
             TargetVersionRow: TargetVersionRow.target_id,
+            ModelProviderVersionRow: ModelProviderVersionRow.provider_id,
         }[table]
         with self.session_factory() as session:
             current = session.scalar(
@@ -1462,6 +1764,7 @@ class PostgresRepository:
                     "version": row.version_no,
                     "appliesTo": row.applies_to,
                     "requiredFields": row.required_fields,
+                    "supportedModes": row.supported_modes,
                     "config": row.config_json,
                 }
                 for row in rows
@@ -1558,7 +1861,38 @@ class PostgresRepository:
             evaluator_version_ids=row.evaluator_version_ids,
             trials_per_case=row.trials_per_case,
             metric_policy=row.metric_policy,
+            rag_mode=RagEvaluationMode(row.rag_mode) if row.rag_mode else None,
             created_at=_utc(row.created_at),
+        )
+
+    @staticmethod
+    def _model_provider_from_row(
+        row: ModelProviderVersionRow,
+    ) -> ModelProviderVersion:
+        return ModelProviderVersion(
+            id=row.id,
+            provider_id=row.provider_id,
+            version=row.version_no,
+            name=row.name,
+            provider_name=row.provider_name,
+            purpose=ModelProviderPurpose(row.purpose),
+            base_url=row.base_url,
+            model_id=row.model_id,
+            model_version=row.model_version,
+            secret_ref=row.secret_ref,
+            timeout_seconds=row.timeout_seconds,
+            max_tokens=row.max_tokens,
+            temperature=row.temperature,
+            max_concurrency=row.max_concurrency,
+            max_retries=row.max_retries,
+            embedding_dimensions=row.embedding_dimensions,
+            allowed_hosts=set(row.allowed_hosts),
+            capabilities={
+                ModelProviderCapability(item) for item in row.capabilities
+            },
+            extra_params=row.extra_params,
+            created_at=_utc(row.created_at),
+            config_sha256=row.config_sha256,
         )
 
     def _claim_row(
@@ -1691,6 +2025,7 @@ class PostgresRepository:
             evaluator_version_id=result_row.evaluator_version_id,
             judge_config_version_id=result_row.judge_config_version_id,
             status=MetricStatus(result_row.status),
+            usage=Usage.model_validate(result_row.usage_json or {}),
             score=Score(
                 metric_key=score_row.metric_key,
                 metric_name=score_row.metric_name,
@@ -1787,6 +2122,7 @@ class PostgresRepository:
                 "evaluator_version_ids": sorted(benchmark.evaluator_version_ids),
                 "trials_per_case": benchmark.trials_per_case,
                 "metric_policy": benchmark.metric_policy,
+                "rag_mode": benchmark.rag_mode.value if benchmark.rag_mode else None,
             }
         )
 

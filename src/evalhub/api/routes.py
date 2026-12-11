@@ -27,16 +27,19 @@ from evalhub.api.schemas import (
     DatasetCreateRequest,
     DatasetCreateResponse,
     JudgeConfigRequest,
+    ModelProviderCreateRequest,
+    ModelProviderVersionRequest,
     ProjectCreateRequest,
     ProjectCreateResponse,
     PublishResponse,
+    RagCompatibilityRequest,
     RescoreRequest,
     RunCreateRequest,
     RunCreateResponse,
     TargetCreateRequest,
     TargetVersionRequest,
 )
-from evalhub.domain.models import CaseType, Project
+from evalhub.domain.models import CaseType, ModelProviderPurpose, Project
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.repositories.memory import RepositoryError, StateConflictError
 from evalhub.services.evalhub import EvalHubService
@@ -202,6 +205,82 @@ def list_targets(
     return repository.list_targets()
 
 
+@router.post("/projects/{project_id}/model-providers")
+def create_model_provider(
+    payload: ModelProviderCreateRequest,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        provider_id = service.create_model_provider(
+            name=payload.name,
+            purpose=payload.purpose,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"id": provider_id, "name": payload.name, "purpose": payload.purpose}
+
+
+@router.get("/projects/{project_id}/model-providers")
+def list_model_providers(
+    repository: PostgresRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_model_provider_versions()
+
+
+@router.post("/projects/{project_id}/model-providers/{provider_id}/versions")
+def create_model_provider_version(
+    provider_id: str,
+    payload: ModelProviderVersionRequest,
+    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        provider = repository.get_model_provider(provider_id)
+        version = service.create_model_provider_version(
+            provider_id=provider_id,
+            name=provider["name"],
+            purpose=ModelProviderPurpose(provider["purpose"]),
+            provider_name=payload.providerName,
+            base_url=payload.baseUrl,
+            model_id=payload.modelId,
+            model_version=payload.modelVersion,
+            secret_ref=payload.secretRef,
+            timeout_seconds=payload.timeoutSeconds,
+            max_tokens=payload.maxTokens,
+            temperature=payload.temperature,
+            max_concurrency=payload.maxConcurrency,
+            max_retries=payload.maxRetries,
+            embedding_dimensions=payload.embeddingDimensions,
+            allowed_hosts=set(payload.allowedHosts),
+            capabilities=set(payload.capabilities),
+            extra_params=payload.extraParams,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return version.model_dump(mode="json")
+
+
+@router.get("/projects/{project_id}/model-providers/{provider_id}/versions")
+def list_model_provider_versions(
+    provider_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_versions("model_provider", provider_id)
+
+
+@router.post(
+    "/projects/{project_id}/model-providers/versions/{version_id}/connection-tests"
+)
+async def test_model_provider_connection(
+    version_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return await service.test_model_provider_connection(version_id)
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/projects/{project_id}/targets/{target_id}/versions")
 def create_target_version(
     target_id: str,
@@ -292,6 +371,7 @@ def create_benchmark_version(
             evaluator_names=payload.evaluatorNames,
             trials_per_case=payload.trialsPerCase,
             threshold_policy=payload.thresholdPolicy,
+            rag_mode=payload.ragMode,
             publish=payload.publish,
         )
     except (ValueError, RepositoryError) as exc:
@@ -310,8 +390,23 @@ def list_benchmark_versions(
 @router.get("/projects/{project_id}/evaluators")
 def list_evaluators(
     repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
+    service.ensures_builtin_evaluators()
     return repository.list_evaluator_versions()
+
+
+@router.get("/projects/{project_id}/ragas/metrics")
+def list_ragas_metrics(
+    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    service.ensures_builtin_evaluators()
+    return [
+        item
+        for item in repository.list_evaluator_versions()
+        if item["config"].get("implementation") == "ragas"
+    ]
 
 
 @router.post("/projects/{project_id}/judge-configs")
@@ -322,6 +417,7 @@ def create_judge_config(
     try:
         config = service.create_judge_config(
             name=payload.name,
+            provider_version_id=payload.providerVersionId,
             model=payload.model,
             prompt_template=payload.promptTemplate,
             generation_params=payload.generationParams,
@@ -330,6 +426,23 @@ def create_judge_config(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return config.model_dump(mode="json")
+
+
+@router.post("/projects/{project_id}/rag/compatibility-checks")
+def check_rag_compatibility(
+    payload: RagCompatibilityRequest,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.rag_compatibility(
+            benchmark_version_id=payload.benchmarkVersionId,
+            target_version_id=payload.targetVersionId,
+            rag_mode=payload.ragMode,
+            evaluator_version_ids=payload.evaluatorVersionIds,
+            judge_config_version_ids=payload.judgeConfigVersionIds,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post(
@@ -358,10 +471,13 @@ def create_run(
     try:
         run, trials = service.create_run(
             name=payload.name,
+            experiment_name=payload.experimentName,
+            experiment_allowed_changes=payload.experimentAllowedChanges,
             benchmark_version_id=payload.benchmarkVersionId,
             target_version_id=payload.targetVersionId,
             evaluator_version_ids=payload.evaluatorVersionIds,
             judge_config_version_ids=payload.judgeConfigVersionIds,
+            rag_mode=payload.ragMode,
             max_concurrency=payload.maxConcurrency,
             timeout_seconds=payload.timeoutSeconds,
             max_attempts=payload.maxAttempts,
@@ -533,11 +649,17 @@ def rescore_run(
 @router.get("/projects/{project_id}/runs/{run_id}/report")
 def get_report(
     run_id: str,
-    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
 ) -> dict:
-    return _not_found(repository.get_summary, run_id, "summary").model_dump(
-        mode="json"
-    )
+    return _not_found(service.run_report, run_id, "summary")
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/attributions")
+def get_run_attributions(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    return _not_found(service.run_attributions, run_id, "run")
 
 
 @router.get("/projects/{project_id}/experiments/compare-runs")

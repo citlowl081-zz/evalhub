@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import httpx
 from jsonschema import Draft202012Validator, ValidationError
 
+from evalhub.adapters.http import EndpointPolicy
 from evalhub.domain.models import (
     ErrorClass,
     ErrorInfo,
@@ -25,6 +27,9 @@ class OpenAICompatibleJudgeProvider:
         base_url: str,
         secret_ref: str,
         secret_resolver: SecretResolver,
+        default_generation_params: dict[str, Any] | None = None,
+        policy: EndpointPolicy | None = None,
+        policy_config: dict[str, Any] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         if not base_url.startswith(("http://", "https://")):
@@ -32,6 +37,9 @@ class OpenAICompatibleJudgeProvider:
         self.base_url = base_url.rstrip("/")
         self.secret_ref = secret_ref
         self.secret_resolver = secret_resolver
+        self.default_generation_params = dict(default_generation_params or {})
+        self.policy = policy
+        self.policy_config = dict(policy_config or {})
         self._client = client
 
     async def invoke(
@@ -40,7 +48,29 @@ class OpenAICompatibleJudgeProvider:
         runtime: EvaluationRuntime,
     ) -> JudgeResponse:
         del runtime
-        api_key = self.secret_resolver.resolve(self.secret_ref)
+        if self.policy is not None:
+            try:
+                self.policy.validate(self.base_url, self.policy_config)
+            except ValueError as exc:
+                return JudgeResponse(
+                    status="SCHEMA_ERROR",
+                    error=ErrorInfo(
+                        error_class=ErrorClass.JUDGE,
+                        code="JUDGE_ENDPOINT_BLOCKED",
+                        message=str(exc),
+                    ),
+                )
+        try:
+            api_key = self.secret_resolver.resolve(self.secret_ref)
+        except KeyError:
+            return JudgeResponse(
+                status="SCHEMA_ERROR",
+                error=ErrorInfo(
+                    error_class=ErrorClass.JUDGE,
+                    code="JUDGE_SECRET_MISSING",
+                    message="judge secret could not be resolved",
+                ),
+            )
         if not api_key:
             return JudgeResponse(
                 status="SCHEMA_ERROR",
@@ -50,12 +80,16 @@ class OpenAICompatibleJudgeProvider:
                     message="judge secret could not be resolved",
                 ),
             )
-        timeout = float(request.generation_params.get("timeout_seconds", 60))
+        generation_params = {
+            **self.default_generation_params,
+            **request.generation_params,
+        }
+        timeout = float(generation_params.get("timeout_seconds", 60))
         body: dict[str, Any] = {
             "model": request.model,
             "messages": [{"role": "user", "content": request.prompt}],
-            "temperature": request.generation_params.get("temperature", 0),
-            "max_tokens": request.generation_params.get("max_tokens", 1024),
+            "temperature": generation_params.get("temperature", 0),
+            "max_tokens": generation_params.get("max_tokens", 1024),
         }
         if request.response_schema:
             body["response_format"] = {"type": "json_object"}
@@ -64,6 +98,7 @@ class OpenAICompatibleJudgeProvider:
             follow_redirects=False,
         )
         close_client = self._client is None
+        started = time.monotonic()
         try:
             response = await client.post(
                 f"{self.base_url}/chat/completions",
@@ -71,7 +106,7 @@ class OpenAICompatibleJudgeProvider:
                 json=body,
             )
             max_response_bytes = int(
-                request.generation_params.get("max_response_bytes", 2_000_000)
+                generation_params.get("max_response_bytes", 2_000_000)
             )
             if len(response.content) > max_response_bytes:
                 return JudgeResponse(
@@ -110,7 +145,9 @@ class OpenAICompatibleJudgeProvider:
 
         try:
             raw_text = payload["choices"][0]["message"]["content"]
-            usage = _extract_usage(payload)
+            usage = _extract_usage(payload).model_copy(
+                update={"latency_ms": int((time.monotonic() - started) * 1000)}
+            )
         except (KeyError, IndexError, TypeError):
             return JudgeResponse(
                 status="SCHEMA_ERROR",

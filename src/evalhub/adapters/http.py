@@ -184,12 +184,37 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
         output["citations"] = _get_path(payload, mapping["citations"])
     retrieval = None
     if mapping.get("retrieval"):
-        raw_items = _get_path(payload, mapping["retrieval"]) or []
         try:
-            retrieval = RetrievalObservation(
-                items=[RetrievalItem.model_validate(item) for item in raw_items],
-                top_k=config.get("top_k"),
-            )
+            if isinstance(mapping["retrieval"], dict):
+                fields = mapping["retrieval"]
+                retrieval = RetrievalObservation(
+                    items=_retrieval_items(payload, fields.get("items")),
+                    initial_items=_retrieval_items(
+                        payload, fields.get("initialItems")
+                    ),
+                    fused_items=_retrieval_items(
+                        payload, fields.get("fusedItems")
+                    ),
+                    reranked_items=_retrieval_items(
+                        payload, fields.get("rerankedItems")
+                    ),
+                    final_context_items=_retrieval_items(
+                        payload, fields.get("finalContextItems")
+                    ),
+                    actual_generation_contexts=list(
+                        _get_path(
+                            payload,
+                            fields.get("actualGenerationContexts", ""),
+                        )
+                        or []
+                    ),
+                    top_k=config.get("top_k"),
+                )
+            else:
+                retrieval = RetrievalObservation(
+                    items=_retrieval_items(payload, mapping["retrieval"]),
+                    top_k=config.get("top_k"),
+                )
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_RETRIEVAL_MAPPING", str(exc))
     tool_calls = []
@@ -204,12 +229,23 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
     usage = Usage()
     if mapping.get("usage"):
         usage = Usage.model_validate(_get_path(payload, mapping["usage"]) or {})
+    if mapping.get("latencyMs"):
+        usage = usage.model_copy(
+            update={
+                "latency_ms": int(_get_path(payload, mapping["latencyMs"]) or 0)
+            }
+        )
     trace = None
     if mapping.get("trace"):
         try:
             trace = Trace.model_validate(_get_path(payload, mapping["trace"]))
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_TRACE_MAPPING", str(exc))
+    elif mapping.get("traceId"):
+        trace = Trace(
+            external_trace_id=str(_get_path(payload, mapping["traceId"])),
+            trace_schema="CUSTOM",
+        )
     return TargetObservation(
         status=ExecutionStatus.SUCCEEDED,
         output=output or None,
@@ -218,6 +254,15 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
         trace=trace,
         usage=usage,
     )
+
+
+def _retrieval_items(payload: dict[str, Any], path: str | None) -> list[RetrievalItem]:
+    if not path:
+        return []
+    return [
+        RetrievalItem.model_validate(item)
+        for item in (_get_path(payload, path) or [])
+    ]
 
 
 def _get_path(data: Any, path: str) -> Any:

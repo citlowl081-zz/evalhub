@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,7 @@ from evalhub.domain.models import (
     ExecutionResult,
     ExecutionStatus,
     MetricStatus,
+    MetricValueType,
     RunStatus,
     TargetInput,
     Trial,
@@ -41,6 +43,7 @@ from evalhub.protocols.core import (
     TargetRuntime,
     TrialClaim,
 )
+from evalhub.repositories.memory import LeaseError
 
 
 @dataclass(slots=True)
@@ -149,7 +152,11 @@ class EvaluationRunner:
             target_version = self.repository.get_target(
                 self.repository.get_run(claim.trial.run_id).spec.target_version_id
             )
-            target_input = self._build_target_input(case.target_input, target_version)
+            target_input = self._build_target_input(
+                case.target_input,
+                target_version,
+                case,
+            )
             request = TargetExecutionRequest(
                 run_id=claim.trial.run_id,
                 trial_id=claim.trial.id,
@@ -234,6 +241,17 @@ class EvaluationRunner:
             claim.trial.status = TrialStatus.CANCELLED
             self.repository.complete_claim(claim, claim.trial)
             raise
+        except LeaseError:
+            # The recovery worker owns cleanup after a lease is lost. Retrying
+            # the stale claim here would raise a second LeaseError.
+            return next(
+                (
+                    item
+                    for item in self.repository.list_trials(claim.trial.run_id)
+                    if item.id == claim.trial.id
+                ),
+                claim.trial,
+            )
         except Exception as exc:
             error = ErrorInfo(
                 error_class=ErrorClass.PLATFORM_INFRA,
@@ -353,8 +371,11 @@ class EvaluationRunner:
         existing_batch: EvaluationBatch | None = None,
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(trial.run_id)
+        benchmark = self.repository.get_benchmark(run.spec.benchmark_version_id)
         case = self._find_case(trial)
-        selected_ids = evaluator_version_ids or run.spec.evaluator_version_ids
+        selected_ids = list(
+            dict.fromkeys(evaluator_version_ids or run.spec.evaluator_version_ids)
+        )
         batch = existing_batch or EvaluationBatch(
             execution_result_id=execution.id,
             trial_id=trial.id,
@@ -365,9 +386,16 @@ class EvaluationRunner:
             supersedes_batch_id=supersedes_batch_id,
         )
         if existing_batch is None:
-            self.repository.start_evaluation_batch(batch)
+            batch = self.repository.start_evaluation_batch(batch)
         results: list[EvaluationResult] = []
+        existing_results = self.repository.list_results(batch.id)
+        results_by_evaluator = {
+            result.evaluator_version_id: result for result in existing_results
+        }
         for evaluator_id in selected_ids:
+            if evaluator_id in results_by_evaluator:
+                results.append(results_by_evaluator[evaluator_id])
+                continue
             evaluator = self.evaluators.get(evaluator_id)
             if evaluator is None:
                 output = evaluator_error(
@@ -390,7 +418,7 @@ class EvaluationRunner:
                         execution,
                         evaluator_id,
                         output,
-                        evaluator.version.judge_config_version_id,
+                        _judge_config_id_for_evaluator(evaluator, run),
                         None,
                     )
                 )
@@ -398,13 +426,18 @@ class EvaluationRunner:
             output, evaluation_attempt_id = await self._evaluate_with_retry(
                 evaluator, case, execution, run, batch
             )
+            output = _apply_threshold_policy(
+                output,
+                benchmark.metric_policy,
+                evaluator.name,
+            )
             results.append(
                 _to_result(
                     batch,
                     execution,
                     evaluator_id,
                     output,
-                    evaluator.version.judge_config_version_id,
+                    _judge_config_id_for_evaluator(evaluator, run),
                     evaluation_attempt_id,
                 )
             )
@@ -425,7 +458,7 @@ class EvaluationRunner:
         else:
             batch.status = EvaluationBatchStatus.COMPLETED
         batch.finished_at = utc_now()
-        self.repository.commit_evaluation_results(batch, results)
+        results = self.repository.commit_evaluation_results(batch, results)
         return batch, results
 
     async def _evaluate_with_retry(
@@ -438,14 +471,13 @@ class EvaluationRunner:
     ) -> tuple[EvaluatorOutput, str]:
         last_error: Exception | None = None
         final_attempt: EvaluationAttempt | None = None
-        for attempt_no in range(1, run.spec.evaluator_max_attempts + 1):
-            final_attempt = EvaluationAttempt(
-                evaluation_batch_id=batch.id,
+        for _ in range(run.spec.evaluator_max_attempts):
+            final_attempt = self.repository.allocate_evaluation_attempt(
+                batch_id=batch.id,
                 evaluator_version_id=evaluator.version.id,
-                attempt_no=attempt_no,
             )
-            self.repository.save_evaluation_attempt(final_attempt)
             try:
+                started = time.monotonic()
                 output = await asyncio.wait_for(
                     evaluator.evaluate(
                         case,
@@ -456,6 +488,18 @@ class EvaluationRunner:
                         ),
                     ),
                     timeout=run.spec.timeout_seconds,
+                )
+                output = output.model_copy(
+                    update={
+                        "usage": output.usage.model_copy(
+                            update={
+                                "latency_ms": max(
+                                    output.usage.latency_ms,
+                                    int((time.monotonic() - started) * 1000),
+                                )
+                            }
+                        )
+                    }
                 )
                 final_attempt.status = EvaluationAttemptStatus.SUCCEEDED
                 final_attempt.finished_at = utc_now()
@@ -496,17 +540,31 @@ class EvaluationRunner:
             if not self.repository.heartbeat(claim, self.config.lease_seconds):
                 return
 
-    def _build_target_input(self, target_input: TargetInput, target_version) -> TargetInput:
+    def _build_target_input(
+        self,
+        target_input: TargetInput,
+        target_version,
+        case=None,
+    ) -> TargetInput:
         mode = target_version.adapter_config.get("context_mode", "NONE")
         if mode == "NONE":
             return target_input
         if not target_version.adapter_config.get("allow_gold_context_injection", False):
             raise ValueError("context injection requires explicit allow_gold_context_injection")
+        contexts = list(
+            target_version.adapter_config.get("injected_contexts", [])
+        )
+        if (
+            target_version.adapter_config.get("context_source") == "case_gold"
+            and case is not None
+            and hasattr(case.evaluation_context.expected, "gold_contexts")
+        ):
+            contexts = list(case.evaluation_context.expected.gold_contexts)
         return target_input.model_copy(
             update={
                 "context_injection": ContextInjection(
                     mode=mode,
-                    contexts=list(target_version.adapter_config.get("injected_contexts", [])),
+                    contexts=contexts,
                     reason="explicit_target_control_variable",
                 )
             }
@@ -592,7 +650,48 @@ def _to_result(
         status=output.status,
         score=output.score,
         error=output.error,
+        usage=output.usage,
     )
+
+
+def _apply_threshold_policy(
+    output: EvaluatorOutput,
+    metric_policy: dict[str, Any],
+    evaluator_name: str,
+) -> EvaluatorOutput:
+    if (
+        output.score.value.value_type != MetricValueType.NUMERIC
+        or output.score.value.numeric is None
+    ):
+        return output
+    metric_key = output.score.metric_key
+    configured = metric_policy.get(metric_key)
+    if configured is None:
+        configured = metric_policy.get(evaluator_name)
+    if isinstance(configured, dict):
+        threshold = configured.get("threshold")
+        higher_is_better = bool(configured.get("higherIsBetter", True))
+    else:
+        threshold = configured
+        higher_is_better = True
+    if threshold is None:
+        return output
+    value = output.score.value.numeric
+    passed = value >= float(threshold) if higher_is_better else value <= float(threshold)
+    status = MetricStatus.PASSED if passed else MetricStatus.FAILED
+    score = output.score.model_copy(
+        update={"threshold": float(threshold), "status": status}
+    )
+    return output.model_copy(update={"status": status, "score": score})
+
+
+def _judge_config_id_for_evaluator(
+    evaluator: Evaluator,
+    run: EvaluationRun,
+) -> str | None:
+    if evaluator.name == "rubric_judge" or evaluator.name.startswith("ragas_"):
+        return run.spec.judge_config_version_ids[0] if run.spec.judge_config_version_ids else None
+    return evaluator.version.judge_config_version_id
 
 
 def _empty_score(metric_key: str, reason: str):

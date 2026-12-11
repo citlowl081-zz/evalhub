@@ -93,6 +93,37 @@ def _command_check(
     )
 
 
+def _real_model_check(root: Path) -> CheckResult:
+    command = ["uv", "run", "python", "scripts/verify_real_models.py"]
+    started = time.monotonic()
+    try:
+        result = run(command, cwd=root, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _result(
+            "real_model_validation",
+            "FAIL",
+            command=command,
+            started=started,
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+    status = (
+        "PASS"
+        if result.returncode == 0
+        else "BLOCKED"
+        if result.returncode == 2
+        else "FAIL"
+    )
+    return _result(
+        "real_model_validation",
+        status,
+        command=command,
+        started=started,
+        detail="\n".join(
+            item for item in [result.stdout, result.stderr] if item.strip()
+        ),
+    )
+
+
 def _syntax_check(root: Path) -> CheckResult:
     started = time.monotonic()
     targets = [
@@ -269,6 +300,22 @@ def run_quality_gate(
             )
         )
         if include_tests:
+            checks.append(
+                _command_check(
+                    "ragas_contract",
+                    [
+                        "uv",
+                        "run",
+                        "pytest",
+                        "-q",
+                        "-m",
+                        "ragas",
+                        "tests/unit/test_ragas_native.py",
+                    ],
+                    root=root,
+                    timeout=180,
+                )
+            )
             if _service_healthy():
                 checks.append(
                     _command_check(
@@ -280,7 +327,7 @@ def run_quality_gate(
                             "-q",
                             "-m",
                             "e2e",
-                            "tests/e2e/test_phase1b_e2e.py",
+                            "tests/e2e",
                             "-m",
                             "e2e",
                         ],
@@ -301,22 +348,7 @@ def run_quality_gate(
                 )
 
     if level == "release":
-        model_configured = bool(os.getenv("EVALHUB_JUDGE_BASE_URL")) and bool(
-            os.getenv("EVALHUB_JUDGE_API_KEY") or os.getenv("EVALHUB_SECRETS_JSON")
-        )
-        checks.append(
-            CheckResult(
-                name="real_model_validation",
-                status="PASS" if model_configured else "BLOCKED",
-                command=None,
-                durationSeconds=0.0,
-                detail=(
-                    "model credentials detected; run real model acceptance separately"
-                    if model_configured
-                    else "company model credentials are not configured"
-                ),
-            )
-        )
+        checks.append(_real_model_check(root))
         checks.append(
             _command_check(
                 "release_image_build",

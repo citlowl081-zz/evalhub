@@ -8,13 +8,22 @@ from evalhub.adapters.http import (
     effective_allowed_hosts,
 )
 from evalhub.config import Settings, settings
+from evalhub.demos.advanced_rag import (
+    AdvancedRagConfig,
+    create_advanced_rag_target_adapter,
+)
 from evalhub.demos.agent import (
     agent_environment,
     agent_evaluator_instances,
     create_agent_target_adapter,
 )
 from evalhub.demos.rag import create_rag_target_adapter, rag_evaluator_instances
-from evalhub.domain.models import CaseType, EvaluatorVersion
+from evalhub.domain.models import (
+    CaseType,
+    EvaluatorVersion,
+    ModelProviderPurpose,
+    RagEvaluationMode,
+)
 from evalhub.evaluators.agent import (
     CriticalRuleComplianceEvaluator,
     EnvironmentStateEvaluator,
@@ -23,11 +32,26 @@ from evalhub.evaluators.agent import (
     ToolSelectionEvaluator,
 )
 from evalhub.evaluators.common import ExactMatchEvaluator, JSONSchemaEvaluator
+from evalhub.evaluators.judge_backed import RubricJudgeEvaluator
 from evalhub.evaluators.rag import (
+    CitationAccuracyEvaluator,
     MRREvaluator,
     NDCGAtKEvaluator,
     PrecisionAtKEvaluator,
     RecallAtKEvaluator,
+    RefusalAccuracyEvaluator,
+)
+from evalhub.evaluators.ragas_adapter import (
+    RagasEvaluatorAdapter,
+    RagasRuntime,
+    build_ragas_runtime,
+)
+from evalhub.judges.openai_compatible import OpenAICompatibleJudgeProvider
+from evalhub.models.gateway import (
+    OpenAICompatibleEmbeddingProvider,
+    OpenAICompatibleGateway,
+    OpenAICompatibleReranker,
+    OpenAICompatibleTextGenerator,
 )
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.runner.engine import EvaluationRunner, RunnerConfig
@@ -71,6 +95,37 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "case.evaluationContext.expected.evidence",
             },
             {"top_k": 3, "level": "chunk", "threshold": 0.5},
+        ),
+        (
+            "citation_accuracy",
+            {CaseType.RAG},
+            {
+                "execution.output.citations",
+                "case.evaluationContext.expected.requiredCitations",
+            },
+            {"threshold": 1.0},
+        ),
+        (
+            "refusal_accuracy",
+            {CaseType.RAG},
+            {
+                "execution.output.answer",
+                "case.evaluationContext.expected.shouldRefuse",
+            },
+            {"threshold": 1.0},
+        ),
+        (
+            "rubric_judge",
+            {CaseType.RAG, CaseType.AGENT, CaseType.LLM},
+            {
+                "execution.output",
+                "case.evaluationContext.expected",
+                "case.evaluationContext.rubric",
+            },
+            {
+                "implementation": "judge",
+                "requiresLLM": True,
+            },
         ),
         (
             "task_completion",
@@ -130,7 +185,100 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
             {"execution.output"},
             {"schema": {"type": "object"}},
         ),
+        (
+            "ragas_context_precision",
+            {CaseType.RAG},
+            {
+                "execution.retrieval.actualGenerationContexts",
+                "case.evaluationContext.expected.answer",
+            },
+            {
+                "implementation": "ragas",
+                "ragasVersion": "0.4.4",
+                "requiresLLM": True,
+                "requiresEmbedding": False,
+            },
+        ),
+        (
+            "ragas_context_recall",
+            {CaseType.RAG},
+            {
+                "execution.retrieval.actualGenerationContexts",
+                "case.evaluationContext.expected.answer",
+            },
+            {
+                "implementation": "ragas",
+                "ragasVersion": "0.4.4",
+                "requiresLLM": True,
+                "requiresEmbedding": False,
+            },
+        ),
+        (
+            "ragas_faithfulness",
+            {CaseType.RAG},
+            {
+                "execution.output.answer",
+                "execution.retrieval.actualGenerationContexts",
+            },
+            {
+                "implementation": "ragas",
+                "ragasVersion": "0.4.4",
+                "requiresLLM": True,
+                "requiresEmbedding": False,
+            },
+        ),
+        (
+            "ragas_answer_correctness",
+            {CaseType.RAG},
+            {"execution.output.answer", "case.evaluationContext.expected.answer"},
+            {
+                "implementation": "ragas",
+                "ragasVersion": "0.4.4",
+                "requiresLLM": True,
+                "requiresEmbedding": True,
+            },
+        ),
+        (
+            "ragas_answer_relevancy",
+            {CaseType.RAG},
+            {"execution.output.answer"},
+            {
+                "implementation": "ragas",
+                "ragasVersion": "0.4.4",
+                "requiresLLM": True,
+                "requiresEmbedding": True,
+            },
+        ),
     ]
+    retrieval_modes = {
+        RagEvaluationMode.RETRIEVAL_ONLY,
+        RagEvaluationMode.END_TO_END,
+    }
+    generation_modes = {
+        RagEvaluationMode.GENERATION_ONLY,
+        RagEvaluationMode.END_TO_END,
+    }
+    all_modes = {
+        RagEvaluationMode.RETRIEVAL_ONLY,
+        RagEvaluationMode.GENERATION_ONLY,
+        RagEvaluationMode.END_TO_END,
+    }
+    modes_by_name = {
+        "recall_at_k": retrieval_modes,
+        "precision_at_k": retrieval_modes,
+        "mrr": retrieval_modes,
+        "ndcg_at_k": retrieval_modes,
+        "citation_accuracy": generation_modes,
+        "refusal_accuracy": generation_modes,
+        "rubric_judge": all_modes,
+        "ragas_context_precision": retrieval_modes,
+        "ragas_context_recall": retrieval_modes,
+        "ragas_faithfulness": generation_modes,
+        "ragas_answer_correctness": generation_modes,
+        "ragas_answer_relevancy": generation_modes,
+        "exact_match": all_modes,
+        "json_schema": all_modes,
+    }
     return [
         EvaluatorVersion(
             id=str(uuid5(NAMESPACE_URL, f"evalhub:{project_id}:{name}:1")),
@@ -138,13 +286,34 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
             version=1,
             applies_to=applies_to,
             required_fields=required_fields,
+            supported_modes=modes_by_name.get(name, set()),
             config=config,
         )
         for name, applies_to, required_fields, config in specs
     ]
 
 
-def evaluator_from_version(version: EvaluatorVersion):
+def evaluator_from_version(
+    version: EvaluatorVersion,
+    *,
+    ragas_runtime: RagasRuntime | None = None,
+    judge_config=None,
+):
+    evaluator = _build_evaluator(
+        version,
+        ragas_runtime=ragas_runtime,
+        judge_config=judge_config,
+    )
+    evaluator.version = version
+    return evaluator
+
+
+def _build_evaluator(
+    version: EvaluatorVersion,
+    *,
+    ragas_runtime: RagasRuntime | None = None,
+    judge_config=None,
+):
     config = version.config
     name = version.name
     if name == "recall_at_k":
@@ -155,6 +324,10 @@ def evaluator_from_version(version: EvaluatorVersion):
         return MRREvaluator(**config)
     if name == "ndcg_at_k":
         return NDCGAtKEvaluator(**config)
+    if name == "citation_accuracy":
+        return CitationAccuracyEvaluator(**config)
+    if name == "refusal_accuracy":
+        return RefusalAccuracyEvaluator(**config)
     if name == "task_completion":
         return TaskCompletionEvaluator(**config)
     if name == "environment_state":
@@ -169,6 +342,16 @@ def evaluator_from_version(version: EvaluatorVersion):
         return ExactMatchEvaluator(**config)
     if name == "json_schema":
         return JSONSchemaEvaluator(**config)
+    if name == "rubric_judge":
+        if judge_config is None:
+            raise ValueError("rubric_judge requires a judge config")
+        return RubricJudgeEvaluator(judge_config=judge_config)
+    if name.startswith("ragas_"):
+        return RagasEvaluatorAdapter(
+            version=version,
+            runtime=ragas_runtime,
+            threshold=config.get("threshold"),
+        )
     raise ValueError(f"unknown builtin evaluator {name!r}")
 
 
@@ -182,6 +365,22 @@ def create_worker_runner(
     run = repository.get_run(run_id)
     target_version = repository.get_target(run.spec.target_version_id)
     secret_resolver = EnvSecretResolver()
+    evaluator_versions = [
+        repository.get_evaluator(evaluator_id)
+        for evaluator_id in run.spec.evaluator_version_ids
+    ]
+    judge_config = (
+        repository.get_judge_config(run.spec.judge_config_version_ids[0])
+        if run.spec.judge_config_version_ids
+        else None
+    )
+    ragas_runtime = _create_ragas_runtime(
+        repository,
+        run,
+        target_version,
+        secret_resolver,
+        app_settings,
+    )
     environment_factory = None
     if target_version.adapter_name == "deterministic-bm25-rag":
         adapter = create_rag_target_adapter()
@@ -190,6 +389,48 @@ def create_worker_runner(
         adapter = create_agent_target_adapter()
         evaluator_instances = agent_evaluator_instances()
         environment_factory = agent_environment
+    elif target_version.adapter_name == "advanced-rag":
+        config = target_version.adapter_config
+        mode = run.spec.rag_mode or RagEvaluationMode(
+            config.get("rag_mode", RagEvaluationMode.END_TO_END.value)
+        )
+        embedding_provider = _optional_model_component(
+            repository,
+            config.get("embedding_provider_version_id"),
+            ModelProviderPurpose.EMBEDDING,
+            app_settings,
+            secret_resolver,
+            OpenAICompatibleEmbeddingProvider,
+        )
+        text_generator = _optional_model_component(
+            repository,
+            config.get("generator_provider_version_id"),
+            ModelProviderPurpose.TARGET,
+            app_settings,
+            secret_resolver,
+            OpenAICompatibleTextGenerator,
+        )
+        reranker = _optional_model_component(
+            repository,
+            config.get("reranker_provider_version_id"),
+            ModelProviderPurpose.RERANKER,
+            app_settings,
+            secret_resolver,
+            OpenAICompatibleReranker,
+        )
+        adapter = create_advanced_rag_target_adapter(
+            config=AdvancedRagConfig(
+                strategy=config.get("retrieval_strategy", "bm25"),
+                mode=mode,
+                top_k=int(config.get("top_k", 5)),
+                final_context_k=int(config.get("final_context_k", 3)),
+                rrf_k=int(config.get("rrf_k", 60)),
+            ),
+            embedding_provider=embedding_provider,
+            text_generator=text_generator,
+            reranker=reranker,
+        )
+        evaluator_instances = []
     elif target_version.adapter_name == "configurable-http":
         allowed_hosts = effective_allowed_hosts(
             target_version.adapter_config.get("allowed_hosts", []),
@@ -203,16 +444,23 @@ def create_worker_runner(
             secret_resolver=secret_resolver,
         )
         evaluator_instances = [
-            evaluator_from_version(repository.get_evaluator(evaluator_id))
-            for evaluator_id in run.spec.evaluator_version_ids
+            evaluator_from_version(
+                version,
+                ragas_runtime=ragas_runtime,
+                judge_config=judge_config,
+            )
+            for version in evaluator_versions
         ]
     else:
         raise ValueError(f"unsupported adapter {target_version.adapter_name!r}")
     evaluators = {item.version.id: item for item in evaluator_instances}
     for evaluator_id in run.spec.evaluator_version_ids:
         if evaluator_id not in evaluators:
+            version = repository.get_evaluator(evaluator_id)
             evaluators[evaluator_id] = evaluator_from_version(
-                repository.get_evaluator(evaluator_id)
+                version,
+                ragas_runtime=ragas_runtime,
+                judge_config=judge_config,
             )
     return EvaluationRunner(
         repository=repository,
@@ -220,9 +468,133 @@ def create_worker_runner(
         evaluators=evaluators,
         collector=_collector(),
         aggregator=_aggregator(),
-        judge_provider=None,
+        judge_provider=_create_judge_provider(
+            repository,
+            run,
+            app_settings,
+            secret_resolver,
+        ),
         environment_factory=environment_factory,
         config=RunnerConfig(worker_id=worker_id, lease_seconds=60),
+    )
+
+
+def _optional_model_component(
+    repository: PostgresRepository,
+    provider_version_id: str | None,
+    purpose: ModelProviderPurpose,
+    app_settings: Settings,
+    secret_resolver: EnvSecretResolver,
+    component_type,
+):
+    if not provider_version_id:
+        return None
+    config = repository.get_model_provider_version(provider_version_id)
+    if config.purpose != purpose:
+        raise ValueError(
+            f"provider {provider_version_id} must have purpose {purpose.value}"
+        )
+    gateway = OpenAICompatibleGateway(
+        config,
+        secret_resolver=secret_resolver,
+        global_allowed_hosts=app_settings.allowed_model_hosts,
+        allow_private_networks=app_settings.allow_private_targets,
+    )
+    return component_type(gateway)
+
+
+def _create_ragas_runtime(
+    repository: PostgresRepository,
+    run,
+    target_version,
+    secret_resolver: EnvSecretResolver,
+    app_settings: Settings,
+) -> RagasRuntime | None:
+    evaluators = [
+        repository.get_evaluator(evaluator_id)
+        for evaluator_id in run.spec.evaluator_version_ids
+    ]
+    if not any(item.name.startswith("ragas_") for item in evaluators):
+        return None
+    if not run.spec.judge_config_version_ids:
+        return None
+    judge_config = repository.get_judge_config(
+        run.spec.judge_config_version_ids[0]
+    )
+    if not judge_config.provider_version_id:
+        return None
+    judge_provider = repository.get_model_provider_version(
+        judge_config.provider_version_id
+    )
+    embedding_provider = None
+    embedding_id = target_version.adapter_config.get(
+        "embedding_provider_version_id"
+    )
+    if embedding_id:
+        embedding_provider = repository.get_model_provider_version(embedding_id)
+        if embedding_provider.purpose != ModelProviderPurpose.EMBEDDING:
+            raise ValueError("embedding provider purpose must be EMBEDDING")
+    return build_ragas_runtime(
+        judge_provider=judge_provider,
+        embedding_provider=embedding_provider,
+        secret_resolver=secret_resolver,
+        global_allowed_hosts=app_settings.allowed_model_hosts,
+        allow_private_networks=app_settings.allow_private_targets,
+    )
+
+
+def _create_judge_provider(
+    repository: PostgresRepository,
+    run,
+    app_settings: Settings,
+    secret_resolver: EnvSecretResolver,
+) -> OpenAICompatibleJudgeProvider | None:
+    if not run.spec.judge_config_version_ids:
+        return None
+    judge_config = repository.get_judge_config(
+        run.spec.judge_config_version_ids[0]
+    )
+    default_generation_params: dict = {}
+    policy = None
+    policy_config = None
+    if judge_config.provider_version_id:
+        provider = repository.get_model_provider_version(
+            judge_config.provider_version_id
+        )
+        if provider.purpose != ModelProviderPurpose.JUDGE:
+            raise ValueError("judge config provider purpose must be JUDGE")
+        base_url = provider.base_url
+        secret_ref = provider.secret_ref
+        default_generation_params = {
+            "timeout_seconds": provider.timeout_seconds,
+            "max_tokens": provider.max_tokens,
+            "temperature": provider.temperature,
+            **provider.extra_params,
+        }
+        policy = EndpointPolicy(
+            allowed_hosts=effective_allowed_hosts(
+                provider.allowed_hosts,
+                app_settings.allowed_model_hosts,
+            ),
+            allow_private_networks=app_settings.allow_private_targets,
+        )
+        policy_config = provider.extra_params
+    else:
+        base_url = app_settings.judge_base_url
+        secret_ref = app_settings.judge_secret_ref
+    if not base_url:
+        return None
+    return OpenAICompatibleJudgeProvider(
+        base_url=base_url,
+        secret_ref=secret_ref,
+        secret_resolver=secret_resolver,
+        default_generation_params={
+            key: value
+            for key, value in default_generation_params.items()
+            if value is not None
+        },
+        policy=policy,
+        policy_config=policy_config,
     )
 
 

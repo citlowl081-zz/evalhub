@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import Field
 
-from evalhub.domain.models import StrictModel
+from evalhub.domain.models import RagEvaluationMode, StrictModel
 
 
 class ProjectCreateRequest(StrictModel):
@@ -56,11 +56,35 @@ class BenchmarkVersionRequest(StrictModel):
     evaluatorNames: list[str] = Field(min_length=1)
     trialsPerCase: int = Field(default=1, ge=1, le=100)
     thresholdPolicy: dict[str, Any] = Field(default_factory=dict)
+    ragMode: RagEvaluationMode | None = None
     publish: bool = True
+
+
+class ModelProviderCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=200)
+    purpose: str
+
+
+class ModelProviderVersionRequest(StrictModel):
+    providerName: str = "openai-compatible"
+    baseUrl: str
+    modelId: str
+    modelVersion: str | None = None
+    secretRef: str
+    timeoutSeconds: float = Field(default=60, gt=0, le=86400)
+    maxTokens: int | None = Field(default=None, ge=1)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    maxConcurrency: int = Field(default=4, ge=1, le=256)
+    maxRetries: int = Field(default=1, ge=0, le=10)
+    embeddingDimensions: int | None = Field(default=None, ge=1)
+    allowedHosts: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    extraParams: dict[str, Any] = Field(default_factory=dict)
 
 
 class JudgeConfigRequest(StrictModel):
     name: str
+    providerVersionId: str | None = None
     model: str
     promptTemplate: str
     generationParams: dict[str, Any] = Field(default_factory=dict)
@@ -69,10 +93,13 @@ class JudgeConfigRequest(StrictModel):
 
 class RunCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=200)
+    experimentName: str | None = None
+    experimentAllowedChanges: list[str] | None = None
     benchmarkVersionId: str
     targetVersionId: str
     evaluatorVersionIds: list[str] | None = None
     judgeConfigVersionIds: list[str] | None = None
+    ragMode: RagEvaluationMode | None = None
     maxConcurrency: int = Field(default=4, ge=1, le=64)
     timeoutSeconds: float = Field(default=60, gt=0, le=86400)
     maxAttempts: int = Field(default=2, ge=1, le=10)
@@ -90,6 +117,14 @@ class RunCreateResponse(StrictModel):
 class RescoreRequest(StrictModel):
     executionResultId: str
     evaluatorVersionIds: list[str] = Field(min_length=1)
+
+
+class RagCompatibilityRequest(StrictModel):
+    benchmarkVersionId: str
+    targetVersionId: str
+    ragMode: RagEvaluationMode | None = None
+    evaluatorVersionIds: list[str] | None = None
+    judgeConfigVersionIds: list[str] | None = None
 
 
 class ErrorBody(StrictModel):

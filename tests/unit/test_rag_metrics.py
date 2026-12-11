@@ -16,10 +16,12 @@ from evalhub.domain.models import (
     TestCase,
 )
 from evalhub.evaluators.rag import (
+    CitationAccuracyEvaluator,
     MRREvaluator,
     NDCGAtKEvaluator,
     PrecisionAtKEvaluator,
     RecallAtKEvaluator,
+    RefusalAccuracyEvaluator,
 )
 from evalhub.protocols.core import EvaluationRuntime
 
@@ -177,3 +179,38 @@ async def test_document_level_recall_deduplicates_chunks() -> None:
     )
 
     assert result.score.value.numeric == 1.0
+
+
+@pytest.mark.asyncio
+async def test_citation_accuracy_and_refusal_accuracy() -> None:
+    case = TestCase(
+        case_key="citation-refusal",
+        case_type=CaseType.RAG,
+        target_input=TargetInput(query="unknown"),
+        evaluation_context=EvaluationContext(
+            expected=RagExpected(
+                should_refuse=True,
+                required_citations=["chunk-1", "chunk-2"],
+            )
+        ),
+    )
+    execution = ExecutionResult(
+        attempt_id="attempt-1",
+        status=ExecutionStatus.SUCCEEDED,
+        target_input=case.target_input,
+        output={
+            "answer": "现有资料不足，无法确认。",
+            "citations": [{"chunkId": "chunk-1"}],
+        },
+    )
+
+    citation = await CitationAccuracyEvaluator().evaluate(
+        case, execution, EvaluationRuntime()
+    )
+    refusal = await RefusalAccuracyEvaluator().evaluate(
+        case, execution, EvaluationRuntime()
+    )
+
+    assert citation.score.value.numeric == 0.5
+    assert citation.status.value == "FAILED"
+    assert refusal.score.value.numeric == 1.0

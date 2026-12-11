@@ -22,6 +22,12 @@
 18. 每个代码变更任务结束前必须更新 `HANDOFF.md`、运行对应 Quality Gate，并记录未解决阻塞。
 19. 新发现的长期错误必须写入 `docs/engineering/LESSONS_LEARNED.md`；未解决债写入 `KNOWN_ISSUES.md`。
 20. Codex Hooks 属于项目级开发辅助，不替代人工代码审查、测试和用户授权。
+21. 同一 Trial 的所有 `EXECUTE_TRIAL` 和 `SCORE_EXISTING` 处理必须获取 PostgreSQL trial 级 Advisory Slot；不得依赖进程内锁。
+22. 租约丢失后，原 Worker 不得再次 `retry_claim`；由 Recovery Scanner 标记过期 Attempt 并发出补偿事件。
+23. ProviderVersion、TargetVersion、DatasetVersion 等冻结哈希的集合字段必须排序；禁止依赖 Python set 遍历顺序。
+24. 私网 Target/Judge 必须同时满足全局私网开关和版本配置显式允许，任一层都不得单独扩张安全边界。
+25. Ragas 等第三方指标必须保留 `DATA_MISSING`、`NOT_APPLICABLE`、`EVALUATOR_ERROR`、`JUDGE_ERROR` 语义，不得把异常转成 0 分。
+26. Phase 2 在缺少真实公司模型凭据时只能标记 `IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`。
 
 ## 状态与错误语义
 
@@ -101,7 +107,12 @@ uv run evalhub run-rag --state .evalhub/state.json
 uv run evalhub run-agent --state .evalhub/state.json
 uv run pytest -q -m postgres
 EVALHUB_E2E_BASE_URL=http://127.0.0.1:58000 \
-  uv run pytest -q -m e2e tests/e2e/test_phase1b_e2e.py -m e2e
+  uv run pytest -q -m e2e \
+  tests/e2e/test_phase1b_e2e.py \
+  tests/e2e/test_phase2_rag.py
+EVALHUB_E2E_BASE_URL=http://127.0.0.1:58001 \
+EVALHUB_MOCK_OPENAI_URL=http://127.0.0.1:59090 \
+  uv run pytest -q -m e2e tests/e2e/test_worker_judge_e2e.py
 ```
 
 真实模型测试仅在提供内部 OpenAI-compatible 配置时运行，并与离线确定性测试分开报告。

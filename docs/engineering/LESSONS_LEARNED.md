@@ -97,3 +97,130 @@
 - 回归测试：`test_judge_connection_reports_not_configured` 和 API 测试。
 - 防复发规则：外部模型配置必须提供不产生正式 Score 的独立连通性验证。
 - 当前状态：已解决；真实模型连接仍 BLOCKED。
+
+## LL-009 ExecutionResult、Trace、Span 同事务顺序错误
+
+- 发生阶段：Phase 2。
+- 问题描述：40 Trial E2E 中 Trace/Span 外键失败，Run 无法完成。
+- 复现方式：在同一事务中同时写入 ExecutionResult、Trace 和 Span，不显式 flush 父行。
+- 根本原因：SQLAlchemy 未保证跨表插入顺序满足外键依赖。
+- 修复方法：在 ExecutionResult、Trace、Span 之间显式 `session.flush()`。
+- 涉及文件：`src/evalhub/persistence/postgres.py`。
+- 回归测试：PostgreSQL execution commit 测试断言 Trace Span 可回读。
+- 防复发规则：同一事务内存在多级数据库外键时，必须显式控制父行写入顺序。
+- 当前状态：已解决。
+
+## LL-010 黄金候选 Case ID 跨项目碰撞
+
+- 发生阶段：Phase 2。
+- 问题描述：重复导入同一候选黄金集时，不同项目得到相同 Case ID。
+- 复现方式：同一 JSONL 导入两个项目并比较 TestCase ID。
+- 根本原因：导入逻辑只按 Case Key 生成 ID，未包含 Project/DatasetVersion 作用域。
+- 修复方法：使用 `uuid5(project, dataset, version, caseKey)` 派生稳定 ID。
+- 涉及文件：导入服务与候选数据集脚本。
+- 回归测试：`tests/contract/test_rag_candidate_dataset.py`。
+- 防复发规则：可导出资产的稳定 ID 必须包含租户和资产版本作用域。
+- 当前状态：已解决。
+
+## LL-011 NOT_APPLICABLE 被误计为 Run Incomplete
+
+- 发生阶段：Phase 2。
+- 问题描述：无答案 RAG 样本的指标不适用，导致 Run 被错误标记为 incomplete。
+- 复现方式：仅返回 `NOT_APPLICABLE` 的 Trial 聚合后检查 Run Summary。
+- 根本原因：Aggregator 把不适用与数据缺失、评分错误合并统计。
+- 修复方法：`NOT_APPLICABLE` 不计入 incomplete，但保留数量。
+- 涉及文件：`src/evalhub/aggregators/default.py`。
+- 回归测试：`test_not_applicable_only_does_not_make_run_incomplete`。
+- 防复发规则：不适用、缺失、错误和零分必须分开聚合。
+- 当前状态：已解决。
+
+## LL-012 ProviderVersion 哈希依赖 Set 遍历顺序
+
+- 发生阶段：Phase 2。
+- 问题描述：API 进程保存的 ModelProviderVersion 在 Worker 进程读取时 hash mismatch。
+- 复现方式：使用不同 `PYTHONHASHSEED` 创建含多个 allowed hosts/capabilities 的 ProviderVersion。
+- 根本原因：直接对 `model_dump` 结果哈希，集合序列顺序受进程 Hash Seed 影响。
+- 修复方法：哈希使用 snake_case payload，并对 allowed hosts 和 capabilities 排序。
+- 涉及文件：`src/evalhub/domain/models.py`。
+- 回归测试：`test_model_provider_hash_is_stable_across_python_hash_seeds`。
+- 防复发规则：冻结配置哈希前必须递归规范化集合与 JSON 键顺序。
+- 当前状态：已解决。
+
+## LL-013 重复评分并发创建 MAIN Batch
+
+- 发生阶段：Phase 2。
+- 问题描述：旧 Worker 与 lease recovery 产生的 `SCORE_EXISTING` 同时处理同一 Trial，出现 `trial already has a MAIN evaluation batch`，随后旧 Claim 再次重试触发 `LeaseError`。
+- 复现方式：让同一 Trial 的执行和评分消息并发进入 Worker。
+- 根本原因：缺少跨进程 Trial 级临界区；租约丢失后仍尝试 `retry_claim`。
+- 修复方法：为 Trial 获取 PostgreSQL Advisory Slot；LeaseError 交给 Recovery Scanner 处理，不再二次使用过期 Claim。
+- 涉及文件：`src/evalhub/worker/tasks.py`、`src/evalhub/runner/engine.py`。
+- 回归测试：`test_execution_slots_serialize_duplicate_trial_work`、`test_lease_loss_does_not_raise_secondary_claim_error`。
+- 防复发规则：同一业务聚合的阻塞任务必须有数据库级单 Owner 或串行化机制。
+- 当前状态：已解决。
+
+## LL-014 Judge 私网策略没有传入调用期
+
+- 发生阶段：Phase 2 Mock Judge E2E。
+- 问题描述：Provider 配置显式允许私网，但 Judge 调用仍返回 `JUDGE_ENDPOINT_BLOCKED`。
+- 复现方式：使用 `127.0.0.1` Judge 和 `extraParams.allow_private_networks=true`。
+- 根本原因：EndpointPolicy 初始化时允许私网，但 `invoke()` 调 `validate()` 时未传入 Provider 配置。
+- 修复方法：JudgeProvider 保存 `policy_config`，调用期传给 EndpointPolicy。
+- 涉及文件：`src/evalhub/judges/openai_compatible.py`、`src/evalhub/worker/factory.py`。
+- 回归测试：`test_judge_honors_explicit_private_network_policy`。
+- 防复发规则：安全策略的“配置期”和“调用期”必须使用同一份冻结配置。
+- 当前状态：已解决。
+
+## LL-015 Phase 2 哈希字段升级未回填旧数据
+
+- 发生阶段：Phase 2 独立评审。
+- 问题描述：旧 JudgeConfig 和 RunSpecSnapshot 在升级后因新增哈希字段与 RagMode manifest 无法读取。
+- 复现方式：从 `c4a1d2e8f903` 播种旧配置，升级到 Phase 2 Head 后读取。
+- 根本原因：只做 Schema 加法，没有数据回填和旧 revision 迁移测试。
+- 修复方法：新增 `f7b9c1d2e304` 修复迁移，重算 Judge/Provider/Run 哈希并回填 manifest。
+- 回归测试：`test_phase2_migration_repairs_existing_judge_and_run_hashes`。
+- 防复发规则：冻结协议的字段进入哈希时，迁移必须包含旧数据回填和升级测试。
+- 当前状态：已解决。
+
+## LL-016 Provider extraParams 可写明文密钥
+
+- 发生阶段：Phase 2 独立评审。
+- 问题描述：`extraParams` 可写入 `api_key` 并随 ProviderVersion 持久化，同时还可覆盖请求保留字段。
+- 复现方式：创建含 `extraParams.api_key` 的 ProviderVersion。
+- 根本原因：只检查 Target/Judge 配置，没有检查新增模型 Provider 配置。
+- 修复方法：服务层递归拒绝敏感键和保留字段；Gateway 构造时二次校验并过滤控制参数。
+- 回归测试：API inline provider secret 测试、Gateway reserved field 测试。
+- 防复发规则：新增任何外部服务配置入口都必须复用 SecretRef 安全校验。
+- 当前状态：已解决。
+
+## LL-017 Evaluator 实例版本 ID 与冻结版本不一致
+
+- 发生阶段：Phase 2 独立评审。
+- 问题描述：内置 Evaluator 构造器生成随机 Version ID，导致 EvaluationAttempt 与 Result 的 EvaluatorVersion 血缘不一致。
+- 复现方式：查询真实 E2E 的 Attempt 和 Result EvaluatorVersion ID。
+- 根本原因：工厂创建实例后没有回绑数据库冻结版本。
+- 修复方法：`evaluator_from_version()` 统一将实例 `version` 指向持久化版本。
+- 回归测试：冻结版本身份测试及 Attempt/Result ID 一致性断言。
+- 防复发规则：运行时实例必须引用版本化配置对象，不得在工厂内创建新的隐式版本。
+- 当前状态：已解决。
+
+## LL-018 Result attempt_no 脱离实际 Attempt
+
+- 发生阶段：Phase 2 最终评审。
+- 问题描述：并发评分时 Attempt 编号已递增，但 Result 行仍固定写 `attempt_no=1`，触发唯一键冲突或血缘错误。
+- 复现方式：两个 PostgreSQL Runner 并发评分同一 ExecutionResult 并重试 Evaluator。
+- 根本原因：Result 行号没有从关联 EvaluationAttempt 读取。
+- 修复方法：提交 Result 时查询对应 Attempt 的编号；已有 Result 时复用，不再次覆盖。
+- 回归测试：PostgreSQL Result/Attempt 编号一致性检查、崩溃续号测试。
+- 防复发规则：Result 的外键和冗余血缘列必须在同一事务内从父记录派生。
+- 当前状态：已解决。
+
+## LL-019 Worker 初始化失败提前终结多 Trial Run
+
+- 发生阶段：Phase 2 最终评审。
+- 问题描述：一个 Trial 初始化失败后，Run 聚合忽略其它 PENDING Trial，提前标记 `COMPLETED_WITH_ERRORS`。
+- 复现方式：两个 Trial，其中一个配置失败、另一个仍 PENDING。
+- 根本原因：失败聚合没有检查 Run/Trial 终态，也没有区分状态是否实际变更。
+- 修复方法：`fail_trial_initialization()` 返回 changed；仅在所有 Trial 终止且 Run 非终态时聚合。
+- 回归测试：多 Trial 初始化失败测试。
+- 防复发规则：终态聚合必须同时检查父 Run 和全部子 Trial 状态。
+- 当前状态：已解决。

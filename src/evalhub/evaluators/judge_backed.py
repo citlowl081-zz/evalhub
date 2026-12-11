@@ -83,13 +83,14 @@ class RubricJudgeEvaluator:
                 response.error.code if response.error else f"JUDGE_{response.status}",
                 response.error.message if response.error else f"judge status is {response.status}",
             )
-        return numeric_score(
+        output = numeric_score(
             metric_key=self.name,
             value=float(response.parsed["score"]),
             threshold=None,
             reason=str(response.parsed["reason"]),
             evidence={"judge": response.parsed},
         )
+        return output.model_copy(update={"usage": response.usage})
 
 
 class FaithfulnessJudgeEvaluator:
@@ -135,9 +136,19 @@ class FaithfulnessJudgeEvaluator:
                 "JUDGE_NOT_CONFIGURED",
                 "judge provider is not configured",
             )
-        contexts = [
-            item.content for item in execution.retrieval.items if item.content is not None
-        ]
+        if execution.retrieval.actual_generation_contexts:
+            contexts = execution.retrieval.actual_generation_contexts
+        else:
+            context_items = (
+                execution.retrieval.final_context_items
+                or execution.retrieval.reranked_items
+                or execution.retrieval.fused_items
+                or execution.retrieval.initial_items
+                or execution.retrieval.items
+            )
+            contexts = [
+                item.content for item in context_items if item.content is not None
+            ]
         prompt = self.judge_config.prompt_template.format(
             answer=json.dumps(execution.output, ensure_ascii=False),
             claims=json.dumps(expected.answer_claims, ensure_ascii=False),
@@ -158,13 +169,14 @@ class FaithfulnessJudgeEvaluator:
                 response.error.code if response.error else f"JUDGE_{response.status}",
                 response.error.message if response.error else f"judge status is {response.status}",
             )
-        return numeric_score(
+        output = numeric_score(
             metric_key=self.name,
             value=float(response.parsed["score"]),
             threshold=None,
             reason=str(response.parsed["reason"]),
             evidence={"judge": response.parsed},
         )
+        return output.model_copy(update={"usage": response.usage})
 
 
 def _judge_error(metric_key: str, code: str, message: str) -> EvaluatorOutput:

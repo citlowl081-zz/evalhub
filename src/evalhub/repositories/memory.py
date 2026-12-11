@@ -237,19 +237,26 @@ class InMemoryRepository:
     def get_execution(self, execution_result_id: str) -> ExecutionResult:
         return self._get(self.executions, execution_result_id, "execution result")
 
-    def start_evaluation_batch(self, batch: EvaluationBatch) -> None:
+    def start_evaluation_batch(self, batch: EvaluationBatch) -> EvaluationBatch:
         with self._lock:
             if batch.id in self.batches:
-                return
-            if batch.kind == EvaluationBatchKind.MAIN and any(
-                existing.trial_id == batch.trial_id
-                and existing.kind == EvaluationBatchKind.MAIN
-                for existing in self.batches.values()
-            ):
-                raise RepositoryError("trial already has a MAIN evaluation batch")
+                return self.batches[batch.id]
+            if batch.kind == EvaluationBatchKind.MAIN:
+                existing = next(
+                    (
+                        item
+                        for item in self.batches.values()
+                        if item.trial_id == batch.trial_id
+                        and item.kind == EvaluationBatchKind.MAIN
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    return existing
             self.batches[batch.id] = batch
             self.batch_order.setdefault(batch.execution_result_id, []).append(batch.id)
             self.results[batch.id] = []
+            return batch
 
     def save_evaluation_attempt(self, attempt: EvaluationAttempt) -> None:
         with self._lock:
@@ -273,6 +280,35 @@ class InMemoryRepository:
                 ).append(attempt.id)
             self.evaluation_attempts[attempt.id] = attempt
 
+    def allocate_evaluation_attempt(
+        self,
+        *,
+        batch_id: str,
+        evaluator_version_id: str,
+    ) -> EvaluationAttempt:
+        with self._lock:
+            if batch_id not in self.batches:
+                raise RepositoryError("evaluation attempt references an unknown batch")
+            attempt_no = (
+                max(
+                    (
+                        item.attempt_no
+                        for item in self.evaluation_attempts.values()
+                        if item.evaluation_batch_id == batch_id
+                        and item.evaluator_version_id == evaluator_version_id
+                    ),
+                    default=0,
+                )
+                + 1
+            )
+            attempt = EvaluationAttempt(
+                evaluation_batch_id=batch_id,
+                evaluator_version_id=evaluator_version_id,
+                attempt_no=attempt_no,
+            )
+            self.save_evaluation_attempt(attempt)
+            return attempt
+
     def list_evaluation_attempts(self, batch_id: str) -> list[EvaluationAttempt]:
         with self._lock:
             return [
@@ -284,7 +320,7 @@ class InMemoryRepository:
         self,
         batch: EvaluationBatch,
         results: list[EvaluationResult],
-    ) -> None:
+    ) -> list[EvaluationResult]:
         with self._lock:
             if batch.id not in self.batches:
                 self.start_evaluation_batch(batch)
@@ -292,11 +328,10 @@ class InMemoryRepository:
                 raise RepositoryError("all results must belong to the batch")
             existing_results = self.results.get(batch.id, [])
             if existing_results:
-                if existing_results == results:
-                    return
-                raise RepositoryError("evaluation batch results are already committed")
+                return existing_results
             self.results[batch.id] = results
             self.batches[batch.id] = batch
+            return results
 
     def complete_claim(self, claim: TrialClaim, trial: Trial) -> None:
         with self._lock:
@@ -359,6 +394,18 @@ class InMemoryRepository:
                 self.batches[batch_id]
                 for batch_id in self.batch_order.get(execution_result_id, [])
             ]
+
+    def get_main_batch_for_trial(self, trial_id: str) -> EvaluationBatch | None:
+        with self._lock:
+            return next(
+                (
+                    batch
+                    for batch in self.batches.values()
+                    if batch.trial_id == trial_id
+                    and batch.kind == EvaluationBatchKind.MAIN
+                ),
+                None,
+            )
 
     def list_results(self, batch_id: str) -> list[EvaluationResult]:
         with self._lock:

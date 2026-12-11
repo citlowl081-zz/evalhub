@@ -15,9 +15,13 @@ from evalhub.domain.models import (
     DatasetVersion,
     EnvironmentInitialization,
     EnvironmentSnapshot,
+    EvaluationAttempt,
+    EvaluationBatch,
+    EvaluationBatchStatus,
     EvaluationContext,
     EvaluationRun,
     EvidenceLocator,
+    ExecutionResult,
     ExecutionStatus,
     ExperimentSpec,
     RagExpected,
@@ -32,6 +36,7 @@ from evalhub.domain.models import (
     ToolCallRecord,
     ToolExpectation,
     Trial,
+    TrialStatus,
     Usage,
 )
 from evalhub.environments.mock import StatefulMockEnvironment
@@ -42,6 +47,7 @@ from evalhub.evaluators.agent import (
     ToolArgumentCorrectnessEvaluator,
     ToolSelectionEvaluator,
 )
+from evalhub.evaluators.base import non_applicable, numeric_score
 from evalhub.evaluators.common import ExactMatchEvaluator
 from evalhub.evaluators.rag import RecallAtKEvaluator
 from evalhub.repositories.memory import InMemoryRepository, LeaseError
@@ -57,6 +63,8 @@ def build_runner(
     evaluator_max_attempts: int = 1,
     timeout_seconds: float = 30.0,
     environment_factory=None,
+    target_config: dict | None = None,
+    metric_policy: dict | None = None,
 ) -> tuple[InMemoryRepository, EvaluationRunner, str]:
     repository = InMemoryRepository()
     dataset = DatasetVersion(version=1, cases=cases)
@@ -64,11 +72,12 @@ def build_runner(
         version=1,
         dataset_version_id=dataset.id,
         evaluator_version_ids=[evaluator.version.id for evaluator in evaluators],
+        metric_policy=metric_policy or {},
     )
     target = TargetVersion(
         version=1,
         adapter_name="python",
-        adapter_config={},
+        adapter_config=target_config or {},
         capabilities=set(),
     )
     run = EvaluationRun(
@@ -281,6 +290,45 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
 
 
 @pytest.mark.asyncio
+async def test_generation_only_case_gold_context_injection_is_explicit() -> None:
+    seen = []
+
+    async def target(input_value, runtime):
+        del runtime
+        seen.append(input_value.context_injection)
+        return TargetObservation(
+            status=ExecutionStatus.SUCCEEDED,
+            output={"answer": "ok"},
+        )
+
+    case = rag_case().model_copy(
+        update={
+            "evaluation_context": EvaluationContext(
+                expected=RagExpected(
+                    answer="30 days",
+                    gold_contexts=["policy: refund within 30 days"],
+                )
+            )
+        }
+    )
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[ExactMatchEvaluator()],
+        adapter=PythonFunctionAdapter(target),
+        target_config={
+            "context_mode": "GOLD",
+            "context_source": "case_gold",
+            "allow_gold_context_injection": True,
+        },
+    )
+
+    await runner.run(run_id)
+
+    assert seen[0].mode == "GOLD"
+    assert seen[0].contexts == ["policy: refund within 30 days"]
+
+
+@pytest.mark.asyncio
 async def test_expired_worker_cannot_commit_execution() -> None:
     repository, _runner, run_id = build_runner(
         cases=[rag_case()],
@@ -303,6 +351,91 @@ async def test_expired_worker_cannot_commit_execution() -> None:
     )
     with pytest.raises(LeaseError):
         repository.commit_execution(claim, execution)
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_does_not_raise_secondary_claim_error(monkeypatch) -> None:
+    async def target(input_value, runtime):
+        del input_value, runtime
+        return TargetObservation(
+            status=ExecutionStatus.SUCCEEDED,
+            output={"answer": "ok"},
+        )
+
+    case = TestCase(
+        case_key="llm",
+        case_type=CaseType.LLM,
+        target_input=TargetInput(query="hello"),
+        evaluation_context=EvaluationContext(expected={"answer": "ok"}),
+    )
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[ExactMatchEvaluator()],
+        adapter=PythonFunctionAdapter(target),
+    )
+
+    def reject_claim(*args, **kwargs):
+        del args, kwargs
+        raise LeaseError("claim is expired or fenced")
+
+    monkeypatch.setattr(repository, "complete_claim", reject_claim)
+    monkeypatch.setattr(repository, "retry_claim", reject_claim)
+
+    trial = await runner.run_trial(run_id, repository.list_trials(run_id)[0].id)
+
+    assert trial is not None
+    assert trial.status == TrialStatus.EXECUTED
+
+
+@pytest.mark.asyncio
+async def test_evaluate_existing_resumes_attempt_number_after_crash() -> None:
+    case = TestCase(
+        case_key="llm",
+        case_type=CaseType.LLM,
+        target_input=TargetInput(query="hello"),
+        evaluation_context=EvaluationContext(expected={"answer": "ok"}),
+    )
+    evaluator = ExactMatchEvaluator()
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[evaluator],
+        adapter=PythonFunctionAdapter(_unused_target),
+    )
+    trial = repository.list_trials(run_id)[0]
+    claim = repository.claim_trial(
+        trial_id=trial.id,
+        worker_id="worker-a",
+        lease_seconds=10,
+    )
+    assert claim is not None
+    execution = ExecutionResult(
+        attempt_id=claim.attempt.id,
+        status=ExecutionStatus.SUCCEEDED,
+        target_input=case.target_input,
+        output={"answer": "ok"},
+    )
+    repository.commit_execution(claim, execution)
+    batch = repository.start_evaluation_batch(
+        EvaluationBatch(
+            execution_result_id=execution.id,
+            trial_id=trial.id,
+            status=EvaluationBatchStatus.INCOMPLETE,
+            evaluator_version_ids=[evaluator.version.id],
+        )
+    )
+    repository.save_evaluation_attempt(
+        EvaluationAttempt(
+            evaluation_batch_id=batch.id,
+            evaluator_version_id=evaluator.version.id,
+            attempt_no=1,
+        )
+    )
+
+    await runner.evaluate_existing_trial(run_id=run_id, trial_id=trial.id)
+
+    attempts = repository.list_evaluation_attempts(batch.id)
+    assert [attempt.attempt_no for attempt in attempts] == [1, 2]
+    assert len(repository.list_results(batch.id)) == 1
 
 
 @pytest.mark.asyncio
@@ -409,6 +542,93 @@ async def test_evaluator_failure_is_isolated_and_trial_incomplete() -> None:
     assert run.status.value == "COMPLETED_WITH_ERRORS"
     assert trial.status.value == "INCOMPLETE"
     assert {result.status.value for result in results} == {"EVALUATOR_ERROR", "PASSED"}
+
+
+@pytest.mark.asyncio
+async def test_benchmark_threshold_policy_applies_to_evaluator_output() -> None:
+    class LowScoreEvaluator(ExactMatchEvaluator):
+        name = "low_score"
+
+        def __init__(self):
+            super().__init__()
+            self.version.name = self.name
+
+        async def evaluate(self, case, execution, runtime):
+            del case, execution, runtime
+            return numeric_score(
+                metric_key=self.name,
+                value=0.0,
+                threshold=None,
+            )
+
+    case = TestCase(
+        case_key="llm",
+        case_type=CaseType.LLM,
+        target_input=TargetInput(query="hello"),
+        evaluation_context=EvaluationContext(expected={"answer": "ok"}),
+    )
+
+    async def target(input_value, runtime):
+        del input_value, runtime
+        return TargetObservation(
+            status=ExecutionStatus.SUCCEEDED,
+            output={"answer": "ok"},
+        )
+
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[LowScoreEvaluator()],
+        adapter=PythonFunctionAdapter(target),
+        metric_policy={"low_score": 0.5},
+    )
+
+    await runner.run(run_id)
+
+    trial = repository.list_trials(run_id)[0]
+    result = repository.list_results(trial.evaluation_batch_id)[0]
+    assert result.status == result.score.status
+    assert result.status.value == "FAILED"
+    assert result.score.threshold == 0.5
+
+
+@pytest.mark.asyncio
+async def test_not_applicable_only_does_not_make_run_incomplete() -> None:
+    class NotApplicableEvaluator(ExactMatchEvaluator):
+        name = "not_applicable"
+
+        def __init__(self):
+            super().__init__()
+            self.version.name = self.name
+
+        async def evaluate(self, case, execution, runtime):
+            del case, execution, runtime
+            return non_applicable(self.name, "not applicable for this sample")
+
+    case = TestCase(
+        case_key="unanswerable",
+        case_type=CaseType.LLM,
+        target_input=TargetInput(query="unknown"),
+        evaluation_context=EvaluationContext(expected={}),
+    )
+
+    async def target(input_value, runtime):
+        del input_value, runtime
+        return TargetObservation(
+            status=ExecutionStatus.SUCCEEDED,
+            output={"answer": "unavailable"},
+        )
+
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[NotApplicableEvaluator()],
+        adapter=PythonFunctionAdapter(target),
+    )
+
+    run = await runner.run(run_id)
+    summary = repository.get_summary(run_id)
+
+    assert run.status.value == "COMPLETED"
+    assert summary.incomplete_count == 0
 
 
 @pytest.mark.asyncio
@@ -557,8 +777,10 @@ async def test_evaluator_retries_independently_without_rerunning_target() -> Non
     assert evaluator_calls == 2
     trial = repository.list_trials(run_id)[0]
     attempts = repository.list_evaluation_attempts(trial.evaluation_batch_id)
+    results = repository.list_results(trial.evaluation_batch_id)
     assert trial.status.value == "COMPLETED"
     assert [attempt.status.value for attempt in attempts] == ["ERROR", "SUCCEEDED"]
+    assert attempts[-1].evaluator_version_id == results[0].evaluator_version_id
 
 
 @pytest.mark.asyncio

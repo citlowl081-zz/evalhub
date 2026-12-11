@@ -1,8 +1,8 @@
 # 13 实施进度
 
-> 状态：Phase 1A 与 Phase 1B 后端闭环完成  
+> 状态：Phase 1A/1B/1C 完成，Phase 2 软件实现完成，待真实模型验证
 > 日期：2026-12-10  
-> 下一入口：先做 Phase 1B 二次评审，再进入真实 RAG/Agent 与专项评测框架接入
+> 下一入口：提供公司 OpenAI-compatible Chat/Embedding/Reranker 凭据后完成 Phase 2 真实验收
 
 ## 1. Phase 1A 已完成
 
@@ -48,7 +48,43 @@
 - 分页、统一错误、创建 Run/Rescore 幂等。
 - Dockerfile、Compose、Healthcheck、资源限制、非 root 和持久化卷。
 
-## 3. 当前目录
+## 3. Phase 1C 已完成
+
+- Git baseline、AGENTS、GOALS、HANDOFF、Lessons Learned、Known Issues 和 7 份 ADR。
+- Quick/Task/Phase/Release Quality Gate。
+- 架构、安全和 Handoff 检查脚本。
+- SessionStart、UserPromptSubmit、PostToolUse、Stop Hooks。
+- 隔离测试证明语法错误、Handoff 过期、架构违规、假密钥和 Stop 无限循环可被发现。
+
+## 4. Phase 2 已完成
+
+### 4.1 Model Provider 与 Judge
+
+- 新增 `ModelProviderVersion`，覆盖 Chat、Embedding、Reranker 能力、SecretRef、超时、并发和 Host 策略。
+- OpenAI-compatible Chat、Embedding、Rerank Gateway。
+- Worker 按冻结 JudgeConfig 注入真实 JudgeProvider。
+- Trial、Run、Judge Provider 三层 PostgreSQL Advisory Slot。
+- 修复跨进程 ProviderVersion 哈希不稳定和私网 Judge policy 丢失。
+
+### 4.2 RAG
+
+- `RETRIEVAL_ONLY`、`GENERATION_ONLY`、`END_TO_END`。
+- 初始、融合、重排、最终和实际生成上下文持久化。
+- BM25、In-memory Vector、Hybrid RRF、可选 Reranker。
+- Ragas 0.4.4 五个指标插件。
+- Citation Accuracy、Refusal Accuracy、Faithfulness。
+- 40 条 `UNREVIEWED_CANDIDATE` 候选集。
+- 控制变量实验、确定性失败归因和报告扩展。
+
+### 4.3 并发与恢复
+
+- 同一 Trial 的重复 `EXECUTE_TRIAL`/`SCORE_EXISTING` 串行化。
+- MAIN EvaluationBatch 不再并发创建。
+- 租约丢失后不再二次 `retry_claim`，交由 Recovery Scanner 补偿。
+- Trace、Execution、Span 同事务顺序已修复。
+- `NOT_APPLICABLE` 不再计入 Run incomplete。
+
+## 5. 当前目录
 
 ```text
 .
@@ -89,56 +125,60 @@
     └── unit/
 ```
 
-## 4. 验证结果
+## 6. 验证结果
 
 | 项目 | 结果 |
 |---|---|
-| 非 E2E 全量 Pytest | 58 passed, 1 deselected |
-| PostgreSQL Pytest | 12 passed, 47 deselected |
-| 容器化 RAG + Agent E2E | 1 passed |
+| 非 PostgreSQL/非 E2E | 83 passed, 23 deselected |
+| PostgreSQL Pytest | 20 passed, 86 deselected |
+| Ragas 原生契约 | 6 passed |
+| 本地 RAG + Agent E2E | 2 passed |
+| Mock Judge E2E | 1 passed |
+| 最终容器 RAG/Agent/BM25 E2E | 2 passed |
 | Ruff | passed |
 | uv lock | passed |
 | uv build | passed |
 | 原生 Docker build | passed |
 | Compose `--wait` 全服务 | passed |
 
-FastAPI TestClient 有一条 `httpx2` 迁移提示，不影响当前测试。
+Ragas 测试有一条 `langchain-community` 上游弃用提示，不影响当前测试。
 
-## 5. 真实 E2E 证据
+## 7. 真实 E2E 证据
 
-最终容器化 E2E 耗时 `3.46s`，使用 FastAPI -> PostgreSQL Outbox -> Redis -> Celery -> 共享 Runner：
+最终容器化 E2E `2 passed in 5.93s`，使用 FastAPI -> PostgreSQL Outbox -> Redis -> Celery -> 共享 Runner：
 
-- RAG Run `563fd9e1-bd7d-46b5-b08b-9ab900c8c2c2`：4 Trial / 4 Attempt / 0 orphan。
-- Agent Run `886b8e64-c3db-41c0-a551-f7e293aaa423`：6 Trial / 6 Attempt / 0 orphan。
+- RAG Run `39c3e5cd-b744-415f-917b-061ce897523c`：4 Trial。
+- Agent Run `532e4108-bdff-4eee-93a9-c1fdeb04962e`：6 Trial。
+- Phase 2 BM25 Run `3d5f4124-d056-4195-83d5-85c3bdbdc873`：40 Trial。
 - Agent 包含 3 个业务成功、3 个业务失败，Task Completion 不依赖最终文字。
 - Rescore 只追加新 Batch，不重新调用 Target。
 
-指标与完整证据见 docs/16。
+Mock Judge Run `2e38aa70-a6a6-4238-bbbd-62d0dfddc8c6` 实际调用测试替身 Chat 2 次（连接测试 + 评测），结果为 `COMPLETED`。指标与完整证据见 `docs/19`。
 
-## 6. 当前未实现
+## 8. 当前未实现
 
 - 正式 React/Ant Design/ECharts 前端。
 - OIDC/SSO、RBAC、RLS、组织和团队权限。
-- 完整 Ragas/DeepEval/EvalScope/Inspect AI 插件。
+- DeepEval/EvalScope/Inspect AI 全量插件。
 - 真实公司模型、真实 LLM Agent 和真实人工评测。
-- Worker JudgeProvider 编排。
 - DNS pinning、对象存储 Artifact、速率限制、SSE。
 - Kubernetes、公开 Benchmark、审批流和 Coding Agent 沙箱。
 
-## 7. 技术债与风险
+## 9. 技术债与风险
 
 1. 开发期 Token 认证不可直接用于生产。
 2. DNS rebinding TOCTOU 仍依赖受控网络和全局 Host Allowlist。
-3. Celery 全局并发已限制，但未实现按 Run 的严格并发配额。
+3. Trial/Run/Judge Provider Advisory Slot 已实现，但大规模多租户公平调度仍未实现。
 4. Recovery orphan 判定默认 30 秒，恢复正确但延迟偏高。
-5. Judge 连接测试已具备，Worker 还未装配 JudgeProvider。
+5. Ragas 只完成 fake model 契约验证，尚未完成真实 Judge/Embedding 验证。
 6. Compose Bake 在当前 Docker Desktop 客户端存在环境级 Header 错误；原生 Docker build 可用。
 7. Project/Token 生命周期管理、轮换和吊销尚未实现。
+8. 40 条 RAG 候选集尚未经过业务专家审核。
 
-## 8. 下一阶段入口条件
+## 10. 下一阶段入口条件
 
-1. 完成 Phase 1B 二次代码评审。
-2. 提供公司 OpenAI-compatible Target/Judge/Embedding 配置。
-3. 确定真实 RAG 检索上下文格式和 Agent Tool/Trace 协议。
-4. 明确 Ragas、DeepEval、Inspect AI 的指标兼容矩阵。
-5. 再启动 React 工作台和正式 Benchmark 开发。
+1. 提供公司 OpenAI-compatible Chat/Judge/Embedding/Reranker 配置和 SecretRef。
+2. 完成真实模型连接、Ragas 指标稳定性、成本与延迟验收。
+3. 业务专家审核 40 条 RAG 候选集并发布正式版本。
+4. 独立 Reviewer 的 Critical/Important 问题清零。
+5. 再批准 Phase 3 前端、治理和规模化目标。

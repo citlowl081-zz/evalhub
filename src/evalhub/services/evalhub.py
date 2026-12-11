@@ -6,23 +6,30 @@ import io
 import json
 import secrets
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
 from evalhub.application.comparison import compare_runs
+from evalhub.application.rag_attribution import attribute_rag_trial
 from evalhub.config import Settings
 from evalhub.domain.models import (
     BenchmarkVersion,
+    Capability,
     CaseType,
     DatasetVersion,
     EvaluationRun,
     ExperimentSpec,
     JudgeConfigVersion,
     JudgeRequest,
+    ModelProviderCapability,
+    ModelProviderPurpose,
+    ModelProviderVersion,
     OutboxEvent,
     OutboxEventStatus,
     Project,
+    RagEvaluationMode,
     RunSpec,
     TargetVersion,
     TestCase,
@@ -32,6 +39,7 @@ from evalhub.domain.models import (
     new_id,
 )
 from evalhub.judges.openai_compatible import OpenAICompatibleJudgeProvider
+from evalhub.models.gateway import OpenAICompatibleGateway
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.protocols.core import EvaluationRuntime
 from evalhub.repositories.memory import RepositoryError
@@ -80,10 +88,27 @@ class EvalHubService:
         cases: list[TestCase],
         publish: bool,
     ) -> DatasetVersion:
+        version_no = self.repository.next_version_no("dataset", dataset_id)
+        normalized_cases = [
+            case.model_copy(
+                update={
+                    "id": str(
+                        uuid5(
+                            NAMESPACE_URL,
+                            (
+                                f"evalhub:{self.repository.project_id}:"
+                                f"{dataset_id}:{version_no}:{case.case_key}"
+                            ),
+                        )
+                    )
+                }
+            )
+            for case in cases
+        ]
         dataset = DatasetVersion(
             dataset_id=dataset_id,
-            version=self.repository.next_version_no("dataset", dataset_id),
-            cases=cases,
+            version=version_no,
+            cases=normalized_cases,
         )
         self.repository.save_dataset(
             dataset, status="PUBLISHED" if publish else "DRAFT"
@@ -186,15 +211,29 @@ class EvalHubService:
         evaluator_names: list[str],
         trials_per_case: int,
         threshold_policy: dict[str, Any],
+        rag_mode: RagEvaluationMode | None,
         publish: bool,
     ) -> BenchmarkVersion:
         self.repository.get_dataset(dataset_version_id)
+        if len(evaluator_names) != len(set(evaluator_names)):
+            raise ValueError("evaluatorNames must not contain duplicates")
         available = {
             row["name"]: row for row in self.repository.list_evaluator_versions()
         }
         missing = sorted(set(evaluator_names) - available.keys())
         if missing:
             raise ValueError(f"unknown evaluators: {missing}")
+        if rag_mode:
+            incompatible = [
+                name
+                for name in evaluator_names
+                if available[name].get("supportedModes")
+                and rag_mode.value not in available[name]["supportedModes"]
+            ]
+            if incompatible:
+                raise ValueError(
+                    f"evaluators do not support {rag_mode.value}: {incompatible}"
+                )
         benchmark = BenchmarkVersion(
             benchmark_id=benchmark_id,
             version=self.repository.next_version_no("benchmark", benchmark_id),
@@ -202,6 +241,7 @@ class EvalHubService:
             evaluator_version_ids=[available[name]["id"] for name in evaluator_names],
             trials_per_case=trials_per_case,
             metric_policy=threshold_policy,
+            rag_mode=rag_mode,
         )
         self.repository.save_benchmark(
             benchmark,
@@ -210,18 +250,133 @@ class EvalHubService:
         )
         return benchmark
 
+    def create_model_provider(
+        self,
+        *,
+        name: str,
+        purpose: str,
+    ) -> str:
+        return self.repository.create_model_provider(
+            name=name,
+            purpose=ModelProviderPurpose(purpose),
+        )
+
+    def create_model_provider_version(
+        self,
+        *,
+        provider_id: str,
+        name: str,
+        purpose: ModelProviderPurpose,
+        provider_name: str,
+        base_url: str,
+        model_id: str,
+        model_version: str | None,
+        secret_ref: str,
+        timeout_seconds: float,
+        max_tokens: int | None,
+        temperature: float | None,
+        max_concurrency: int,
+        max_retries: int,
+        embedding_dimensions: int | None,
+        allowed_hosts: set[str],
+        capabilities: set[str],
+        extra_params: dict[str, Any],
+    ) -> ModelProviderVersion:
+        reject_inline_secrets(extra_params, path="extraParams")
+        reserved_params = {
+            "model",
+            "messages",
+            "input",
+            "dimensions",
+            "response_format",
+            "query",
+            "documents",
+            "top_n",
+        }
+        overridden = sorted(reserved_params.intersection(extra_params))
+        if overridden:
+            raise ValueError(
+                f"extraParams cannot override reserved fields: {overridden}"
+            )
+        constrained_hosts = effective_allowed_hosts(
+            allowed_hosts,
+            self.settings.allowed_model_hosts,
+        )
+        config = ModelProviderVersion(
+            provider_id=provider_id,
+            version=self.repository.next_version_no("model_provider", provider_id),
+            name=name,
+            provider_name=provider_name,
+            purpose=purpose,
+            base_url=base_url,
+            model_id=model_id,
+            model_version=model_version,
+            secret_ref=secret_ref,
+            timeout_seconds=timeout_seconds,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            max_concurrency=max_concurrency,
+            max_retries=max_retries,
+            embedding_dimensions=embedding_dimensions,
+            allowed_hosts=constrained_hosts,
+            capabilities={
+                ModelProviderCapability(item) for item in capabilities
+            },
+            extra_params=extra_params,
+        )
+        required_capability = {
+            ModelProviderPurpose.TARGET: ModelProviderCapability.CHAT,
+            ModelProviderPurpose.JUDGE: ModelProviderCapability.CHAT,
+            ModelProviderPurpose.EMBEDDING: ModelProviderCapability.EMBEDDING,
+            ModelProviderPurpose.RERANKER: ModelProviderCapability.RERANK,
+        }[purpose]
+        if required_capability not in config.capabilities:
+            raise ValueError(
+                f"{purpose.value} provider requires {required_capability.value} capability"
+            )
+        self.repository.save_model_provider_version(config, provider_name=name)
+        return config
+
+    async def test_model_provider_connection(
+        self, provider_version_id: str
+    ) -> dict[str, Any]:
+        config = self.repository.get_model_provider_version(provider_version_id)
+        gateway = OpenAICompatibleGateway(
+            config,
+            secret_resolver=EnvSecretResolver(),
+            global_allowed_hosts=self.settings.allowed_model_hosts,
+            allow_private_networks=self.settings.allow_private_targets,
+        )
+        return await gateway.test_connection()
+
     def create_judge_config(
         self,
         *,
         name: str,
+        provider_version_id: str | None,
         model: str,
         prompt_template: str,
         generation_params: dict[str, Any],
         response_schema: dict[str, Any],
     ) -> JudgeConfigVersion:
         reject_inline_secrets(generation_params, path="generationParams")
+        provider_name = "openai-compatible"
+        if provider_version_id:
+            provider = self.repository.get_model_provider_version(
+                provider_version_id
+            )
+            if provider.purpose != ModelProviderPurpose.JUDGE:
+                raise ValueError("judge config requires a JUDGE model provider")
+            if model and model != provider.model_id:
+                raise ValueError(
+                    "judge config model must match the frozen provider model_id"
+                )
+            model = provider.model_id
+            provider_name = provider.provider_name
         config = JudgeConfigVersion(
             version=1,
+            provider_version_id=provider_version_id,
+            provider_name=provider_name,
             model=model,
             prompt_template=prompt_template,
             generation_params=generation_params,
@@ -232,26 +387,59 @@ class EvalHubService:
 
     async def test_judge_connection(self, config_id: str) -> dict[str, Any]:
         config = self.repository.get_judge_config(config_id)
-        if not self.settings.judge_base_url:
-            return {
-                "status": "NOT_CONFIGURED",
-                "message": "EVALHUB_JUDGE_BASE_URL is not configured",
+        policy = None
+        policy_config = None
+        if config.provider_version_id:
+            provider = self.repository.get_model_provider_version(
+                config.provider_version_id
+            )
+            if provider.purpose != ModelProviderPurpose.JUDGE:
+                raise ValueError("judge config provider purpose must be JUDGE")
+            base_url = provider.base_url
+            secret_ref = provider.secret_ref
+            default_generation_params = {
+                "timeout_seconds": provider.timeout_seconds,
+                "max_tokens": provider.max_tokens,
+                "temperature": provider.temperature,
+                **provider.extra_params,
             }
+            policy = EndpointPolicy(
+                allowed_hosts=effective_allowed_hosts(
+                    provider.allowed_hosts,
+                    self.settings.allowed_model_hosts,
+                ),
+                allow_private_networks=self.settings.allow_private_targets,
+            )
+            policy_config = provider.extra_params
+        else:
+            if not self.settings.judge_base_url:
+                return {
+                    "status": "NOT_CONFIGURED",
+                    "message": "EVALHUB_JUDGE_BASE_URL is not configured",
+                }
+            base_url = self.settings.judge_base_url
+            secret_ref = self.settings.judge_secret_ref
+            default_generation_params = {}
         provider = OpenAICompatibleJudgeProvider(
-            base_url=self.settings.judge_base_url,
-            secret_ref=self.settings.judge_secret_ref,
+            base_url=base_url,
+            secret_ref=secret_ref,
             secret_resolver=EnvSecretResolver(),
+            default_generation_params={
+                key: value
+                for key, value in default_generation_params.items()
+                if value is not None
+            },
+            policy=policy,
+            policy_config=policy_config,
         )
         try:
             response = await provider.invoke(
                 JudgeRequest(
-                    prompt='Return exactly one JSON object with boolean field "ok".',
-                    response_schema={
-                        "type": "object",
-                        "required": ["ok"],
-                        "properties": {"ok": {"type": "boolean"}},
-                        "additionalProperties": False,
-                    },
+                    prompt=(
+                        "Return exactly one JSON object matching the configured "
+                        "response schema."
+                    ),
+                    response_schema=config.response_schema,
                     model=config.model,
                     generation_params=config.generation_params,
                 ),
@@ -275,10 +463,13 @@ class EvalHubService:
         self,
         *,
         name: str,
+        experiment_name: str | None,
+        experiment_allowed_changes: list[str] | None,
         benchmark_version_id: str,
         target_version_id: str,
         evaluator_version_ids: list[str] | None,
         judge_config_version_ids: list[str] | None,
+        rag_mode: RagEvaluationMode | None,
         max_concurrency: int,
         timeout_seconds: float,
         max_attempts: int,
@@ -289,10 +480,13 @@ class EvalHubService:
         request_hash = content_hash(
             {
                 "name": name,
+                "experimentName": experiment_name,
+                "experimentAllowedChanges": experiment_allowed_changes,
                 "benchmarkVersionId": benchmark_version_id,
                 "targetVersionId": target_version_id,
                 "evaluatorVersionIds": evaluator_version_ids,
                 "judgeConfigVersionIds": judge_config_version_ids,
+                "ragMode": rag_mode.value if rag_mode else None,
                 "maxConcurrency": max_concurrency,
                 "timeoutSeconds": timeout_seconds,
                 "maxAttempts": max_attempts,
@@ -305,27 +499,77 @@ class EvalHubService:
             return self.repository.get_run(existing["id"]), self.repository.list_trials(
                 existing["id"]
             )
+        judge_ids = judge_config_version_ids or []
+        if len(judge_ids) > 1:
+            raise ValueError("a Run currently supports at most one JudgeConfig")
+        for judge_id in judge_ids:
+            self.repository.get_judge_config(judge_id)
         benchmark = self.repository.get_benchmark(benchmark_version_id)
-        self.repository.get_target(target_version_id)
+        target = self.repository.get_target(target_version_id)
         dataset = self.repository.get_dataset(benchmark.dataset_version_id)
-        selected_evaluators = (
+        selected_mode = rag_mode or benchmark.rag_mode
+        allowed_changes = set(
+            experiment_allowed_changes or ["target_version_id"]
+        )
+        unsupported_changes = allowed_changes - {"target_version_id", "rag_mode"}
+        if unsupported_changes:
+            raise ValueError(
+                f"unsupported experiment allowed changes: {sorted(unsupported_changes)}"
+            )
+        if (
+            selected_mode != benchmark.rag_mode
+            and "rag_mode" not in allowed_changes
+        ):
+            raise ValueError(
+                "changing Benchmark rag_mode requires rag_mode in allowed changes"
+            )
+        selected_evaluators = list(
             evaluator_version_ids or benchmark.evaluator_version_ids
         )
+        if len(selected_evaluators) != len(set(selected_evaluators)):
+            raise ValueError("evaluatorVersionIds must not contain duplicates")
+        compatibility = self.rag_compatibility(
+            benchmark_version_id=benchmark_version_id,
+            target_version_id=target_version_id,
+            rag_mode=selected_mode,
+            evaluator_version_ids=selected_evaluators,
+            judge_config_version_ids=judge_ids,
+        )
+        if compatibility["incompatibleMetrics"]:
+            raise ValueError(
+                "target/evaluator RAG compatibility failed: "
+                f"{compatibility['incompatibleMetrics']}"
+            )
+        if (
+            selected_mode
+            in {
+                RagEvaluationMode.RETRIEVAL_ONLY,
+                RagEvaluationMode.END_TO_END,
+            }
+            and Capability.RETRIEVAL not in target.capabilities
+        ):
+            raise ValueError(
+                f"{selected_mode.value} requires target capability RETRIEVAL"
+            )
         spec = RunSpec(
             name=name,
             dataset_version_id=dataset.id,
             benchmark_version_id=benchmark_version_id,
             target_version_id=target_version_id,
             evaluator_version_ids=selected_evaluators,
-            judge_config_version_ids=judge_config_version_ids or [],
-            experiment=ExperimentSpec(name=name),
+            judge_config_version_ids=judge_ids,
+            rag_mode=selected_mode,
+            experiment=ExperimentSpec(
+                name=experiment_name or name,
+                allowed_changes=allowed_changes,
+            ),
             max_concurrency=max_concurrency,
             timeout_seconds=timeout_seconds,
             max_attempts=max_attempts,
             evaluator_max_attempts=evaluator_max_attempts,
             seed=seed,
         )
-        run = EvaluationRun(spec=spec)
+        run = EvaluationRun(id=spec.id, spec=spec)
         trials = [
             Trial(
                 run_id=run.id,
@@ -344,6 +588,115 @@ class EvalHubService:
             response_json={"id": run.id},
         )
         return run, trials
+
+    def rag_compatibility(
+        self,
+        *,
+        benchmark_version_id: str,
+        target_version_id: str,
+        rag_mode: RagEvaluationMode | None,
+        evaluator_version_ids: list[str] | None,
+        judge_config_version_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        benchmark = self.repository.get_benchmark(benchmark_version_id)
+        target = self.repository.get_target(target_version_id)
+        mode = rag_mode or benchmark.rag_mode
+        selected_ids = list(
+            dict.fromkeys(evaluator_version_ids or benchmark.evaluator_version_ids)
+        )
+        judge_ids = judge_config_version_ids or []
+        if len(judge_ids) > 1:
+            raise ValueError("a Run currently supports at most one JudgeConfig")
+        for judge_id in judge_ids:
+            self.repository.get_judge_config(judge_id)
+        provided_fields = {"case.evaluationContext.expected"}
+        if Capability.RETRIEVAL in target.capabilities:
+            provided_fields.add("execution.retrieval.items")
+        if (
+            target.adapter_name == "advanced-rag"
+            or target.adapter_config.get("provides_actual_generation_contexts")
+        ):
+            provided_fields.add("execution.retrieval.actualGenerationContexts")
+        if mode != RagEvaluationMode.RETRIEVAL_ONLY:
+            provided_fields.add("execution.output")
+            provided_fields.add("execution.output.answer")
+        available = []
+        incompatible = []
+        missing_fields: dict[str, list[str]] = {}
+        for evaluator_id in selected_ids:
+            evaluator = self.repository.get_evaluator(evaluator_id)
+            unavailable_reasons = []
+            if (
+                mode
+                and evaluator.supported_modes
+                and mode not in evaluator.supported_modes
+            ):
+                unavailable_reasons.append(f"unsupported mode {mode.value}")
+            if (
+                (
+                    evaluator.name.startswith("ragas_")
+                    or evaluator.config.get("implementation") == "judge"
+                )
+                and evaluator.config.get("requiresLLM")
+                and not judge_config_version_ids
+            ):
+                unavailable_reasons.append("LLM metric requires a judge config")
+            if (
+                evaluator.name.startswith("ragas_")
+                and evaluator.config.get("requiresEmbedding")
+                and not target.adapter_config.get("embedding_provider_version_id")
+            ):
+                unavailable_reasons.append(
+                    "Ragas metric requires an embedding provider"
+                )
+            missing_capabilities = sorted(
+                capability.value
+                for capability in evaluator.required_capabilities
+                if capability not in target.capabilities
+            )
+            if missing_capabilities:
+                unavailable_reasons.append(
+                    f"missing capabilities {missing_capabilities}"
+                )
+            absent_fields = (
+                sorted(
+                    field
+                    for field in evaluator.required_fields
+                    if field.startswith("execution.")
+                    and field not in provided_fields
+                )
+                if mode is not None
+                else []
+            )
+            missing_fields[evaluator.id] = absent_fields
+            if absent_fields:
+                unavailable_reasons.append(
+                    f"missing fields {absent_fields}"
+                )
+            if unavailable_reasons:
+                incompatible.append(
+                    {
+                        "evaluatorVersionId": evaluator.id,
+                        "name": evaluator.name,
+                        "reasons": unavailable_reasons,
+                        "requiredFields": absent_fields,
+                    }
+                )
+            else:
+                available.append(
+                    {
+                        "evaluatorVersionId": evaluator.id,
+                        "name": evaluator.name,
+                        "requiredFields": absent_fields,
+                    }
+                )
+        return {
+            "ragMode": mode.value if mode else None,
+            "targetCapabilities": sorted(item.value for item in target.capabilities),
+            "availableMetrics": available,
+            "incompatibleMetrics": incompatible,
+            "missingFields": missing_fields,
+        }
 
     def rescore(
         self,
@@ -419,6 +772,48 @@ class EvalHubService:
             "incomplete": sum(item.status.value == "INCOMPLETE" for item in trials),
             "cancelled": sum(item.status.value == "CANCELLED" for item in trials),
             "summary": summary,
+        }
+
+    def run_attributions(self, run_id: str) -> list[dict[str, Any]]:
+        run = self.repository.get_run(run_id)
+        dataset = self.repository.get_dataset(run.spec.dataset_version_id)
+        cases = {case.case_key: case for case in dataset.cases}
+        attributions = []
+        for trial in self.repository.list_trials(run_id):
+            case = cases.get(trial.case_key)
+            if case is None:
+                continue
+            execution = (
+                self.repository.get_execution(trial.execution_result_id)
+                if trial.execution_result_id
+                else None
+            )
+            results = (
+                self.repository.list_results(trial.evaluation_batch_id)
+                if trial.evaluation_batch_id
+                else []
+            )
+            attribution = attribute_rag_trial(
+                trial=trial,
+                case=case,
+                execution=execution,
+                results=results,
+            )
+            if attribution is not None:
+                attributions.append(attribution.model_dump(mode="json"))
+        return attributions
+
+    def run_report(self, run_id: str) -> dict[str, Any]:
+        summary = self.repository.get_summary(run_id).model_dump(mode="json")
+        attributions = self.run_attributions(run_id)
+        counts: dict[str, int] = {}
+        for item in attributions:
+            category = item["category"]
+            counts[category] = counts.get(category, 0) + 1
+        return {
+            **summary,
+            "failureCategories": counts,
+            "attributions": attributions,
         }
 
     def compare_runs(self, left_run_id: str, right_run_id: str) -> dict[str, Any]:

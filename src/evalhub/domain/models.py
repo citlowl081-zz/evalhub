@@ -60,6 +60,27 @@ class CaseType(StrEnum):
     LLM = "LLM"
 
 
+class RagEvaluationMode(StrEnum):
+    RETRIEVAL_ONLY = "RETRIEVAL_ONLY"
+    GENERATION_ONLY = "GENERATION_ONLY"
+    END_TO_END = "END_TO_END"
+
+
+class ModelProviderPurpose(StrEnum):
+    TARGET = "TARGET"
+    JUDGE = "JUDGE"
+    EMBEDDING = "EMBEDDING"
+    RERANKER = "RERANKER"
+
+
+class ModelProviderCapability(StrEnum):
+    CHAT = "CHAT"
+    EMBEDDING = "EMBEDDING"
+    RERANK = "RERANK"
+    STRUCTURED_OUTPUT = "STRUCTURED_OUTPUT"
+    USAGE = "USAGE"
+
+
 class Capability(StrEnum):
     RETRIEVAL = "RETRIEVAL"
     TOOLS = "TOOLS"
@@ -165,6 +186,21 @@ class MetricStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class FailureCategory(StrEnum):
+    KNOWLEDGE_MISSING = "KNOWLEDGE_MISSING"
+    RETRIEVAL_MISS = "RETRIEVAL_MISS"
+    RETRIEVAL_RANKING_ERROR = "RETRIEVAL_RANKING_ERROR"
+    CONTEXT_SELECTION_ERROR = "CONTEXT_SELECTION_ERROR"
+    GENERATION_ERROR = "GENERATION_ERROR"
+    UNSUPPORTED_CLAIM = "UNSUPPORTED_CLAIM"
+    INCORRECT_REFUSAL = "INCORRECT_REFUSAL"
+    CITATION_ERROR = "CITATION_ERROR"
+    TARGET_EXECUTION_ERROR = "TARGET_EXECUTION_ERROR"
+    JUDGE_ERROR = "JUDGE_ERROR"
+    INFRASTRUCTURE_ERROR = "INFRASTRUCTURE_ERROR"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+
+
 class EvaluationBatchStatus(StrEnum):
     COMPLETED = "COMPLETED"
     PARTIAL = "PARTIAL"
@@ -258,7 +294,9 @@ class RagExpected(StrictModel):
     answer: str | None = None
     answer_variants: list[str] = Field(default_factory=list)
     answer_claims: list[str] = Field(default_factory=list)
+    gold_contexts: list[str] = Field(default_factory=list)
     evidence: list[RelevantEvidence] = Field(default_factory=list)
+    answerable: bool | None = None
     should_refuse: bool | None = None
     required_citations: list[str] = Field(default_factory=list)
 
@@ -349,6 +387,7 @@ class BenchmarkVersion(StrictModel):
     evaluator_version_ids: list[str]
     trials_per_case: int = Field(default=1, ge=1, le=100)
     metric_policy: dict[str, Any] = Field(default_factory=dict)
+    rag_mode: RagEvaluationMode | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -383,9 +422,58 @@ class TargetVersion(StrictModel):
         return self
 
 
+class ModelProviderVersion(StrictModel):
+    id: str = Field(default_factory=new_id)
+    provider_id: str = Field(default_factory=new_id)
+    version: int = Field(default=1, ge=1)
+    name: str
+    provider_name: str = "openai-compatible"
+    purpose: ModelProviderPurpose
+    base_url: str
+    model_id: str
+    model_version: str | None = None
+    secret_ref: str
+    timeout_seconds: float = Field(default=60.0, gt=0, le=86400)
+    max_tokens: int | None = Field(default=None, ge=1)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_concurrency: int = Field(default=4, ge=1, le=256)
+    max_retries: int = Field(default=1, ge=0, le=10)
+    embedding_dimensions: int | None = Field(default=None, ge=1)
+    allowed_hosts: set[str] = Field(default_factory=set)
+    capabilities: set[ModelProviderCapability] = Field(default_factory=set)
+    extra_params: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=utc_now)
+    config_sha256: str = ""
+
+    @model_validator(mode="after")
+    def validate_and_hash(self) -> ModelProviderVersion:
+        if not self.base_url.startswith(("http://", "https://")):
+            raise ValueError("base_url must use http or https")
+        if not self.secret_ref.startswith(("env://", "secret://")):
+            raise ValueError("secret_ref must use env:// or secret://")
+        payload = self.model_dump(
+            mode="json",
+            exclude={"config_sha256", "created_at"},
+            by_alias=False,
+        )
+        payload["allowed_hosts"] = sorted(self.allowed_hosts)
+        payload["capabilities"] = sorted(item.value for item in self.capabilities)
+        object.__setattr__(
+            self,
+            "config_sha256",
+            verify_or_set_hash(
+                self.config_sha256,
+                content_hash(payload),
+                "ModelProviderVersion",
+            ),
+        )
+        return self
+
+
 class JudgeConfigVersion(StrictModel):
     id: str = Field(default_factory=new_id)
     version: int = Field(default=1, ge=1)
+    provider_version_id: str | None = None
     provider_name: str = "openai-compatible"
     model: str
     prompt_template: str
@@ -399,6 +487,7 @@ class JudgeConfigVersion(StrictModel):
         expected = content_hash(
             {
                 "version": self.version,
+                "provider_version_id": self.provider_version_id,
                 "provider_name": self.provider_name,
                 "model": self.model,
                 "prompt": self.prompt_template,
@@ -421,6 +510,7 @@ class EvaluatorVersion(StrictModel):
     applies_to: set[CaseType]
     required_capabilities: set[Capability] = Field(default_factory=set)
     required_fields: set[str] = Field(default_factory=set)
+    supported_modes: set[RagEvaluationMode] = Field(default_factory=set)
     config: dict[str, Any] = Field(default_factory=dict)
     judge_config_version_id: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
@@ -448,6 +538,7 @@ class RunSpec(StrictModel):
     target_version_id: str
     evaluator_version_ids: list[str]
     judge_config_version_ids: list[str] = Field(default_factory=list)
+    rag_mode: RagEvaluationMode | None = None
     experiment: ExperimentSpec
     max_concurrency: int = Field(default=4, ge=1, le=256)
     timeout_seconds: float = Field(default=30.0, gt=0, le=86400)
@@ -466,11 +557,13 @@ class RunSpec(StrictModel):
             "target_version_id": self.target_version_id,
             "evaluator_set_hash": content_hash(sorted(self.evaluator_version_ids)),
             "judge_set_hash": content_hash(sorted(self.judge_config_version_ids)),
+            "rag_mode": self.rag_mode.value if self.rag_mode else "",
             "execution_conditions_hash": content_hash(
                 {
                     "timeout_seconds": self.timeout_seconds,
                     "max_attempts": self.max_attempts,
                     "seed": self.seed,
+                    "rag_mode": self.rag_mode.value if self.rag_mode else None,
                 }
             ),
         }
@@ -496,6 +589,12 @@ class EvaluationRun(StrictModel):
     created_at: datetime = Field(default_factory=utc_now)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def align_id_with_spec(self) -> EvaluationRun:
+        if self.id != self.spec.id:
+            object.__setattr__(self, "id", self.spec.id)
+        return self
 
 
 class Trial(StrictModel):
@@ -538,6 +637,11 @@ class RetrievalItem(StrictModel):
 class RetrievalObservation(StrictModel):
     items: list[RetrievalItem] = Field(default_factory=list)
     top_k: int | None = Field(default=None, ge=1)
+    initial_items: list[RetrievalItem] = Field(default_factory=list)
+    fused_items: list[RetrievalItem] = Field(default_factory=list)
+    reranked_items: list[RetrievalItem] = Field(default_factory=list)
+    final_context_items: list[RetrievalItem] = Field(default_factory=list)
+    actual_generation_contexts: list[str] = Field(default_factory=list)
 
 
 class ToolCallRecord(StrictModel):
@@ -678,6 +782,7 @@ class EvaluationResult(StrictModel):
     status: MetricStatus
     score: Score
     error: ErrorInfo | None = None
+    usage: Usage = Field(default_factory=Usage)
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -696,6 +801,7 @@ class EvaluatorOutput(StrictModel):
     status: MetricStatus
     score: Score
     error: ErrorInfo | None = None
+    usage: Usage = Field(default_factory=Usage)
 
 
 class EvaluationBatch(StrictModel):
@@ -735,6 +841,17 @@ class EvaluationBatch(StrictModel):
         return self
 
 
+class FailureAttribution(StrictModel):
+    trial_id: str
+    case_key: str
+    category: FailureCategory
+    metric_keys: list[str] = Field(default_factory=list)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    reason: str
+    uncertainty: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
+    recommendations: list[str] = Field(default_factory=list)
+
+
 class MetricSummary(StrictModel):
     metric_key: str
     value: float | None = None
@@ -767,6 +884,10 @@ class RunSummary(StrictModel):
     evaluation_coverage: float | None = None
     infrastructure_error_rate: float | None = None
     judge_error_rate: float | None = None
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    average_target_latency_ms: float | None = None
+    p95_target_latency_ms: float | None = None
     metrics: dict[str, MetricSummary] = Field(default_factory=dict)
 
 

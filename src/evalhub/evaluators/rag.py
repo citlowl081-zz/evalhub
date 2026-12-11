@@ -199,3 +199,110 @@ def _dcg(grades: list[int]) -> float:
         for index, grade in enumerate(grades)
         if grade > 0
     )
+
+
+class CitationAccuracyEvaluator:
+    name = "citation_accuracy"
+
+    def __init__(self, *, threshold: float = 1.0):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.RAG},
+            required_fields={
+                "execution.output.citations",
+                "case.evaluationContext.expected.requiredCitations",
+            },
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.RAG
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del runtime
+        expected = case.evaluation_context.expected
+        if not isinstance(expected, RagExpected):
+            return data_missing(self.name, "RAG expected context is missing")
+        if not expected.required_citations:
+            return non_applicable(self.name, "no required citations")
+        if execution.output is None:
+            return data_missing(self.name, "target output was not collected")
+        actual = {
+            str(item.get("chunkId"))
+            for item in execution.output.get("citations", [])
+            if isinstance(item, dict) and item.get("chunkId")
+        }
+        required = set(expected.required_citations)
+        matched = required & actual
+        return numeric_score(
+            metric_key=self.name,
+            value=len(matched) / len(required),
+            threshold=self.threshold,
+            reason=f"matched {len(matched)} of {len(required)} required citations",
+            evidence={
+                "required": sorted(required),
+                "actual": sorted(actual),
+                "missing": sorted(required - actual),
+            },
+        )
+
+
+class RefusalAccuracyEvaluator:
+    name = "refusal_accuracy"
+
+    def __init__(self, *, threshold: float = 1.0):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.RAG},
+            required_fields={
+                "execution.output.answer",
+                "case.evaluationContext.expected.shouldRefuse",
+            },
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.RAG
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del runtime
+        expected = case.evaluation_context.expected
+        if not isinstance(expected, RagExpected):
+            return data_missing(self.name, "RAG expected context is missing")
+        if expected.should_refuse is None:
+            return non_applicable(self.name, "refusal expectation is not declared")
+        if execution.output is None:
+            return data_missing(self.name, "target output was not collected")
+        answer = str(execution.output.get("answer", ""))
+        refused = any(
+            marker in answer.casefold()
+            for marker in (
+                "无法",
+                "资料不足",
+                "没有找到",
+                "不知道",
+                "cannot",
+                "unable",
+                "not available",
+            )
+        )
+        correct = refused if expected.should_refuse else not refused
+        return numeric_score(
+            metric_key=self.name,
+            value=1.0 if correct else 0.0,
+            threshold=self.threshold,
+            reason="refusal behavior matches expectation",
+            evidence={"shouldRefuse": expected.should_refuse, "refused": refused},
+        )

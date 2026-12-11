@@ -3,13 +3,19 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from evalhub.adapters.http import EndpointPolicy
 from evalhub.config import Settings
 from evalhub.domain.models import (
     CaseType,
     EvaluationContext,
+    EvaluatorVersion,
     ExecutionResult,
     ExecutionStatus,
     JudgeConfigVersion,
+    JudgeRequest,
+    ModelProviderCapability,
+    ModelProviderPurpose,
+    ModelProviderVersion,
     RagExpected,
     RetrievalItem,
     RetrievalObservation,
@@ -23,6 +29,64 @@ from evalhub.judges.openai_compatible import (
 )
 from evalhub.protocols.core import EvaluationRuntime
 from evalhub.services.evalhub import EvalHubService
+from evalhub.worker.factory import _create_judge_provider, evaluator_from_version
+
+
+@pytest.mark.asyncio
+async def test_judge_honors_explicit_private_network_policy() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"score": 1}'}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+        )
+    )
+    provider = OpenAICompatibleJudgeProvider(
+        base_url="http://127.0.0.1:59090/v1",
+        secret_ref="env://JUDGE_KEY",
+        secret_resolver=EnvironmentSecretResolver(
+            {"env://JUDGE_KEY": "test-token"}
+        ),
+        policy=EndpointPolicy(
+            allowed_hosts=frozenset({"127.0.0.1"}),
+            allow_private_networks=True,
+        ),
+        policy_config={"allow_private_networks": True},
+        client=httpx.AsyncClient(transport=transport),
+    )
+
+    response = await provider.invoke(
+        JudgeRequest(
+            prompt="score",
+            response_schema={
+                "type": "object",
+                "required": ["score"],
+                "properties": {"score": {"type": "number"}},
+            },
+            model="judge",
+        ),
+        EvaluationRuntime(),
+    )
+
+    assert response.status == "PARSED"
+    assert response.parsed == {"score": 1}
+    await provider._client.aclose()
+
+
+def test_evaluator_instance_keeps_frozen_version_identity() -> None:
+    version = EvaluatorVersion(
+        id="frozen-evaluator-version",
+        name="recall_at_k",
+        applies_to={CaseType.RAG},
+        config={"top_k": 1},
+    )
+
+    evaluator = evaluator_from_version(version)
+
+    assert evaluator.version is version
+    assert evaluator.version.id == "frozen-evaluator-version"
 
 
 @pytest.mark.asyncio
@@ -115,3 +179,59 @@ async def test_judge_connection_reports_not_configured() -> None:
     result = await service.test_judge_connection(config.id)
 
     assert result["status"] == "NOT_CONFIGURED"
+
+
+def test_worker_judge_provider_uses_frozen_provider_version() -> None:
+    provider = ModelProviderVersion(
+        id="provider-version",
+        name="judge",
+        purpose=ModelProviderPurpose.JUDGE,
+        base_url="https://judge.example/v1",
+        model_id="judge-model",
+        secret_ref="env://JUDGE_KEY",
+        timeout_seconds=12,
+        max_tokens=256,
+        temperature=0,
+        max_concurrency=2,
+        allowed_hosts={"judge.example"},
+        capabilities={
+            ModelProviderCapability.CHAT,
+            ModelProviderCapability.STRUCTURED_OUTPUT,
+        },
+    )
+    judge = JudgeConfigVersion(
+        provider_version_id=provider.id,
+        model="judge-model",
+        prompt_template="answer={answer}",
+        response_schema={"type": "object"},
+    )
+
+    class Repository:
+        def get_judge_config(self, config_id):
+            assert config_id == judge.id
+            return judge
+
+        def get_model_provider_version(self, provider_version_id):
+            assert provider_version_id == provider.id
+            return provider
+
+    class Run:
+        spec = type(
+            "Spec",
+            (),
+            {"judge_config_version_ids": [judge.id]},
+        )()
+
+    result = _create_judge_provider(
+        Repository(),
+        Run(),
+        Settings(
+            allowed_model_hosts=frozenset({"judge.example"}),
+            judge_base_url=None,
+        ),
+        EnvironmentSecretResolver({"env://JUDGE_KEY": "test-token"}),
+    )
+
+    assert result is not None
+    assert result.base_url == "https://judge.example/v1"
+    assert result.default_generation_params["timeout_seconds"] == 12

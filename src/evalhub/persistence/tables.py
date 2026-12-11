@@ -146,6 +146,7 @@ class BenchmarkVersionRow(Base):
     evaluator_version_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
     trials_per_case: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     metric_policy: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    rag_mode: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     config_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -217,10 +218,57 @@ class EvaluatorVersionRow(Base):
     applies_to: Mapped[list] = mapped_column(JSONB, nullable=False)
     required_capabilities: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     required_fields: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    supported_modes: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     config_json: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     judge_config_version_id: Mapped[str | None] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelProviderRow(TimestampMixin, Base):
+    __tablename__ = "model_providers"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class ModelProviderVersionRow(Base):
+    __tablename__ = "model_provider_versions"
+    __table_args__ = (UniqueConstraint("provider_id", "version_no"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    provider_id: Mapped[str] = mapped_column(
+        ForeignKey("model_providers.id", ondelete="CASCADE"), index=True
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    model_version: Mapped[str | None] = mapped_column(String(200))
+    secret_ref: Mapped[str] = mapped_column(String(500), nullable=False)
+    timeout_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    max_tokens: Mapped[int | None] = mapped_column(Integer)
+    temperature: Mapped[float | None] = mapped_column(Float)
+    max_concurrency: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
+    allowed_hosts: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    capabilities: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    extra_params: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    config_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class JudgeConfigRow(Base):
@@ -233,6 +281,9 @@ class JudgeConfigRow(Base):
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    provider_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_provider_versions.id")
+    )
     provider_name: Mapped[str] = mapped_column(String(100), nullable=False)
     model: Mapped[str] = mapped_column(String(200), nullable=False)
     prompt_template: Mapped[str] = mapped_column(Text, nullable=False)
@@ -261,6 +312,7 @@ class EvaluationRunRow(TimestampMixin, Base):
     )
     evaluator_version_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
     judge_config_version_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
+    rag_mode: Mapped[str | None] = mapped_column(String(32))
     spec_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     max_concurrency: Mapped[int] = mapped_column(Integer, nullable=False)
     timeout_seconds: Mapped[float] = mapped_column(Float, nullable=False)
@@ -442,7 +494,6 @@ class EvaluationResultRow(Base):
             "evaluation_batch_id",
             "evaluator_version_id",
             "judge_config_version_id",
-            "attempt_no",
             postgresql_nulls_not_distinct=True,
         ),
     )

@@ -17,6 +17,11 @@ class Settings:
         for item in os.getenv("EVALHUB_ALLOWED_TARGET_HOSTS", "").split(",")
         if item.strip()
     )
+    allowed_model_hosts: frozenset[str] = frozenset(
+        item.strip()
+        for item in os.getenv("EVALHUB_ALLOWED_MODEL_HOSTS", "").split(",")
+        if item.strip()
+    )
     allow_private_targets: bool = (
         os.getenv("EVALHUB_ALLOW_PRIVATE_TARGETS", "false").lower() == "true"
     )

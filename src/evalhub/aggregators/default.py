@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 
 from evalhub.domain.models import (
@@ -59,6 +60,15 @@ class DefaultAggregator:
         valid_quality_values: list[float] = []
         metric_values: dict[str, list[float]] = defaultdict(list)
         judge_evaluations = 0
+        total_input_tokens = sum(item.usage.input_tokens for item in executions)
+        total_output_tokens = sum(item.usage.output_tokens for item in executions)
+        target_latencies = [
+            item.usage.latency_ms
+            for item in executions
+            if item.usage.latency_ms > 0
+        ]
+        total_input_tokens += sum(item.usage.input_tokens for item in results)
+        total_output_tokens += sum(item.usage.output_tokens for item in results)
 
         metrics: dict[str, MetricSummary] = {}
         for trial in trials:
@@ -103,6 +113,7 @@ class DefaultAggregator:
             valid_failure = False
             valid_success = True
             has_valid_result = False
+            all_not_applicable = bool(trial_results)
             for result in trial_results:
                 summary = metrics.setdefault(
                     result.score.metric_key,
@@ -120,6 +131,8 @@ class DefaultAggregator:
                 elif result.status == MetricStatus.INFRASTRUCTURE_ERROR:
                     infrastructure_error_count += 1
                     required_error = True
+                if result.status != MetricStatus.NOT_APPLICABLE:
+                    all_not_applicable = False
                 if result.status in {
                     MetricStatus.PASSED,
                     MetricStatus.FAILED,
@@ -135,8 +148,10 @@ class DefaultAggregator:
                     if value is not None:
                         valid_quality_values.append(value)
                         metric_values[result.score.metric_key].append(value)
-            if required_error or not has_valid_result:
+            if required_error or (not has_valid_result and not all_not_applicable):
                 incomplete_count += 1
+            elif all_not_applicable:
+                continue
             elif valid_failure:
                 task_failure_count += 1
             elif valid_success:
@@ -148,6 +163,7 @@ class DefaultAggregator:
 
         e2e_denominator = max(1, len(non_cancelled))
         execution_denominator = max(1, target_success_count + target_failure_count)
+        sorted_latencies = sorted(target_latencies)
         return RunSummary(
             run_id=run.id,
             total_trials=len(trials),
@@ -176,6 +192,18 @@ class DefaultAggregator:
             judge_error_rate=judge_error_count / judge_evaluations
             if judge_evaluations
             else None,
+            total_input_tokens=total_input_tokens,
+            total_output_tokens=total_output_tokens,
+            average_target_latency_ms=(
+                sum(target_latencies) / len(target_latencies)
+                if target_latencies
+                else None
+            ),
+            p95_target_latency_ms=(
+                sorted_latencies[max(0, math.ceil(len(sorted_latencies) * 0.95) - 1)]
+                if sorted_latencies
+                else None
+            ),
             metrics=metrics,
         )
 

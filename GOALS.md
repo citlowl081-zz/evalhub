@@ -51,6 +51,15 @@ Phase 2 完整完成条件：确定性测试、真实 PostgreSQL/Redis/Celery E2
 IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 ```
 
+当前实现进度：
+
+- 已完成 Model Provider、Worker JudgeProvider、Ragas 0.4.4 Adapter、RAG 三模式契约。
+- 已完成 BM25/向量/Hybrid RRF/可选 Reranker RAG Demo、实际上下文和 Trace 持久化。
+- 已完成 40 条 `UNREVIEWED_CANDIDATE` RAG 候选集、控制变量实验和确定性失败归因。
+- 已完成 PostgreSQL Trial/Run/Judge Provider Advisory Slot、评分幂等与租约丢失恢复测试。
+- 已通过真实 PostgreSQL/Redis/Celery 的 RAG、Agent 和 Mock Judge E2E。
+- 真实公司 Chat/Embedding/Reranker 凭据仍缺失，Phase 2 保持 `IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`。
+
 ## 当前阶段非目标
 
 - 完整 React 正式前端。
@@ -71,7 +80,7 @@ IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 | Phase 1A | 统一 Runner 与确定性 Demo | 已完成 |
 | Phase 1B | PostgreSQL/API/Worker/Compose | 已完成 |
 | Phase 1C | Development Harness 与质量门禁 | 已完成 |
-| Phase 2 | 真实 RAG 评测与 Ragas/Model Provider | 进行中 |
+| Phase 2 | 真实 RAG 评测与 Ragas/Model Provider | 软件实现完成，待真实模型验证 |
 | Phase 3 | 正式前端、企业治理、真实 Agent 扩展 | 未批准 |
 | Phase 4 | 更多公开 Benchmark、生产可观测性和规模化 | 未来规划 |
 
