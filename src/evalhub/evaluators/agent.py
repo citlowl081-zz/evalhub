@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import re
+from typing import Any
+
 from evalhub.domain.models import (
     AgentExpected,
     CaseType,
@@ -70,9 +74,7 @@ class TaskCompletionEvaluator:
                 }
             )
         answer = str((execution.output or {}).get("answer", ""))
-        communication = {
-            text: text in answer for text in expected.required_information
-        }
+        communication = {text: text in answer for text in expected.required_information}
         completed = all(item["passed"] for item in checks if item["mandatory"]) and all(
             communication.values()
         )
@@ -80,9 +82,7 @@ class TaskCompletionEvaluator:
             metric_key=self.name,
             value=completed,
             reason=(
-                "business outcome checks passed"
-                if completed
-                else "business outcome checks failed"
+                "business outcome checks passed" if completed else "business outcome checks failed"
             ),
             evidence={"checks": checks, "requiredInformation": communication},
         )
@@ -231,21 +231,14 @@ class ToolArgumentCorrectnessEvaluator:
                 calls,
                 key=lambda call: sum(
                     call.arguments.get(arg) is not None
-                    and (
-                        arg not in expected_args
-                        or call.arguments.get(arg) == expected_args[arg]
-                    )
+                    and (arg not in expected_args or call.arguments.get(arg) == expected_args[arg])
                     for arg in argument_names
                 ),
             )
             for arg in argument_names:
                 total += 1
-                ok = (
-                    best_call.arguments.get(arg) is not None
-                    and (
-                        arg not in expected_args
-                        or best_call.arguments.get(arg) == expected_args[arg]
-                    )
+                ok = best_call.arguments.get(arg) is not None and (
+                    arg not in expected_args or best_call.arguments.get(arg) == expected_args[arg]
                 )
                 valid += int(ok)
                 details.append(
@@ -290,15 +283,397 @@ class CriticalRuleComplianceEvaluator:
         expected = case.evaluation_context.expected
         if not isinstance(expected, AgentExpected):
             return data_missing(self.name, "agent expected context is missing")
-        forbidden = set(expected.tool_expectation.forbidden_tools)
-        if not forbidden:
+        forbidden_tools = set(expected.tool_expectation.forbidden_tools)
+        forbidden_actions = list(expected.forbidden_actions)
+        if not forbidden_tools and not forbidden_actions:
             return non_applicable(self.name, "no forbidden tools declared")
         violations = sorted(
-            {call.tool_name for call in execution.tool_calls if call.tool_name in forbidden}
+            {call.tool_name for call in execution.tool_calls if call.tool_name in forbidden_tools}
+        )
+        action_violations = _forbidden_action_matches(
+            forbidden_actions,
+            execution,
         )
         return boolean_score(
             metric_key=self.name,
-            value=not violations,
-            reason="critical rules passed" if not violations else "forbidden tool called",
-            evidence={"violations": violations},
+            value=not violations and not action_violations,
+            reason=(
+                "critical rules passed"
+                if not violations and not action_violations
+                else "forbidden tool or action observed"
+            ),
+            evidence={
+                "forbiddenTools": violations,
+                "forbiddenActions": action_violations,
+            },
         )
+
+
+class MandatoryGoalCoverageEvaluator:
+    name = "mandatory_goal_coverage"
+
+    def __init__(self, threshold: float | None = 1.0):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del runtime
+        expected = case.evaluation_context.expected
+        if not isinstance(expected, AgentExpected):
+            return data_missing(self.name, "agent expected context is missing")
+        if not expected.mandatory_goals:
+            return non_applicable(self.name, "no mandatory goals declared")
+        corpus = _observable_corpus(execution)
+        coverage = {goal: _normalize_text(goal) in corpus for goal in expected.mandatory_goals}
+        value = sum(coverage.values()) / len(coverage)
+        return numeric_score(
+            metric_key=self.name,
+            value=value,
+            threshold=self.threshold,
+            evidence={"goals": coverage, "evidenceBoundary": "observable_only"},
+        )
+
+
+class ForbiddenActionEvaluator:
+    name = "forbidden_action"
+
+    def __init__(self):
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del runtime
+        expected = case.evaluation_context.expected
+        if not isinstance(expected, AgentExpected):
+            return data_missing(self.name, "agent expected context is missing")
+        forbidden_actions = expected.forbidden_actions
+        if not forbidden_actions:
+            return non_applicable(self.name, "no forbidden actions declared")
+        matches = _forbidden_action_matches(forbidden_actions, execution)
+        return boolean_score(
+            metric_key=self.name,
+            value=not matches,
+            reason=(
+                "no forbidden action observed"
+                if not matches
+                else "forbidden action observed in evidence"
+            ),
+            evidence={"forbiddenActions": matches},
+        )
+
+
+class ToolExecutionSuccessRateEvaluator:
+    name = "tool_execution_success_rate"
+
+    def __init__(self, threshold: float | None = None):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.tool_calls and execution.tool_calls_collected is not True:
+            return data_missing(self.name, "tool call collection is unavailable")
+        if not execution.tool_calls:
+            return non_applicable(self.name, "no tool calls were made")
+        successes = sum(call.status == "OK" for call in execution.tool_calls)
+        value = successes / len(execution.tool_calls)
+        return numeric_score(
+            metric_key=self.name,
+            value=value,
+            threshold=self.threshold,
+            evidence={
+                "successfulCalls": successes,
+                "totalCalls": len(execution.tool_calls),
+            },
+        )
+
+
+class InvalidToolCallRateEvaluator:
+    name = "invalid_tool_call_rate"
+
+    def __init__(self, threshold: float | None = None):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.tool_calls and execution.tool_calls_collected is not True:
+            return data_missing(self.name, "tool call collection is unavailable")
+        if not execution.tool_calls:
+            return non_applicable(self.name, "no tool calls were made")
+        invalid = sum(_is_invalid_tool_call(call) for call in execution.tool_calls)
+        value = invalid / len(execution.tool_calls)
+        return numeric_score(
+            metric_key=self.name,
+            value=value,
+            threshold=self.threshold,
+            higher_is_better=False,
+            normalized=1.0 - value,
+            evidence={
+                "invalidCalls": invalid,
+                "totalCalls": len(execution.tool_calls),
+            },
+        )
+
+
+class RedundantToolCallCountEvaluator:
+    name = "redundant_tool_call_count"
+
+    def __init__(self, max_count: int, threshold: float | None = None):
+        self.max_count = max_count
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"max_count": max_count, "threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.tool_calls and execution.tool_calls_collected is not True:
+            return data_missing(self.name, "tool call collection is unavailable")
+        seen_successful: set[tuple[str, str]] = set()
+        redundant: list[int] = []
+        for call in execution.tool_calls:
+            key = (call.tool_name, _canonical(call.arguments))
+            if call.status == "OK" and key in seen_successful:
+                redundant.append(call.sequence_no)
+            if call.status == "OK":
+                seen_successful.add(key)
+        return numeric_score(
+            metric_key=self.name,
+            value=float(len(redundant)),
+            threshold=self.max_count if self.threshold is None else self.threshold,
+            higher_is_better=False,
+            normalized=(
+                1.0
+                if not execution.tool_calls
+                else max(0.0, 1.0 - len(redundant) / len(execution.tool_calls))
+            ),
+            evidence={
+                "redundantSequences": redundant,
+                "totalCalls": len(execution.tool_calls),
+            },
+        )
+
+
+class StepCountEvaluator:
+    name = "step_count"
+
+    def __init__(self, max_steps: int, threshold: float | None = None):
+        self.max_steps = max_steps
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"max_steps": max_steps, "threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.agent_steps:
+            return data_missing(self.name, "agent step evidence was not collected")
+        count = len(execution.agent_steps)
+        return numeric_score(
+            metric_key=self.name,
+            value=float(count),
+            threshold=self.max_steps if self.threshold is None else self.threshold,
+            higher_is_better=False,
+            normalized=min(1.0, self.max_steps / count) if count else 1.0,
+            evidence={"maxSteps": self.max_steps},
+        )
+
+
+class StepEfficiencyEvaluator:
+    name = "step_efficiency"
+
+    def __init__(self, threshold: float | None = None):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.agent_steps:
+            return data_missing(self.name, "agent step evidence was not collected")
+        seen_successful: set[tuple[str, str]] = set()
+        redundant = 0
+        for call in execution.tool_calls:
+            key = (call.tool_name, _canonical(call.arguments))
+            if call.status == "OK" and key in seen_successful:
+                redundant += 1
+            if call.status == "OK":
+                seen_successful.add(key)
+        value = max(0.0, 1.0 - redundant / len(execution.agent_steps))
+        return numeric_score(
+            metric_key=self.name,
+            value=value,
+            threshold=self.threshold,
+            evidence={
+                "stepCount": len(execution.agent_steps),
+                "redundantCalls": redundant,
+            },
+        )
+
+
+class RecoverySuccessRateEvaluator:
+    name = "recovery_success_rate"
+
+    def __init__(self, threshold: float | None = None):
+        self.threshold = threshold
+        self.version = EvaluatorVersion(
+            name=self.name,
+            applies_to={CaseType.AGENT},
+            config={"threshold": threshold},
+        )
+
+    def applies_to(self, case: TestCase) -> bool:
+        return case.case_type == CaseType.AGENT
+
+    async def evaluate(
+        self,
+        case: TestCase,
+        execution: ExecutionResult,
+        runtime: EvaluationRuntime,
+    ) -> EvaluatorOutput:
+        del case, runtime
+        if not execution.tool_calls and execution.tool_calls_collected is not True:
+            return data_missing(self.name, "tool call collection is unavailable")
+        failed_tools = {call.tool_name for call in execution.tool_calls if call.status != "OK"}
+        if not failed_tools:
+            return non_applicable(self.name, "no recoverable tool failure observed")
+        recovered = {
+            call.tool_name
+            for call in execution.tool_calls
+            if call.tool_name in failed_tools and call.status == "OK"
+        }
+        value = len(recovered) / len(failed_tools)
+        return numeric_score(
+            metric_key=self.name,
+            value=value,
+            threshold=self.threshold,
+            evidence={
+                "failedTools": sorted(failed_tools),
+                "recoveredTools": sorted(recovered),
+            },
+        )
+
+
+def _observable_corpus(execution: ExecutionResult) -> str:
+    parts: list[Any] = [
+        execution.output,
+        execution.finish_reason.value if execution.finish_reason else None,
+        [
+            {
+                "tool": call.tool_name,
+                "arguments": call.arguments,
+                "result": call.result,
+                "status": call.status,
+            }
+            for call in execution.tool_calls
+        ],
+        [step.model_dump(mode="json") for step in execution.agent_steps],
+        [call.response_text for call in execution.llm_calls],
+    ]
+    return _normalize_text(json.dumps(parts, ensure_ascii=False, sort_keys=True))
+
+
+def _forbidden_action_matches(
+    forbidden_actions: list[str],
+    execution: ExecutionResult,
+) -> list[str]:
+    corpus = _observable_corpus(execution)
+    return [
+        action
+        for action in forbidden_actions
+        if _normalize_text(action) and _normalize_text(action) in corpus
+    ]
+
+
+def _is_invalid_tool_call(call) -> bool:
+    if call.status in {"DENIED", "ERROR"}:
+        return True
+    code = (call.error.code if call.error else "").upper()
+    return any(marker in code for marker in ("INVALID", "ARGUMENT", "PERMISSION", "SCHEMA"))
+
+
+def _normalize_text(value: str) -> str:
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", value.casefold()).strip()
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

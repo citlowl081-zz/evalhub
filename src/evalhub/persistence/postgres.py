@@ -384,6 +384,27 @@ class PostgresRepository:
                 config_sha256=row.config_sha256,
             )
 
+    def list_judge_configs(self) -> list[dict[str, Any]]:
+        with self.session_factory() as session:
+            rows = session.scalars(
+                select(JudgeConfigRow)
+                .where(JudgeConfigRow.project_id == self.project_id)
+                .order_by(JudgeConfigRow.created_at.desc())
+            ).all()
+            return [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "version": row.version_no,
+                    "providerVersionId": row.provider_version_id,
+                    "providerName": row.provider_name,
+                    "model": row.model,
+                    "configSha256": row.config_sha256,
+                    "createdAt": _utc(row.created_at).isoformat(),
+                }
+                for row in rows
+            ]
+
     def create_model_provider(
         self,
         *,
@@ -651,16 +672,35 @@ class PostgresRepository:
                 finished_at=_optional_utc(row.finished_at),
             )
 
-    def list_runs(self, limit: int = 50, offset: int = 0) -> list[EvaluationRun]:
+    def list_runs(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+    ) -> list[EvaluationRun]:
         with self.session_factory() as session:
+            statement = select(EvaluationRunRow.id).where(
+                EvaluationRunRow.project_id == self.project_id
+            )
+            if status:
+                statement = statement.where(EvaluationRunRow.status == status)
             ids = session.scalars(
-                select(EvaluationRunRow.id)
-                .where(EvaluationRunRow.project_id == self.project_id)
-                .order_by(EvaluationRunRow.created_at.desc())
+                statement.order_by(EvaluationRunRow.created_at.desc())
                 .limit(limit)
                 .offset(offset)
             ).all()
         return [self.get_run(run_id) for run_id in ids]
+
+    def count_runs(self, status: str | None = None) -> int:
+        with self.session_factory() as session:
+            statement = (
+                select(func.count())
+                .select_from(EvaluationRunRow)
+                .where(EvaluationRunRow.project_id == self.project_id)
+            )
+            if status:
+                statement = statement.where(EvaluationRunRow.status == status)
+            return int(session.scalar(statement) or 0)
 
     def list_trials(self, run_id: str) -> list[Trial]:
         with self.session_factory() as session:
@@ -1700,6 +1740,79 @@ class PostgresRepository:
                 }
                 for row in rows
             ]
+
+    def describe_target_version(self, version_id: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            row = self._get_version_row(session, TargetVersionRow, version_id)
+            return {
+                "id": row.id,
+                "targetId": row.target_id,
+                "version": row.version_no,
+                "status": row.status,
+                "adapterName": row.adapter_name,
+                "adapterConfig": row.adapter_config,
+                "capabilities": sorted(row.capabilities),
+                "configSha256": row.config_sha256,
+                "createdAt": _utc(row.created_at).isoformat(),
+            }
+
+    def describe_benchmark_version(self, version_id: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            row = self._get_version_row(session, BenchmarkVersionRow, version_id)
+            return {
+                "id": row.id,
+                "benchmarkId": row.benchmark_id,
+                "version": row.version_no,
+                "status": row.status,
+                "datasetVersionId": row.dataset_version_id,
+                "evaluatorVersionIds": row.evaluator_version_ids,
+                "trialsPerCase": row.trials_per_case,
+                "metricPolicy": row.metric_policy,
+                "ragMode": row.rag_mode,
+                "configSha256": row.config_sha256,
+                "createdAt": _utc(row.created_at).isoformat(),
+            }
+
+    def describe_model_provider_version(self, version_id: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            row = self._get_version_row(session, ModelProviderVersionRow, version_id)
+            return {
+                "id": row.id,
+                "providerId": row.provider_id,
+                "version": row.version_no,
+                "name": row.name,
+                "providerName": row.provider_name,
+                "purpose": row.purpose,
+                "baseUrl": row.base_url,
+                "modelId": row.model_id,
+                "modelVersion": row.model_version,
+                "secretRef": row.secret_ref,
+                "timeoutSeconds": row.timeout_seconds,
+                "maxTokens": row.max_tokens,
+                "temperature": row.temperature,
+                "maxConcurrency": row.max_concurrency,
+                "maxRetries": row.max_retries,
+                "embeddingDimensions": row.embedding_dimensions,
+                "allowedHosts": row.allowed_hosts,
+                "capabilities": sorted(row.capabilities),
+                "configSha256": row.config_sha256,
+                "createdAt": _utc(row.created_at).isoformat(),
+            }
+
+    def count_test_cases(self, dataset_version_id: str) -> int:
+        with self.session_factory() as session:
+            self._get_version_row(session, DatasetVersionRow, dataset_version_id)
+            return int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(TestCaseRow)
+                    .where(
+                        TestCaseRow.project_id == self.project_id,
+                        TestCaseRow.dataset_version_id == dataset_version_id,
+                    )
+                )
+                or 0
+            )
 
     def next_version_no(self, kind: str, resource_id: str) -> int:
         table = {

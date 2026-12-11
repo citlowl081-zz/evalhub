@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from evalhub.domain.models import (
     AgentExpected,
+    Capability,
     CaseType,
     DatasetVersion,
     EvaluationContext,
@@ -13,6 +14,7 @@ from evalhub.domain.models import (
     RelevantEvidence,
     TargetInput,
     TestCase,
+    content_hash,
 )
 
 
@@ -102,3 +104,29 @@ def test_agent_expected_schema_is_serializable() -> None:
 
     assert isinstance(restored.evaluation_context.expected, AgentExpected)
     assert restored.evaluation_context.expected.completion_checks[0].path == "orders.1.status"
+
+
+def test_dataset_hash_sorts_capability_sets() -> None:
+    first = make_rag_case()
+    second = make_rag_case()
+    first.capabilities = {Capability.TOOLS, Capability.RETRIEVAL}
+    second.capabilities = {Capability.RETRIEVAL, Capability.TOOLS}
+
+    left = DatasetVersion(version=1, cases=[first])
+    right = DatasetVersion(version=1, cases=[second])
+
+    assert left.content_sha256 == right.content_sha256
+
+
+def test_dataset_hash_accepts_phase2_case_payload() -> None:
+    case = make_rag_case()
+    dataset = DatasetVersion(version=1, cases=[case])
+    legacy_hash = content_hash(
+        [case.model_dump(mode="json", exclude={"id"})]
+    )
+    payload = dataset.model_dump(mode="json")
+    payload["contentSha256"] = legacy_hash
+
+    restored = DatasetVersion.model_validate(payload)
+
+    assert restored.content_sha256 == legacy_hash

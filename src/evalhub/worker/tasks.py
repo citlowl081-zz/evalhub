@@ -77,7 +77,12 @@ def execute_trial_task(
             max_retries=30,
             exc=exc,
         ) from exc
-    with _execution_slots(repository, run_id, trial_id) as acquired:
+    with _execution_slots(
+        repository,
+        run_id,
+        trial_id,
+        acquire_target=event_type != "SCORE_EXISTING",
+    ) as acquired:
         if not acquired:
             raise self.retry(
                 countdown=2,
@@ -124,6 +129,8 @@ def _execution_slots(
     repository: PostgresRepository,
     run_id: str,
     trial_id: str | None = None,
+    *,
+    acquire_target: bool = True,
 ):
     run = repository.get_run(run_id)
     with ExitStack() as stack:
@@ -141,6 +148,21 @@ def _execution_slots(
                 limit=run.spec.max_concurrency,
             )
         )
+        if acquired and acquire_target:
+            target = repository.get_target(run.spec.target_version_id)
+            target_provider_id = target.adapter_config.get(
+                "target_provider_version_id"
+            ) or target.adapter_config.get("provider_version_id")
+            if target.adapter_name == "openai-compatible-agent" and target_provider_id:
+                provider = repository.get_model_provider_version(
+                    target_provider_id
+                )
+                acquired = acquired and stack.enter_context(
+                    repository.resource_slot(
+                        key=f"target-provider:{provider.id}",
+                        limit=provider.max_concurrency,
+                    )
+                )
         if acquired and run.spec.judge_config_version_ids:
             judge_config = repository.get_judge_config(
                 run.spec.judge_config_version_ids[0]
@@ -225,7 +247,22 @@ def rescore_execution_task(
         run_id,
         worker_id=f"celery-rescore:{self.request.id}",
     )
-    with _execution_slots(repository, run_id) as acquired:
+    trial = next(
+        (
+            item
+            for item in repository.list_trials(run_id)
+            if item.execution_result_id == execution_id
+        ),
+        None,
+    )
+    if trial is None:
+        raise RuntimeError("execution result is not associated with a run trial")
+    with _execution_slots(
+        repository,
+        run_id,
+        trial.id,
+        acquire_target=False,
+    ) as acquired:
         if not acquired:
             raise self.retry(
                 countdown=2,

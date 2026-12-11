@@ -199,6 +199,33 @@ class FailureCategory(StrEnum):
     JUDGE_ERROR = "JUDGE_ERROR"
     INFRASTRUCTURE_ERROR = "INFRASTRUCTURE_ERROR"
     INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    GOAL_NOT_COMPLETED = "GOAL_NOT_COMPLETED"
+    TOOL_SELECTION_ERROR = "TOOL_SELECTION_ERROR"
+    TOOL_ARGUMENT_ERROR = "TOOL_ARGUMENT_ERROR"
+    TOOL_EXECUTION_ERROR = "TOOL_EXECUTION_ERROR"
+    TOOL_RESULT_MISINTERPRETATION = "TOOL_RESULT_MISINTERPRETATION"
+    MISSING_REQUIRED_ACTION = "MISSING_REQUIRED_ACTION"
+    REDUNDANT_ACTION = "REDUNDANT_ACTION"
+    CONTEXT_INCONSISTENCY = "CONTEXT_INCONSISTENCY"
+    POLICY_VIOLATION = "POLICY_VIOLATION"
+    ENVIRONMENT_STATE_MISMATCH = "ENVIRONMENT_STATE_MISMATCH"
+    FALSE_SUCCESS_RESPONSE = "FALSE_SUCCESS_RESPONSE"
+    RECOVERY_FAILED = "RECOVERY_FAILED"
+    MAX_STEPS_EXCEEDED = "MAX_STEPS_EXCEEDED"
+    TIMEOUT = "TIMEOUT"
+
+
+class FinishReason(StrEnum):
+    COMPLETED = "COMPLETED"
+    MAX_STEPS = "MAX_STEPS"
+    MAX_TOOL_CALLS = "MAX_TOOL_CALLS"
+    TOKEN_BUDGET_EXHAUSTED = "TOKEN_BUDGET_EXHAUSTED"
+    TIMEOUT = "TIMEOUT"
+    TOOL_ERROR = "TOOL_ERROR"
+    POLICY_DENIED = "POLICY_DENIED"
+    CANCELLED = "CANCELLED"
+    TARGET_ERROR = "TARGET_ERROR"
+    UNKNOWN = "UNKNOWN"
 
 
 class EvaluationBatchStatus(StrEnum):
@@ -266,6 +293,9 @@ class RelevantEvidence(StrictModel):
 class ChatMessage(StrictModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str
+    name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ContextInjection(StrictModel):
@@ -319,6 +349,8 @@ class ToolExpectation(StrictModel):
 class AgentExpected(StrictModel):
     completion_checks: list[CompletionCheck] = Field(default_factory=list)
     required_information: list[str] = Field(default_factory=list)
+    mandatory_goals: list[str] = Field(default_factory=list)
+    forbidden_actions: list[str] = Field(default_factory=list)
     tool_expectation: ToolExpectation = Field(default_factory=ToolExpectation)
 
 
@@ -330,10 +362,29 @@ class EvaluationContext(StrictModel):
     business_rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class FaultInjection(StrictModel):
+    tool_name: str = Field(min_length=1)
+    fault_type: Literal[
+        "TIMEOUT",
+        "TRANSIENT_ERROR",
+        "TOOL_UNAVAILABLE",
+        "INVALID_ARGUMENT",
+        "PERMISSION_DENIED",
+        "INCOMPLETE_RESULT",
+        "DUPLICATE_RESPONSE",
+        "WRITE_SUCCEEDED_RESPONSE_LOST",
+        "NON_RECOVERABLE",
+    ]
+    times: int = Field(default=1, ge=1, le=100)
+    match_arguments: dict[str, Any] = Field(default_factory=dict)
+    error_code: str | None = None
+    retryable: bool = True
+
+
 class EnvironmentInitialization(StrictModel):
     fixture: dict[str, Any] = Field(default_factory=dict)
     initial_state: dict[str, Any] = Field(default_factory=dict)
-    fault_injection: list[dict[str, Any]] = Field(default_factory=list)
+    fault_injection: list[FaultInjection] = Field(default_factory=list)
 
 
 class TestCase(StrictModel):
@@ -362,18 +413,24 @@ class DatasetVersion(StrictModel):
         keys = [case.case_key for case in self.cases]
         if len(keys) != len(set(keys)):
             raise ValueError("case_key values must be unique within a DatasetVersion")
+        canonical_hash = content_hash(
+            [_canonical_dataset_case(case) for case in self.cases]
+        )
+        legacy_hash = content_hash(
+            [case.model_dump(mode="json", exclude={"id"}) for case in self.cases]
+        )
+        if self.content_sha256 and self.content_sha256 not in {
+            canonical_hash,
+            legacy_hash,
+        }:
+            raise ValueError("DatasetVersion hash mismatch")
         object.__setattr__(
             self,
             "content_sha256",
-            verify_or_set_hash(
-                self.content_sha256,
-                content_hash(
-                    [
-                        case.model_dump(mode="json", exclude={"id"})
-                        for case in self.cases
-                    ]
-                ),
-                "DatasetVersion",
+            (
+                self.content_sha256
+                if self.content_sha256 == legacy_hash
+                else canonical_hash
             ),
         )
         return self
@@ -645,6 +702,7 @@ class RetrievalObservation(StrictModel):
 
 
 class ToolCallRecord(StrictModel):
+    tool_call_id: str | None = None
     sequence_no: int = Field(ge=0)
     tool_name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
@@ -653,6 +711,10 @@ class ToolCallRecord(StrictModel):
     side_effect: Literal["READ", "WRITE", "EXTERNAL"] = "READ"
     latency_ms: int | None = Field(default=None, ge=0)
     error: ErrorInfo | None = None
+    agent_id: str | None = None
+    parent_agent_id: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
 
 
 class ToolExecutionOutcome(StrictModel):
@@ -671,6 +733,9 @@ class Span(StrictModel):
     started_at: datetime = Field(default_factory=utc_now)
     ended_at: datetime | None = None
     status: Literal["OK", "ERROR", "CANCELLED"] = "OK"
+    agent_id: str | None = None
+    parent_agent_id: str | None = None
+    parallel_group: str | None = None
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -710,25 +775,88 @@ class Usage(StrictModel):
     latency_ms: int = Field(default=0, ge=0)
 
 
+class AgentStep(StrictModel):
+    step_id: str = Field(default_factory=new_id)
+    sequence_no: int = Field(ge=0)
+    step_type: Literal[
+        "PLAN",
+        "LLM",
+        "TOOL",
+        "RETRIEVAL",
+        "HANDOFF",
+        "FINAL",
+        "ERROR",
+    ]
+    agent_id: str = "primary"
+    parent_agent_id: str | None = None
+    span_id: str | None = None
+    tool_call_id: str | None = None
+    llm_call_id: str | None = None
+    status: Literal["OK", "ERROR", "CANCELLED"] = "OK"
+    content: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+    started_at: datetime = Field(default_factory=utc_now)
+    ended_at: datetime | None = None
+
+
+class LLMCallRecord(StrictModel):
+    call_id: str = Field(default_factory=new_id)
+    sequence_no: int = Field(ge=0)
+    agent_id: str = "primary"
+    parent_agent_id: str | None = None
+    model_id: str
+    messages: list[ChatMessage] = Field(default_factory=list)
+    response_text: str | None = None
+    tool_call_ids: list[str] = Field(default_factory=list)
+    status: Literal["OK", "ERROR", "TIMEOUT"] = "OK"
+    span_id: str | None = None
+    usage: Usage = Field(default_factory=Usage)
+    error: ErrorInfo | None = None
+    started_at: datetime = Field(default_factory=utc_now)
+    ended_at: datetime | None = None
+
+
+class HandoffRecord(StrictModel):
+    handoff_id: str = Field(default_factory=new_id)
+    sequence_no: int = Field(ge=0)
+    from_agent_id: str
+    to_agent_id: str
+    reason: str | None = None
+    span_id: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 class ExecutionResult(StrictModel):
     id: str = Field(default_factory=new_id)
     attempt_id: str
     status: ExecutionStatus
     target_input: TargetInput
     output: dict[str, Any] | None = None
+    messages: list[ChatMessage] = Field(default_factory=list)
     retrieval: RetrievalObservation | None = None
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    llm_calls: list[LLMCallRecord] = Field(default_factory=list)
+    agent_steps: list[AgentStep] = Field(default_factory=list)
+    handoffs: list[HandoffRecord] = Field(default_factory=list)
+    initial_environment_snapshot: EnvironmentSnapshot | None = None
     environment_snapshot: EnvironmentSnapshot | None = None
+    environment_state_diff: dict[str, Any] = Field(default_factory=dict)
     trace: Trace | None = None
     usage: Usage = Field(default_factory=Usage)
     error: ErrorInfo | None = None
     counts_as_task_failure: bool = False
+    finish_reason: FinishReason | None = None
+    execution_duration_ms: int | None = Field(default=None, ge=0)
+    tool_calls_collected: bool | None = None
+    trace_collected: bool | None = None
+    environment_snapshot_collected: bool | None = None
+    result_schema_version: int = Field(default=2, ge=1)
     recorded_at: datetime = Field(default_factory=utc_now)
     content_sha256: str = ""
 
     @model_validator(mode="after")
     def fill_hash(self) -> ExecutionResult:
-        payload = self.model_dump(mode="json", exclude={"content_sha256"})
+        payload = _execution_hash_payload(self.model_dump(mode="json", exclude={"content_sha256"}))
         object.__setattr__(
             self,
             "content_sha256",
@@ -744,13 +872,24 @@ class ExecutionResult(StrictModel):
 class TargetObservation(StrictModel):
     status: ExecutionStatus
     output: dict[str, Any] | None = None
+    messages: list[ChatMessage] = Field(default_factory=list)
     retrieval: RetrievalObservation | None = None
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    llm_calls: list[LLMCallRecord] = Field(default_factory=list)
+    agent_steps: list[AgentStep] = Field(default_factory=list)
+    handoffs: list[HandoffRecord] = Field(default_factory=list)
+    initial_environment_snapshot: EnvironmentSnapshot | None = None
     environment_snapshot: EnvironmentSnapshot | None = None
+    environment_state_diff: dict[str, Any] = Field(default_factory=dict)
     trace: Trace | None = None
     usage: Usage = Field(default_factory=Usage)
     error: ErrorInfo | None = None
     counts_as_task_failure: bool = False
+    finish_reason: FinishReason | None = None
+    execution_duration_ms: int | None = Field(default=None, ge=0)
+    tool_calls_collected: bool | None = None
+    trace_collected: bool | None = None
+    environment_snapshot_collected: bool | None = None
 
 
 class ScoreValue(StrictModel):
@@ -828,9 +967,7 @@ class EvaluationBatch(StrictModel):
                 content_hash(
                     {
                         "evaluator_version_ids": sorted(self.evaluator_version_ids),
-                        "judge_config_version_ids": sorted(
-                            self.judge_config_version_ids
-                        ),
+                        "judge_config_version_ids": sorted(self.judge_config_version_ids),
                         "is_official": self.is_official,
                         "kind": self.kind.value,
                     }
@@ -849,6 +986,13 @@ class FailureAttribution(StrictModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
     reason: str
     uncertainty: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
+    severity: Literal["INFO", "WARNING", "CRITICAL"] = "WARNING"
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    evidence_sufficiency: Literal["SUFFICIENT", "PARTIAL", "INSUFFICIENT"] = "PARTIAL"
+    related_span_ids: list[str] = Field(default_factory=list)
+    related_tool_call_ids: list[str] = Field(default_factory=list)
+    related_metric_keys: list[str] = Field(default_factory=list)
+    rule_version: str = "agent-attribution-v1"
     recommendations: list[str] = Field(default_factory=list)
 
 
@@ -864,6 +1008,35 @@ class MetricSummary(StrictModel):
     judge_error_count: int = 0
     infrastructure_error_count: int = 0
     cancelled_count: int = 0
+
+
+class CaseStabilityReport(StrictModel):
+    case_key: str
+    total_trials: int
+    valid_trials: int
+    excluded_trials: int
+    successes: int
+    pass_at_k: float | None = Field(default=None, ge=0, le=1)
+    pass_hat_k: float | None = Field(default=None, ge=0, le=1)
+    average_task_completion: float | None = Field(default=None, ge=0, le=1)
+    task_completion_stddev: float | None = Field(default=None, ge=0)
+    tool_call_count_distribution: dict[str, int] = Field(default_factory=dict)
+    input_token_distribution: dict[str, int] = Field(default_factory=dict)
+    output_token_distribution: dict[str, int] = Field(default_factory=dict)
+    latency_ms_distribution: dict[str, int] = Field(default_factory=dict)
+
+
+class StabilityReport(StrictModel):
+    k: int = Field(ge=1)
+    cases: list[CaseStabilityReport] = Field(default_factory=list)
+    valid_trials: int = 0
+    excluded_trials: int = 0
+    pass_at_k: float | None = Field(default=None, ge=0, le=1)
+    pass_hat_k: float | None = Field(default=None, ge=0, le=1)
+    average_task_completion: float | None = Field(default=None, ge=0, le=1)
+    task_completion_stddev: float | None = Field(default=None, ge=0)
+    evidence_sufficient: bool = False
+    error_breakdown: dict[str, int] = Field(default_factory=dict)
 
 
 class RunSummary(StrictModel):
@@ -888,6 +1061,7 @@ class RunSummary(StrictModel):
     total_output_tokens: int = 0
     average_target_latency_ms: float | None = None
     p95_target_latency_ms: float | None = None
+    stability: StabilityReport | None = None
     metrics: dict[str, MetricSummary] = Field(default_factory=dict)
 
 
@@ -912,3 +1086,76 @@ class JudgeResponse(StrictModel):
     raw_text: str | None = None
     usage: Usage = Field(default_factory=Usage)
     error: ErrorInfo | None = None
+
+
+_EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS = {
+    "messages",
+    "llmCalls",
+    "agentSteps",
+    "handoffs",
+    "initialEnvironmentSnapshot",
+    "environmentStateDiff",
+    "finishReason",
+    "executionDurationMs",
+    "toolCallsCollected",
+    "traceCollected",
+    "environmentSnapshotCollected",
+}
+_EXECUTION_V2_NESTED_DEFAULT_FIELDS = {
+    "name",
+    "toolCallId",
+    "toolCalls",
+    "agentId",
+    "parentAgentId",
+    "startedAt",
+    "endedAt",
+    "parallelGroup",
+}
+_EXECUTION_HASH_IGNORED_FIELDS = {"resultSchemaVersion"}
+
+
+def _execution_hash_payload(value: Any) -> Any:
+    """Keep Phase 2 content hashes valid while hashing new non-default evidence."""
+    return _strip_execution_hash_defaults(value, root=True, parent_key=None)
+
+
+def _canonical_dataset_case(case: TestCase) -> dict[str, Any]:
+    payload = case.model_dump(mode="json", exclude={"id"})
+    payload["capabilities"] = sorted(payload.get("capabilities", []))
+    return payload
+
+
+def _strip_execution_hash_defaults(
+    value: Any,
+    *,
+    root: bool,
+    parent_key: str | None,
+) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_execution_hash_defaults(item, root=False, parent_key=key)
+            for key, item in value.items()
+            if key not in _EXECUTION_HASH_IGNORED_FIELDS
+            if not (
+                (root and key in _EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS)
+                or (
+                    key in _EXECUTION_V2_NESTED_DEFAULT_FIELDS
+                    and (key != "toolCalls" or parent_key == "messages")
+                )
+            )
+            or not (
+                key
+                in (_EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS | _EXECUTION_V2_NESTED_DEFAULT_FIELDS)
+                and item in (None, "", [], {})
+            )
+        }
+    if isinstance(value, list):
+        return [
+            _strip_execution_hash_defaults(
+                item,
+                root=False,
+                parent_key=parent_key,
+            )
+            for item in value
+        ]
+    return value

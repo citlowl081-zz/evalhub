@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+from pydantic import BaseModel
 
 from evalhub.domain.models import (
     CaseType,
@@ -8,13 +11,19 @@ from evalhub.domain.models import (
     EvaluatorVersion,
     ExecutionResult,
     ExecutionStatus,
+    JudgeResponse,
     RagExpected,
     RetrievalItem,
     RetrievalObservation,
     TargetInput,
     TestCase,
 )
-from evalhub.evaluators.ragas_adapter import RagasEvaluatorAdapter, RagasRuntime
+from evalhub.evaluators.ragas_adapter import (
+    RagasEvaluatorAdapter,
+    RagasJudgeError,
+    RagasRuntime,
+    _build_platform_judge_llm,
+)
 from evalhub.protocols.core import EvaluationRuntime
 
 
@@ -147,3 +156,52 @@ async def test_ragas_context_metric_requires_actual_generation_contexts() -> Non
     assert result.status.value == "DATA_MISSING"
     assert result.score.value.numeric is None
     assert metric.kwargs is None
+
+
+@pytest.mark.asyncio
+async def test_ragas_judge_errors_preserve_judge_semantics() -> None:
+    case, execution, version = sample()
+    adapter = RagasEvaluatorAdapter(
+        version=version,
+        runtime=RagasRuntime(llm=object()),
+        metric_factory=lambda: FakeMetric(
+            RagasJudgeError("JUDGE_INVALID_JSON", "invalid judge output")
+        ),
+    )
+
+    result = await adapter.evaluate(case, execution, EvaluationRuntime())
+
+    assert result.status.value == "JUDGE_ERROR"
+    assert result.error.code == "JUDGE_INVALID_JSON"
+    assert result.score.value.numeric is None
+
+
+def test_ragas_platform_llm_bridges_structured_output_through_judge_provider() -> None:
+    class Output(BaseModel):
+        value: int
+
+    class Judge:
+        def __init__(self) -> None:
+            self.request = None
+
+        async def invoke(self, request, runtime):
+            del runtime
+            self.request = request
+            return JudgeResponse(
+                status="PARSED",
+                parsed={"value": 3},
+                raw_text='{"value":3}',
+            )
+
+    judge = Judge()
+    llm = _build_platform_judge_llm(
+        judge_provider=judge,
+        model="judge-v1",
+        timeout_seconds=10,
+    )
+
+    result = asyncio.run(llm.agenerate("score this", Output))
+
+    assert result == Output(value=3)
+    assert judge.request.model == "judge-v1"
+    assert judge.request.response_schema["properties"]["value"]["type"] == "integer"

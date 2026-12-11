@@ -28,6 +28,10 @@
 24. 私网 Target/Judge 必须同时满足全局私网开关和版本配置显式允许，任一层都不得单独扩张安全边界。
 25. Ragas 等第三方指标必须保留 `DATA_MISSING`、`NOT_APPLICABLE`、`EVALUATOR_ERROR`、`JUDGE_ERROR` 语义，不得把异常转成 0 分。
 26. Phase 2 在缺少真实公司模型凭据时只能标记 `IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`。
+27. Agent Tool Calling 只能在隔离 Mock/Test 环境执行写操作，禁止连接生产写接口。
+28. DeepEval/Ragas Judge 必须经平台 `JudgeProvider` 和 SecretRef，不得读取默认外部凭据。
+29. Agent 未采集字段用 `None`/`DATA_MISSING` 表示，已采集为空用空列表或显式空事件表示。
+30. pass@k/pass^k 只使用有效实测 Trial；证据不足或 `k` 超过有效次数时不得生成虚假稳定性分数。
 
 ## 状态与错误语义
 

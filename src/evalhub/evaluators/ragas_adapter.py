@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,13 +13,18 @@ from evalhub.domain.models import (
     EvaluatorOutput,
     EvaluatorVersion,
     ExecutionResult,
+    JudgeRequest,
     ModelProviderVersion,
     RagExpected,
     TestCase,
     Usage,
 )
 from evalhub.evaluators.base import data_missing, evaluator_error, numeric_score
-from evalhub.protocols.core import EvaluationRuntime, SecretResolver
+from evalhub.protocols.core import (
+    EvaluationRuntime,
+    JudgeProvider,
+    SecretResolver,
+)
 
 RAGAS_VERSION = "0.4.4"
 
@@ -30,9 +36,17 @@ class RagasRuntime:
     embedding_dimensions: int | None = None
 
 
+class RagasJudgeError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def build_ragas_runtime(
     *,
-    judge_provider: ModelProviderVersion,
+    judge_provider: JudgeProvider,
+    judge_model: str,
+    judge_timeout_seconds: float,
     embedding_provider: ModelProviderVersion | None,
     secret_resolver: SecretResolver,
     global_allowed_hosts: frozenset[str],
@@ -41,17 +55,8 @@ def build_ragas_runtime(
     try:
         from openai import AsyncOpenAI
         from ragas.embeddings.base import embedding_factory
-        from ragas.llms import llm_factory
     except ImportError as exc:
         raise ImportError("optional ragas dependencies are not installed") from exc
-    judge_policy = EndpointPolicy(
-        allowed_hosts=effective_allowed_hosts(
-            judge_provider.allowed_hosts,
-            global_allowed_hosts,
-        ),
-        allow_private_networks=allow_private_networks,
-    )
-    judge_policy.validate(judge_provider.base_url, judge_provider.extra_params)
     if embedding_provider is not None:
         embedding_policy = EndpointPolicy(
             allowed_hosts=effective_allowed_hosts(
@@ -64,23 +69,10 @@ def build_ragas_runtime(
             embedding_provider.base_url,
             embedding_provider.extra_params,
         )
-    judge_client = AsyncOpenAI(
-        api_key=secret_resolver.resolve(judge_provider.secret_ref),
-        base_url=judge_provider.base_url,
-        timeout=judge_provider.timeout_seconds,
-    )
-    llm_kwargs = {
-        key: value
-        for key, value in {
-            "max_tokens": judge_provider.max_tokens,
-            "temperature": judge_provider.temperature,
-        }.items()
-        if value is not None
-    }
-    llm = llm_factory(
-        judge_provider.model_id,
-        client=judge_client,
-        **llm_kwargs,
+    llm = _build_platform_judge_llm(
+        judge_provider=judge_provider,
+        model=judge_model,
+        timeout_seconds=judge_timeout_seconds,
     )
     embeddings = None
     dimensions = None
@@ -102,6 +94,62 @@ def build_ragas_runtime(
         embeddings=embeddings,
         embedding_dimensions=dimensions,
     )
+
+
+def _build_platform_judge_llm(
+    *,
+    judge_provider: JudgeProvider,
+    model: str,
+    timeout_seconds: float,
+) -> Any:
+    from ragas.llms.base import InstructorBaseRagasLLM
+
+    class PlatformJudgeRagasLLM(InstructorBaseRagasLLM):
+        def __init__(self) -> None:
+            self.usage = Usage()
+
+        def generate(self, prompt: str, response_model):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(self.agenerate(prompt, response_model))
+            raise RuntimeError("use agenerate inside an active event loop")
+
+        async def agenerate(self, prompt: str, response_model):
+            response = await judge_provider.invoke(
+                JudgeRequest(
+                    prompt=prompt,
+                    response_schema=response_model.model_json_schema(),
+                    model=model,
+                    generation_params={"temperature": 0},
+                ),
+                EvaluationRuntime(timeout_seconds=timeout_seconds),
+            )
+            self.usage = Usage(
+                input_tokens=self.usage.input_tokens + response.usage.input_tokens,
+                output_tokens=self.usage.output_tokens + response.usage.output_tokens,
+                cost=(
+                    (self.usage.cost or 0.0) + (response.usage.cost or 0.0)
+                    if self.usage.cost is not None or response.usage.cost is not None
+                    else None
+                ),
+                latency_ms=self.usage.latency_ms + response.usage.latency_ms,
+            )
+            if response.status != "PARSED" or response.parsed is None:
+                error = response.error
+                raise RagasJudgeError(
+                    error.code if error else f"RAGAS_JUDGE_{response.status}",
+                    error.message if error else "Ragas judge response was not parsed",
+                )
+            try:
+                return response_model.model_validate(response.parsed)
+            except Exception as exc:  # noqa: BLE001
+                raise RagasJudgeError(
+                    "RAGAS_JUDGE_SCHEMA_ERROR",
+                    f"Ragas judge response failed schema validation: {exc}",
+                ) from exc
+
+    return PlatformJudgeRagasLLM()
 
 
 class RagasEvaluatorAdapter:
@@ -213,7 +261,22 @@ class RagasEvaluatorAdapter:
                 "RAGAS_NOT_INSTALLED",
                 "optional ragas dependency is not installed",
             )
+        except RagasJudgeError as exc:
+            return _ragas_error(
+                self.name,
+                exc.code,
+                str(exc),
+                error_class=ErrorClass.JUDGE,
+            )
         except Exception as exc:  # noqa: BLE001
+            if _exception_contains_judge_error(exc):
+                judge_exc = _first_judge_error(exc)
+                return _ragas_error(
+                    self.name,
+                    judge_exc.code,
+                    str(judge_exc),
+                    error_class=ErrorClass.JUDGE,
+                )
             return _ragas_error(
                 self.name,
                 "RAGAS_EXECUTION_ERROR",
@@ -255,7 +318,9 @@ class RagasEvaluatorAdapter:
                 "usageAvailable": False,
             },
         )
-        return output.model_copy(update={"usage": Usage()})
+        return output.model_copy(
+            update={"usage": getattr(self.runtime.llm, "usage", Usage())}
+        )
 
     def _metric(self):
         if self.metric_factory is not None:
@@ -295,6 +360,21 @@ class RagasEvaluatorAdapter:
         raise ValueError(f"unsupported Ragas metric {self.name}")
 
 
+def _exception_contains_judge_error(exc: BaseException) -> bool:
+    return _first_judge_error(exc) is not None
+
+
+def _first_judge_error(exc: BaseException) -> RagasJudgeError | None:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, RagasJudgeError):
+            return current
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def _answer(execution: ExecutionResult) -> str:
     if not execution.output:
         return ""
@@ -309,14 +389,16 @@ def _generation_contexts(execution: ExecutionResult) -> list[str]:
     return list(retrieval.actual_generation_contexts)
 
 
-def _ragas_error(metric_key: str, code: str, message: str) -> EvaluatorOutput:
+def _ragas_error(
+    metric_key: str,
+    code: str,
+    message: str,
+    *,
+    error_class: ErrorClass = ErrorClass.EVALUATOR,
+) -> EvaluatorOutput:
     return evaluator_error(
         metric_key,
         code,
         message,
-        error_class=(
-            ErrorClass.JUDGE
-            if code == "RAGAS_NOT_CONFIGURED"
-            else ErrorClass.EVALUATOR
-        ),
+        error_class=error_class,
     )

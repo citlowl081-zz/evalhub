@@ -10,6 +10,7 @@ from evalhub.collectors.default import DefaultCollector
 from evalhub.domain.models import (
     AgentExpected,
     BenchmarkVersion,
+    Capability,
     CaseType,
     CompletionCheck,
     DatasetVersion,
@@ -24,6 +25,7 @@ from evalhub.domain.models import (
     ExecutionResult,
     ExecutionStatus,
     ExperimentSpec,
+    FinishReason,
     RagExpected,
     RelevantEvidence,
     RetrievalItem,
@@ -38,6 +40,7 @@ from evalhub.domain.models import (
     Trial,
     TrialStatus,
     Usage,
+    derive_seed,
 )
 from evalhub.environments.mock import StatefulMockEnvironment
 from evalhub.evaluators.agent import (
@@ -150,9 +153,7 @@ def agent_case() -> TestCase:
         target_input=TargetInput(query="cancel order 1"),
         evaluation_context=EvaluationContext(
             expected=AgentExpected(
-                completion_checks=[
-                    CompletionCheck(path="orders.1.status", equals="cancelled")
-                ],
+                completion_checks=[CompletionCheck(path="orders.1.status", equals="cancelled")],
                 required_information=["refund"],
                 tool_expectation=ToolExpectation(
                     allowed_tool_groups=[["get_order"], ["cancel_order"]],
@@ -177,9 +178,7 @@ def agent_environment(_):
         order["status"] = "cancelled"
         return _tool_ok({"status": "cancelled"}, side_effect="WRITE")
 
-    return StatefulMockEnvironment(
-        {"get_order": get_order, "cancel_order": cancel_order}
-    )
+    return StatefulMockEnvironment({"get_order": get_order, "cancel_order": cancel_order})
 
 
 def _tool_ok(payload: dict, side_effect: str = "READ"):
@@ -193,7 +192,7 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
     calls = 0
     seen_inputs: list[dict] = []
 
-    async def target(input_value: TargetInput, runtime):
+    async def target_execution(input_value: TargetInput, runtime):
         nonlocal calls
         calls += 1
         seen_inputs.append(input_value.model_dump(mode="json"))
@@ -217,9 +216,7 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
             )
         assert runtime.environment is not None
         first = await runtime.environment.execute_tool("get_order", {"order_id": "1"})
-        second = await runtime.environment.execute_tool(
-            "cancel_order", {"order_id": "1"}
-        )
+        second = await runtime.environment.execute_tool("cancel_order", {"order_id": "1"})
         snapshot = await runtime.environment.snapshot()
         return TargetObservation(
             status=ExecutionStatus.SUCCEEDED,
@@ -255,7 +252,7 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
     repository, runner, run_id = build_runner(
         cases=[rag_case(), agent_case()],
         evaluators=evaluators,
-        adapter=PythonFunctionAdapter(target),
+        adapter=PythonFunctionAdapter(target_execution),
         environment_factory=agent_environment,
     )
 
@@ -693,6 +690,126 @@ async def test_target_timeout_is_recorded_and_counted_as_task_failure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_forced_task_failure_cannot_be_overridden_by_passing_metrics() -> None:
+    async def stopped_target(input_value, runtime):
+        del input_value, runtime
+        return TargetObservation(
+            status=ExecutionStatus.PARTIAL,
+            output={"answer": "done"},
+            finish_reason=FinishReason.MAX_STEPS,
+            counts_as_task_failure=True,
+        )
+
+    case = TestCase(
+        case_key="forced-failure",
+        case_type=CaseType.AGENT,
+        target_input=TargetInput(query="loop forever"),
+        evaluation_context=EvaluationContext(expected={"answer": "done"}),
+    )
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[ExactMatchEvaluator()],
+        adapter=PythonFunctionAdapter(stopped_target),
+    )
+
+    await runner.run(run_id)
+    summary = repository.get_summary(run_id)
+
+    assert summary.task_success_count == 0
+    assert summary.task_failure_count == 1
+    assert summary.end_to_end_task_success_rate == 0.0
+
+
+@pytest.mark.asyncio
+async def test_agent_repeated_trials_report_observed_stability() -> None:
+    case = agent_case()
+    evaluator = TaskCompletionEvaluator()
+    repository = InMemoryRepository()
+    dataset = DatasetVersion(version=1, cases=[case])
+    benchmark = BenchmarkVersion(
+        version=1,
+        dataset_version_id=dataset.id,
+        evaluator_version_ids=[evaluator.version.id],
+        trials_per_case=3,
+    )
+    target = TargetVersion(
+        version=1,
+        adapter_name="python",
+        capabilities={Capability.TOOLS},
+    )
+    spec = RunSpec(
+        name="agent-stability",
+        dataset_version_id=dataset.id,
+        benchmark_version_id=benchmark.id,
+        target_version_id=target.id,
+        evaluator_version_ids=[evaluator.version.id],
+        experiment=ExperimentSpec(name="agent-stability"),
+        seed=17,
+    )
+    run = EvaluationRun(spec=spec)
+    seeds = [derive_seed(spec.seed, case.case_key, index) for index in range(3)]
+    failed_seed = seeds[0]
+    trials = [
+        Trial(
+            run_id=run.id,
+            case_key=case.case_key,
+            trial_index=index,
+            seed=seed,
+        )
+        for index, seed in enumerate(seeds)
+    ]
+
+    async def target_execution(input_value: TargetInput, runtime):
+        del input_value
+        assert runtime.environment is not None
+        if runtime.seed != failed_seed:
+            await runtime.environment.execute_tool(
+                "cancel_order",
+                {"order_id": "1"},
+            )
+        return TargetObservation(
+            status=ExecutionStatus.SUCCEEDED,
+            output={"answer": "refund scheduled"},
+            tool_calls=[
+                ToolCallRecord(
+                    tool_call_id=f"call-{runtime.seed}",
+                    sequence_no=0,
+                    tool_name="cancel_order",
+                    arguments={"order_id": "1"},
+                    side_effect="WRITE",
+                )
+            ],
+            tool_calls_collected=True,
+        )
+
+    repository.save_dataset(dataset)
+    repository.save_benchmark(benchmark)
+    repository.save_target(target)
+    repository.save_evaluator(evaluator)
+    repository.create_run(run, trials)
+    runner = EvaluationRunner(
+        repository=repository,
+        target_adapter=PythonFunctionAdapter(target_execution),
+        evaluators={evaluator.version.id: evaluator},
+        collector=DefaultCollector(),
+        aggregator=DefaultAggregator(),
+        environment_factory=agent_environment,
+        config=RunnerConfig(worker_id="stability-worker", lease_seconds=5),
+    )
+
+    await runner.run(run.id)
+    stability = repository.get_summary(run.id).stability
+
+    assert stability is not None
+    assert stability.k == 3
+    assert stability.valid_trials == 3
+    assert stability.pass_at_k == pytest.approx(1.0)
+    assert stability.pass_hat_k == pytest.approx(0.0)
+    assert stability.average_task_completion == pytest.approx(2 / 3)
+    assert stability.cases[0].tool_call_count_distribution == {"1": 3}
+
+
+@pytest.mark.asyncio
 async def test_cancel_during_target_marks_cancelled_and_cleans_environment() -> None:
     created: list[StatefulMockEnvironment] = []
     run_holder: dict[str, str] = {}
@@ -791,11 +908,7 @@ async def test_runner_overrides_agent_supplied_environment_snapshot() -> None:
             status=ExecutionStatus.SUCCEEDED,
             output={"answer": "refund created"},
             environment_snapshot=EnvironmentSnapshot(
-                state={
-                    "orders": {
-                        "1": {"status": "cancelled", "refund_status": "pending"}
-                    }
-                }
+                state={"orders": {"1": {"status": "cancelled", "refund_status": "pending"}}}
             ),
         )
 

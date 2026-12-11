@@ -4,17 +4,20 @@
 
 | ID | 严重程度 | 影响范围 | 复现条件 | 当前缓解 | 计划阶段 | 阻塞正式交付 |
 |---|---|---|---|---|---|---|
-| KI-001 | High | HTTP Target 出站安全 | 攻击者控制 DNS 并在校验后重绑定 | 全局 Host Allowlist、私网拒绝、生产网络出口控制 | Phase 3 | 是 |
-| KI-002 | High | 多租户权限与数据库隔离 | 绕过应用层 Repository 过滤 | 项目 Token + Repository project_id 过滤 | Phase 3 | 是 |
-| KI-003 | High | 认证体系 | 生产使用 OIDC/SSO | 开发期 Admin/Project Token | Phase 3 | 是 |
+| KI-001 | High | HTTP Target 出站安全 | 攻击者控制 DNS 并在校验后重绑定 | 全局 Host Allowlist、私网拒绝、生产网络出口控制 | Phase 4 | 是 |
+| KI-002 | High | 多租户权限与数据库隔离 | 绕过应用层 Repository 过滤 | 项目 Token + Repository project_id 过滤 | Phase 4 | 是 |
+| KI-003 | High | 认证体系 | 生产使用 OIDC/SSO | 开发期 Admin/Project Token | Phase 4 | 是 |
 | KI-004 | Low | 真实 Judge 模型 | 使用公司 Judge Provider | Worker 注入、SecretRef、Mock E2E 已完成 | 真实模型验收 | 是，受 KI-008 覆盖 |
-| KI-005 | Medium | 大规模公平调度 | 多项目同时申请大量槽位 | Trial/Run/Provider Advisory Slot 已实现 | Phase 3 | 是 |
-| KI-006 | Medium | Artifact 对象存储 | Trace/原始响应大对象 | PostgreSQL JSONB 小对象 | Phase 3 | 是 |
-| KI-007 | Medium | 正式前端 | 无评测工作台 | OpenAPI/Swagger | Phase 3 | 否 |
-| KI-008 | High | 真实模型验证 | 未提供公司模型凭据 | 契约测试和测试替身 | Phase 2 | 是 |
+| KI-005 | Medium | 大规模公平调度 | 多项目同时申请大量槽位 | Trial/Run/Model Provider Advisory Slot 已实现 | Phase 4 | 是 |
+| KI-006 | Medium | Artifact 对象存储 | Trace/原始响应大对象 | PostgreSQL JSONB 小对象 | Phase 4 | 是 |
+| KI-007 | Low | 工作台部署 | Compose `web` 镜像本轮未重建 | 本地 Vite 代理到带 Phase 4 路由的 API | 下一次镜像发布 | 否 |
+| KI-008 | High | 真实模型验证 | 未提供公司模型凭据 | 契约测试和测试替身 | 人工验收 | 是 |
 | KI-009 | Medium | Docker Compose Bake | 当前 Docker Desktop 客户端构建 | 原生 `docker build` 后 Compose `--no-build` | 环境修复后关闭 | 否 |
 | KI-010 | Medium | Recovery orphan 延迟 | 消息未形成 Attempt | 30 秒 orphan scanner 补偿 | Phase 2 | 否 |
-| KI-011 | Medium | 速率限制与完整审计 | 高流量或合规审计 | Request ID/基础日志 | Phase 3 | 是 |
-| KI-012 | Medium | 真实 RAG 黄金集专家审核 | 使用候选黄金集宣称正式质量 | 标记人工候选集 | Phase 2/3 | 是 |
+| KI-011 | Medium | 速率限制与完整审计 | 高流量或合规审计 | Request ID/基础日志 | Phase 4 | 是 |
+| KI-012 | Medium | 真实 RAG 黄金集专家审核 | 使用候选黄金集宣称正式质量 | 标记人工候选集 | 人工验收 | 是 |
 | KI-013 | Medium | Ragas 真实模型稳定性 | 真实 Judge/Embedding 接入 | 已固定 `ragas==0.4.4`，fake model 契约通过 | 真实模型验收 | 是 |
-| KI-014 | Medium | 私网模型调用期 DNS 安全性 | DNS rebinding/TOCTOU | 全局 + Provider 双重允许、超时和响应上限 | Phase 3 | 是 |
+| KI-014 | Medium | 私网模型调用期 DNS 安全性 | DNS rebinding/TOCTOU | 全局 + Provider 双重允许、超时和响应上限 | Phase 4 | 是 |
+| KI-015 | High | 真实 LLM Agent/DeepEval Judge | 无公司 Chat/Judge 凭据 | Tool 协议、DeepEval 契约和 Mock Judge E2E 已通过 | 人工验收 | 是 |
+| KI-016 | Medium | Agent 候选集业务有效性 | 使用合成用例宣称公司黄金集 | 40 条全部标记 `UNREVIEWED_SYNTHETIC` | 人工验收 | 是 |
+| KI-017 | Low | Agent Trace 大对象 | 长轨迹/大工具结果写入 JSONB | 响应大小限制和 JSONB 小对象策略 | Phase 4 | 否 |

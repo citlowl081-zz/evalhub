@@ -1,8 +1,8 @@
 # 13 实施进度
 
-> 状态：Phase 1A/1B/1C 完成，Phase 2 软件实现完成，待真实模型验证
-> 日期：2026-12-10  
-> 下一入口：提供公司 OpenAI-compatible Chat/Embedding/Reranker 凭据后完成 Phase 2 真实验收
+> 状态：Phase 1A/1B/1C、Phase 2 和 Phase 3 软件实现完成；Phase 4 工作台完成但受真实模型和未重建镜像限制
+> 日期：2026-12-11
+> 下一入口：重建 API/Web 镜像，并在提供公司模型配置后做真实验收
 
 ## 1. Phase 1A 已完成
 
@@ -84,7 +84,26 @@
 - Trace、Execution、Span 同事务顺序已修复。
 - `NOT_APPLICABLE` 不再计入 Run incomplete。
 
-## 5. 当前目录
+## 5. Phase 3 已完成
+
+- Agent 多轮消息、LLM/Tool/Step/Handoff/Trace、环境前后状态和采集完整性协议。
+- Phase 2 ExecutionResult 哈希向后兼容，不重写历史结果。
+- OpenAI-compatible Tool Calling Agent Loop：动态选工具、多调用、参数 Schema、
+  结果回填、步数/工具数/Token/超时结束原因。
+- HTTP 黑盒/白盒、Python Function、Offline Execution 接入。
+- DeepEval 4.3.7 可选插件：Task Completion、Tool Correctness、
+  Argument Correctness、Step Efficiency、GEval。
+- Agent 过程指标、关键规则门禁、环境终态和恢复评测。
+- Mock Tool 故障注入和写操作响应丢失幂等保护。
+- 每 Case 多 Trial、pass@k、pass^k、分布和证据不足语义。
+- 40 条 `UNREVIEWED_SYNTHETIC` Agent 候选集。
+- Agent Trace、稳定性、失败归因、报告、兼容性和环境配置 API。
+- 无数据库结构变化，Alembic Head 保持 `a9d2e4f6b801`。
+
+详见 `docs/20-agent-evaluation-implementation.md` 和
+`docs/21-agent-experiment-and-validation.md`。
+
+## 6. 当前目录
 
 ```text
 .
@@ -125,25 +144,28 @@
     └── unit/
 ```
 
-## 6. 验证结果
+## 7. 验证结果
 
 | 项目 | 结果 |
 |---|---|
-| 非 PostgreSQL/非 E2E | 83 passed, 23 deselected |
-| PostgreSQL Pytest | 20 passed, 86 deselected |
+| 非 PostgreSQL/非 E2E | 130 passed, 23 deselected |
+| PostgreSQL Pytest | 20 passed, 133 deselected |
+| 全量非 E2E | 150 passed, 3 deselected |
 | Ragas 原生契约 | 6 passed |
-| 本地 RAG + Agent E2E | 2 passed |
-| Mock Judge E2E | 1 passed |
-| 最终容器 RAG/Agent/BM25 E2E | 2 passed |
+| DeepEval 原生契约 | 3 passed |
+| 容器 RAG + Agent/稳定性 E2E | 2 passed |
+| 容器 Mock Judge E2E | 1 passed |
 | Ruff | passed |
 | uv lock | passed |
 | uv build | passed |
 | 原生 Docker build | passed |
 | Compose `--wait` 全服务 | passed |
+| Phase Gate | 13 PASS |
+| Release Gate | 14 PASS / 1 BLOCKED（真实模型） |
 
 Ragas 测试有一条 `langchain-community` 上游弃用提示，不影响当前测试。
 
-## 7. 真实 E2E 证据
+## 8. 真实 E2E 证据
 
 最终容器化 E2E `2 passed in 5.93s`，使用 FastAPI -> PostgreSQL Outbox -> Redis -> Celery -> 共享 Runner：
 
@@ -155,7 +177,14 @@ Ragas 测试有一条 `langchain-community` 上游弃用提示，不影响当前
 
 Mock Judge Run `2e38aa70-a6a6-4238-bbbd-62d0dfddc8c6` 实际调用测试替身 Chat 2 次（连接测试 + 评测），结果为 `COMPLETED`。指标与完整证据见 `docs/19`。
 
-## 8. 当前未实现
+Phase 3 最新容器 Run：
+
+- RAG：`2c4d81c1-6096-4ba8-8fbf-ff4dba59b712`。
+- Agent：`39a12711-c486-4c49-a83e-3063cc826aa6`。
+- Phase 2 BM25：`0de24e25-a892-4acd-82e4-d87ddeb91063`。
+- Mock Judge：`013f1386-64bb-45c7-8682-2bc0eefc6077`。
+
+## 9. 当前未实现
 
 - 正式 React/Ant Design/ECharts 前端。
 - OIDC/SSO、RBAC、RLS、组织和团队权限。
@@ -164,7 +193,7 @@ Mock Judge Run `2e38aa70-a6a6-4238-bbbd-62d0dfddc8c6` 实际调用测试替身 C
 - DNS pinning、对象存储 Artifact、速率限制、SSE。
 - Kubernetes、公开 Benchmark、审批流和 Coding Agent 沙箱。
 
-## 9. 技术债与风险
+## 10. 技术债与风险
 
 1. 开发期 Token 认证不可直接用于生产。
 2. DNS rebinding TOCTOU 仍依赖受控网络和全局 Host Allowlist。
@@ -175,10 +204,10 @@ Mock Judge Run `2e38aa70-a6a6-4238-bbbd-62d0dfddc8c6` 实际调用测试替身 C
 7. Project/Token 生命周期管理、轮换和吊销尚未实现。
 8. 40 条 RAG 候选集尚未经过业务专家审核。
 
-## 10. 下一阶段入口条件
+## 11. 下一阶段入口条件
 
 1. 提供公司 OpenAI-compatible Chat/Judge/Embedding/Reranker 配置和 SecretRef。
 2. 完成真实模型连接、Ragas 指标稳定性、成本与延迟验收。
-3. 业务专家审核 40 条 RAG 候选集并发布正式版本。
+3. 业务专家审核 40 条 RAG 和 40 条 Agent 候选集并发布正式版本。
 4. 独立 Reviewer 的 Critical/Important 问题清零。
-5. 再批准 Phase 3 前端、治理和规模化目标。
+5. Phase 3 通过人工评审后再批准 Phase 4 前端工作台目标。

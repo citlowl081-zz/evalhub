@@ -16,6 +16,8 @@ services:
       EVALHUB_ALLOWED_TARGET_HOSTS: ${EVALHUB_ALLOWED_TARGET_HOSTS:-}
       EVALHUB_ALLOWED_MODEL_HOSTS: ${EVALHUB_ALLOWED_MODEL_HOSTS:-}
       EVALHUB_ALLOW_PRIVATE_TARGETS: ${EVALHUB_ALLOW_PRIVATE_TARGETS:-false}
+      EVALHUB_SECRETS_JSON: ${EVALHUB_SECRETS_JSON:-{}}
+      EVALHUB_MOCK_JUDGE_KEY: ${EVALHUB_MOCK_JUDGE_KEY:-}
     ports:
       - "127.0.0.1:58000:8000"
     depends_on:
@@ -54,6 +56,8 @@ services:
       EVALHUB_ALLOWED_TARGET_HOSTS: ${EVALHUB_ALLOWED_TARGET_HOSTS:-}
       EVALHUB_ALLOWED_MODEL_HOSTS: ${EVALHUB_ALLOWED_MODEL_HOSTS:-}
       EVALHUB_ALLOW_PRIVATE_TARGETS: ${EVALHUB_ALLOW_PRIVATE_TARGETS:-false}
+      EVALHUB_SECRETS_JSON: ${EVALHUB_SECRETS_JSON:-{}}
+      EVALHUB_MOCK_JUDGE_KEY: ${EVALHUB_MOCK_JUDGE_KEY:-}
     depends_on:
       api:
         condition: service_healthy
@@ -114,6 +118,19 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:58080:80"
+    depends_on:
+      api:
+        condition: service_healthy
     mem_limit: 256m
     cpus: 0.5
     restart: unless-stopped

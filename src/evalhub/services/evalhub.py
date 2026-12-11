@@ -5,13 +5,21 @@ import hashlib
 import io
 import json
 import secrets
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
+from evalhub.application.agent_attribution import attribute_agent_trial
+from evalhub.application.agent_observability import build_agent_trace_view
+from evalhub.application.agent_stability import build_stability_from_records
 from evalhub.application.comparison import compare_runs
+from evalhub.application.provenance import (
+    execution_class_for_adapter,
+    worker_can_execute,
+)
 from evalhub.application.rag_attribution import attribute_rag_trial
 from evalhub.config import Settings
 from evalhub.domain.models import (
@@ -110,9 +118,7 @@ class EvalHubService:
             version=version_no,
             cases=normalized_cases,
         )
-        self.repository.save_dataset(
-            dataset, status="PUBLISHED" if publish else "DRAFT"
-        )
+        self.repository.save_dataset(dataset, status="PUBLISHED" if publish else "DRAFT")
         return dataset
 
     def import_dataset(
@@ -144,6 +150,16 @@ class EvalHubService:
         publish: bool,
     ) -> TargetVersion:
         reject_inline_secrets(adapter_config, path="adapterConfig")
+        if (
+            adapter_name == "configurable-http"
+            and capabilities.intersection({"TOOLS", "TRACE"})
+            and str(adapter_config.get("agent_execution_mode", "")).upper()
+            not in {"MOCK", "TEST", "SANDBOX"}
+        ):
+            raise ValueError(
+                "Agent HTTP targets require agent_execution_mode "
+                "MOCK, TEST, or SANDBOX"
+            )
         if adapter_name == "configurable-http":
             endpoint = adapter_config.get("endpoint")
             if not endpoint:
@@ -161,13 +177,9 @@ class EvalHubService:
             version=self.repository.next_version_no("target", target_id),
             adapter_name=adapter_name,
             adapter_config=adapter_config,
-            capabilities={
-                item for item in capabilities if item in {"RETRIEVAL", "TOOLS", "TRACE"}
-            },
+            capabilities={item for item in capabilities if item in {"RETRIEVAL", "TOOLS", "TRACE"}},
         )
-        self.repository.save_target(
-            target, status="PUBLISHED" if publish else "DRAFT"
-        )
+        self.repository.save_target(target, status="PUBLISHED" if publish else "DRAFT")
         return target
 
     def test_target_connection(self, target_version_id: str) -> dict[str, Any]:
@@ -198,9 +210,7 @@ class EvalHubService:
         except httpx.HTTPError as exc:
             return {"status": "FAILED", "error": type(exc).__name__}
 
-    def create_benchmark(
-        self, *, name: str, benchmark_type: str, description: str | None
-    ) -> str:
+    def create_benchmark(self, *, name: str, benchmark_type: str, description: str | None) -> str:
         return self.repository.create_benchmark(name, benchmark_type, description)
 
     def create_benchmark_version(
@@ -214,12 +224,11 @@ class EvalHubService:
         rag_mode: RagEvaluationMode | None,
         publish: bool,
     ) -> BenchmarkVersion:
+        self.ensures_builtin_evaluators()
         self.repository.get_dataset(dataset_version_id)
         if len(evaluator_names) != len(set(evaluator_names)):
             raise ValueError("evaluatorNames must not contain duplicates")
-        available = {
-            row["name"]: row for row in self.repository.list_evaluator_versions()
-        }
+        available = {row["name"]: row for row in self.repository.list_evaluator_versions()}
         missing = sorted(set(evaluator_names) - available.keys())
         if missing:
             raise ValueError(f"unknown evaluators: {missing}")
@@ -231,9 +240,7 @@ class EvalHubService:
                 and rag_mode.value not in available[name]["supportedModes"]
             ]
             if incompatible:
-                raise ValueError(
-                    f"evaluators do not support {rag_mode.value}: {incompatible}"
-                )
+                raise ValueError(f"evaluators do not support {rag_mode.value}: {incompatible}")
         benchmark = BenchmarkVersion(
             benchmark_id=benchmark_id,
             version=self.repository.next_version_no("benchmark", benchmark_id),
@@ -295,9 +302,7 @@ class EvalHubService:
         }
         overridden = sorted(reserved_params.intersection(extra_params))
         if overridden:
-            raise ValueError(
-                f"extraParams cannot override reserved fields: {overridden}"
-            )
+            raise ValueError(f"extraParams cannot override reserved fields: {overridden}")
         constrained_hosts = effective_allowed_hosts(
             allowed_hosts,
             self.settings.allowed_model_hosts,
@@ -319,9 +324,7 @@ class EvalHubService:
             max_retries=max_retries,
             embedding_dimensions=embedding_dimensions,
             allowed_hosts=constrained_hosts,
-            capabilities={
-                ModelProviderCapability(item) for item in capabilities
-            },
+            capabilities={ModelProviderCapability(item) for item in capabilities},
             extra_params=extra_params,
         )
         required_capability = {
@@ -337,9 +340,7 @@ class EvalHubService:
         self.repository.save_model_provider_version(config, provider_name=name)
         return config
 
-    async def test_model_provider_connection(
-        self, provider_version_id: str
-    ) -> dict[str, Any]:
+    async def test_model_provider_connection(self, provider_version_id: str) -> dict[str, Any]:
         config = self.repository.get_model_provider_version(provider_version_id)
         gateway = OpenAICompatibleGateway(
             config,
@@ -362,15 +363,11 @@ class EvalHubService:
         reject_inline_secrets(generation_params, path="generationParams")
         provider_name = "openai-compatible"
         if provider_version_id:
-            provider = self.repository.get_model_provider_version(
-                provider_version_id
-            )
+            provider = self.repository.get_model_provider_version(provider_version_id)
             if provider.purpose != ModelProviderPurpose.JUDGE:
                 raise ValueError("judge config requires a JUDGE model provider")
             if model and model != provider.model_id:
-                raise ValueError(
-                    "judge config model must match the frozen provider model_id"
-                )
+                raise ValueError("judge config model must match the frozen provider model_id")
             model = provider.model_id
             provider_name = provider.provider_name
         config = JudgeConfigVersion(
@@ -390,9 +387,7 @@ class EvalHubService:
         policy = None
         policy_config = None
         if config.provider_version_id:
-            provider = self.repository.get_model_provider_version(
-                config.provider_version_id
-            )
+            provider = self.repository.get_model_provider_version(config.provider_version_id)
             if provider.purpose != ModelProviderPurpose.JUDGE:
                 raise ValueError("judge config provider purpose must be JUDGE")
             base_url = provider.base_url
@@ -425,9 +420,7 @@ class EvalHubService:
             secret_ref=secret_ref,
             secret_resolver=EnvSecretResolver(),
             default_generation_params={
-                key: value
-                for key, value in default_generation_params.items()
-                if value is not None
+                key: value for key, value in default_generation_params.items() if value is not None
             },
             policy=policy,
             policy_config=policy_config,
@@ -436,8 +429,7 @@ class EvalHubService:
             response = await provider.invoke(
                 JudgeRequest(
                     prompt=(
-                        "Return exactly one JSON object matching the configured "
-                        "response schema."
+                        "Return exactly one JSON object matching the configured response schema."
                     ),
                     response_schema=config.response_schema,
                     model=config.model,
@@ -508,24 +500,15 @@ class EvalHubService:
         target = self.repository.get_target(target_version_id)
         dataset = self.repository.get_dataset(benchmark.dataset_version_id)
         selected_mode = rag_mode or benchmark.rag_mode
-        allowed_changes = set(
-            experiment_allowed_changes or ["target_version_id"]
-        )
+        allowed_changes = set(experiment_allowed_changes or ["target_version_id"])
         unsupported_changes = allowed_changes - {"target_version_id", "rag_mode"}
         if unsupported_changes:
             raise ValueError(
                 f"unsupported experiment allowed changes: {sorted(unsupported_changes)}"
             )
-        if (
-            selected_mode != benchmark.rag_mode
-            and "rag_mode" not in allowed_changes
-        ):
-            raise ValueError(
-                "changing Benchmark rag_mode requires rag_mode in allowed changes"
-            )
-        selected_evaluators = list(
-            evaluator_version_ids or benchmark.evaluator_version_ids
-        )
+        if selected_mode != benchmark.rag_mode and "rag_mode" not in allowed_changes:
+            raise ValueError("changing Benchmark rag_mode requires rag_mode in allowed changes")
+        selected_evaluators = list(evaluator_version_ids or benchmark.evaluator_version_ids)
         if len(selected_evaluators) != len(set(selected_evaluators)):
             raise ValueError("evaluatorVersionIds must not contain duplicates")
         compatibility = self.rag_compatibility(
@@ -537,9 +520,20 @@ class EvalHubService:
         )
         if compatibility["incompatibleMetrics"]:
             raise ValueError(
-                "target/evaluator RAG compatibility failed: "
-                f"{compatibility['incompatibleMetrics']}"
+                f"target/evaluator RAG compatibility failed: {compatibility['incompatibleMetrics']}"
             )
+        if any(case.case_type == CaseType.AGENT for case in dataset.cases):
+            agent_compatibility = self.agent_compatibility(
+                benchmark_version_id=benchmark_version_id,
+                target_version_id=target_version_id,
+                evaluator_version_ids=selected_evaluators,
+                judge_config_version_ids=judge_ids,
+            )
+            if agent_compatibility["incompatibleMetrics"]:
+                raise ValueError(
+                    "target/evaluator Agent compatibility failed: "
+                    f"{agent_compatibility['incompatibleMetrics']}"
+                )
         if (
             selected_mode
             in {
@@ -548,9 +542,7 @@ class EvalHubService:
             }
             and Capability.RETRIEVAL not in target.capabilities
         ):
-            raise ValueError(
-                f"{selected_mode.value} requires target capability RETRIEVAL"
-            )
+            raise ValueError(f"{selected_mode.value} requires target capability RETRIEVAL")
         spec = RunSpec(
             name=name,
             dataset_version_id=dataset.id,
@@ -601,9 +593,7 @@ class EvalHubService:
         benchmark = self.repository.get_benchmark(benchmark_version_id)
         target = self.repository.get_target(target_version_id)
         mode = rag_mode or benchmark.rag_mode
-        selected_ids = list(
-            dict.fromkeys(evaluator_version_ids or benchmark.evaluator_version_ids)
-        )
+        selected_ids = list(dict.fromkeys(evaluator_version_ids or benchmark.evaluator_version_ids))
         judge_ids = judge_config_version_ids or []
         if len(judge_ids) > 1:
             raise ValueError("a Run currently supports at most one JudgeConfig")
@@ -612,9 +602,8 @@ class EvalHubService:
         provided_fields = {"case.evaluationContext.expected"}
         if Capability.RETRIEVAL in target.capabilities:
             provided_fields.add("execution.retrieval.items")
-        if (
-            target.adapter_name == "advanced-rag"
-            or target.adapter_config.get("provides_actual_generation_contexts")
+        if target.adapter_name == "advanced-rag" or target.adapter_config.get(
+            "provides_actual_generation_contexts"
         ):
             provided_fields.add("execution.retrieval.actualGenerationContexts")
         if mode != RagEvaluationMode.RETRIEVAL_ONLY:
@@ -626,11 +615,7 @@ class EvalHubService:
         for evaluator_id in selected_ids:
             evaluator = self.repository.get_evaluator(evaluator_id)
             unavailable_reasons = []
-            if (
-                mode
-                and evaluator.supported_modes
-                and mode not in evaluator.supported_modes
-            ):
+            if mode and evaluator.supported_modes and mode not in evaluator.supported_modes:
                 unavailable_reasons.append(f"unsupported mode {mode.value}")
             if (
                 (
@@ -646,33 +631,26 @@ class EvalHubService:
                 and evaluator.config.get("requiresEmbedding")
                 and not target.adapter_config.get("embedding_provider_version_id")
             ):
-                unavailable_reasons.append(
-                    "Ragas metric requires an embedding provider"
-                )
+                unavailable_reasons.append("Ragas metric requires an embedding provider")
             missing_capabilities = sorted(
                 capability.value
                 for capability in evaluator.required_capabilities
                 if capability not in target.capabilities
             )
             if missing_capabilities:
-                unavailable_reasons.append(
-                    f"missing capabilities {missing_capabilities}"
-                )
+                unavailable_reasons.append(f"missing capabilities {missing_capabilities}")
             absent_fields = (
                 sorted(
                     field
                     for field in evaluator.required_fields
-                    if field.startswith("execution.")
-                    and field not in provided_fields
+                    if field.startswith("execution.") and field not in provided_fields
                 )
                 if mode is not None
                 else []
             )
             missing_fields[evaluator.id] = absent_fields
             if absent_fields:
-                unavailable_reasons.append(
-                    f"missing fields {absent_fields}"
-                )
+                unavailable_reasons.append(f"missing fields {absent_fields}")
             if unavailable_reasons:
                 incompatible.append(
                     {
@@ -696,6 +674,102 @@ class EvalHubService:
             "availableMetrics": available,
             "incompatibleMetrics": incompatible,
             "missingFields": missing_fields,
+        }
+
+    def agent_compatibility(
+        self,
+        *,
+        benchmark_version_id: str,
+        target_version_id: str,
+        evaluator_version_ids: list[str] | None = None,
+        judge_config_version_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        benchmark = self.repository.get_benchmark(benchmark_version_id)
+        target = self.repository.get_target(target_version_id)
+        selected_ids = list(dict.fromkeys(evaluator_version_ids or benchmark.evaluator_version_ids))
+        judge_ids = judge_config_version_ids or []
+        provided_fields = {
+            "case.evaluationContext.expected",
+            "execution.output",
+            "execution.output.answer",
+        }
+        if (
+            target.adapter_name
+            in {
+                "scripted-agent",
+                "openai-compatible-agent",
+                "deterministic-bm25-rag",
+                "advanced-rag",
+            }
+            or target.adapter_config.get("provides_environment_snapshot")
+            or target.adapter_config.get("response_mapping", {}).get(
+                "environmentSnapshot"
+            )
+        ):
+            provided_fields.add("execution.environmentSnapshot.state")
+        if Capability.TOOLS in target.capabilities:
+            provided_fields.update({"execution.toolCalls", "execution.toolCalls.arguments"})
+        if Capability.TRACE in target.capabilities:
+            provided_fields.update(
+                {
+                    "execution.trace",
+                    "execution.agentSteps",
+                    "execution.llmCalls",
+                }
+            )
+        if target.adapter_config.get("black_box"):
+            provided_fields = {
+                "case.evaluationContext.expected",
+                "execution.output",
+                "execution.output.answer",
+            }
+        available = []
+        incompatible = []
+        for evaluator_id in selected_ids:
+            evaluator = self.repository.get_evaluator(evaluator_id)
+            reasons = []
+            if (
+                target.adapter_name == "configurable-http"
+                and str(target.adapter_config.get("agent_execution_mode", "")).upper()
+                not in {"MOCK", "TEST", "SANDBOX"}
+            ):
+                reasons.append(
+                    "Agent HTTP targets require explicit MOCK/TEST/SANDBOX mode"
+                )
+            missing_fields = sorted(
+                field
+                for field in evaluator.required_fields
+                if field.startswith("execution.")
+                and not any(
+                    field == provided
+                    or field.startswith(f"{provided}.")
+                    or provided.startswith(f"{field}.")
+                    for provided in provided_fields
+                )
+            )
+            if missing_fields:
+                reasons.append(f"missing fields {missing_fields}")
+            if evaluator.config.get("requiresLLM") and not judge_ids:
+                reasons.append("evaluator requires a judge config")
+            if evaluator.name.startswith("deepeval_"):
+                try:
+                    __import__("deepeval")
+                except ImportError:
+                    reasons.append("optional dependency 'deepeval' is not installed")
+            item = {
+                "evaluatorVersionId": evaluator.id,
+                "name": evaluator.name,
+                "requiredFields": missing_fields,
+                "reasons": reasons,
+            }
+            if reasons:
+                incompatible.append(item)
+            else:
+                available.append(item)
+        return {
+            "targetCapabilities": sorted(item.value for item in target.capabilities),
+            "availableMetrics": available,
+            "incompatibleMetrics": incompatible,
         }
 
     def rescore(
@@ -765,8 +839,7 @@ class EvalHubService:
             "running": sum(item.status.value == "RUNNING" for item in trials),
             "completed": sum(item.status.value == "COMPLETED" for item in trials),
             "failed": sum(
-                item.status.value
-                in {"TARGET_FAILED", "PLATFORM_FAILED", "TIMED_OUT"}
+                item.status.value in {"TARGET_FAILED", "PLATFORM_FAILED", "TIMED_OUT"}
                 for item in trials
             ),
             "incomplete": sum(item.status.value == "INCOMPLETE" for item in trials),
@@ -803,6 +876,122 @@ class EvalHubService:
                 attributions.append(attribution.model_dump(mode="json"))
         return attributions
 
+    def run_agent_attributions(self, run_id: str) -> list[dict[str, Any]]:
+        run = self.repository.get_run(run_id)
+        dataset = self.repository.get_dataset(run.spec.dataset_version_id)
+        cases = {case.case_key: case for case in dataset.cases if case.case_type == CaseType.AGENT}
+        attributions = []
+        for trial in self.repository.list_trials(run_id):
+            case = cases.get(trial.case_key)
+            if case is None:
+                continue
+            execution = (
+                self.repository.get_execution(trial.execution_result_id)
+                if trial.execution_result_id
+                else None
+            )
+            results = (
+                self.repository.list_results(trial.evaluation_batch_id)
+                if trial.evaluation_batch_id
+                else []
+            )
+            attributions.extend(
+                item.model_dump(mode="json")
+                for item in attribute_agent_trial(
+                    trial=trial,
+                    case=case,
+                    execution=execution,
+                    results=results,
+                )
+            )
+        return attributions
+
+    def run_agent_stability(self, run_id: str) -> dict[str, Any]:
+        self.repository.get_run(run_id)
+        trials = self.repository.list_trials(run_id)
+        executions = [
+            self.repository.get_execution(trial.execution_result_id)
+            for trial in trials
+            if trial.execution_result_id
+        ]
+        batches = [
+            batch
+            for execution in executions
+            for batch in self.repository.list_batches(execution.id)
+        ]
+        results = [result for batch in batches for result in self.repository.list_results(batch.id)]
+        k = max((trial.trial_index + 1 for trial in trials), default=1)
+        return build_stability_from_records(
+            trials=trials,
+            executions=executions,
+            batches=batches,
+            results=results,
+            k=k,
+        ).model_dump(mode="json")
+
+    def agent_trace_view(
+        self,
+        *,
+        run_id: str,
+        execution_result_id: str,
+    ) -> dict[str, Any]:
+        execution = self.repository.get_execution(execution_result_id)
+        trial = next(
+            (
+                item
+                for item in self.repository.list_trials(run_id)
+                if item.execution_result_id == execution_result_id
+            ),
+            None,
+        )
+        if trial is None:
+            raise RepositoryError("execution result is not associated with run")
+        batch = (
+            self.repository.get_batch(trial.evaluation_batch_id)
+            if trial.evaluation_batch_id
+            else self.repository.get_main_batch_for_trial(trial.id)
+        )
+        results = self.repository.list_results(batch.id) if batch is not None else []
+        return build_agent_trace_view(execution, results)
+
+    def run_agent_report(self, run_id: str) -> dict[str, Any]:
+        summary = self.repository.get_summary(run_id).model_dump(mode="json")
+        stability = self.run_agent_stability(run_id)
+        attributions = self.run_agent_attributions(run_id)
+        breakdown: dict[str, int] = {}
+        for item in attributions:
+            breakdown[item["category"]] = breakdown.get(item["category"], 0) + 1
+        return {
+            **summary,
+            "stability": stability,
+            "failureCategories": breakdown,
+            "attributions": attributions,
+            "caseOutcomes": stability.get("cases", []),
+        }
+
+    def agent_environment_configs(
+        self,
+        dataset_version_id: str,
+    ) -> list[dict[str, Any]]:
+        dataset = self.repository.get_dataset(dataset_version_id)
+        return [
+            {
+                "caseKey": case.case_key,
+                "availableTools": [
+                    tool.get("function", tool).get("name")
+                    for tool in case.target_input.tools
+                    if tool.get("function", tool).get("name")
+                ],
+                "environment": (
+                    case.environment_initialization.model_dump(mode="json")
+                    if case.environment_initialization is not None
+                    else None
+                ),
+            }
+            for case in dataset.cases
+            if case.case_type == CaseType.AGENT
+        ]
+
     def run_report(self, run_id: str) -> dict[str, Any]:
         summary = self.repository.get_summary(run_id).model_dump(mode="json")
         attributions = self.run_attributions(run_id)
@@ -814,6 +1003,8 @@ class EvalHubService:
             **summary,
             "failureCategories": counts,
             "attributions": attributions,
+            "agentAttributions": self.run_agent_attributions(run_id),
+            "agentStability": self.run_agent_stability(run_id),
         }
 
     def compare_runs(self, left_run_id: str, right_run_id: str) -> dict[str, Any]:
@@ -828,9 +1019,7 @@ class EvalHubService:
 
         return compare_batches(left, right).model_dump(mode="json")
 
-    def sample_score_diff(
-        self, left_batch_id: str, right_batch_id: str
-    ) -> list[dict[str, Any]]:
+    def sample_score_diff(self, left_batch_id: str, right_batch_id: str) -> list[dict[str, Any]]:
         self.repository.get_batch(left_batch_id)
         self.repository.get_batch(right_batch_id)
         left = {
@@ -846,12 +1035,146 @@ class EvalHubService:
             {
                 "metricKey": key,
                 "left": left[key].score.model_dump(mode="json") if key in left else None,
-                "right": right[key].score.model_dump(mode="json")
-                if key in right
-                else None,
+                "right": right[key].score.model_dump(mode="json") if key in right else None,
             }
             for key in keys
         ]
+
+
+    def dataset_evaluation_view(self, dataset_version_id: str) -> dict[str, Any]:
+        dataset = self.repository.get_dataset(dataset_version_id)
+        return {
+            "id": dataset.id,
+            "datasetId": dataset.dataset_id,
+            "version": dataset.version,
+            "contentSha256": dataset.content_sha256,
+            "audience": "PROJECT_EVALUATION_VIEW",
+            "cases": [
+                {
+                    "id": case.id,
+                    "caseKey": case.case_key,
+                    "caseType": case.case_type.value,
+                    "metadata": case.metadata,
+                    "evaluationContext": case.evaluation_context.model_dump(mode="json"),
+                    "environmentInitialization": (
+                        case.environment_initialization.model_dump(mode="json")
+                        if case.environment_initialization is not None
+                        else None
+                    ),
+                }
+                for case in dataset.cases
+            ],
+        }
+
+    def bootstrap_candidate_workspace(self, *, kind: str) -> dict[str, Any]:
+        self.ensures_builtin_evaluators()
+        spec = _BOOTSTRAP_SPECS.get(kind)
+        if spec is None:
+            raise ValueError("bootstrap kind must be rag or agent")
+        path = _candidate_dataset_path(spec["filename"])
+        if not path.is_file():
+            raise ValueError(f"candidate dataset is not available: {spec['filename']}")
+        dataset_id = self.create_dataset(
+            name=spec["dataset_name"],
+            kind=spec["dataset_kind"],
+            description=spec["description"],
+        )
+        dataset = self.import_dataset(
+            dataset_id=dataset_id,
+            filename=path.name,
+            content=path.read_bytes(),
+            case_type=spec["case_type"],
+            publish=True,
+        )
+        target_id = self.create_target(name=spec["target_name"], target_type=spec["target_type"])
+        target = self.create_target_version(
+            target_id=target_id,
+            adapter_name=spec["adapter_name"],
+            adapter_config={},
+            capabilities=set(spec["capabilities"]),
+            publish=True,
+        )
+        benchmark_id = self.create_benchmark(
+            name=spec["benchmark_name"],
+            benchmark_type=spec["benchmark_type"],
+            description=spec["description"],
+        )
+        benchmark = self.create_benchmark_version(
+            benchmark_id=benchmark_id,
+            dataset_version_id=dataset.id,
+            evaluator_names=list(spec["evaluators"]),
+            trials_per_case=spec["trials_per_case"],
+            threshold_policy={},
+            rag_mode=spec["rag_mode"],
+            publish=True,
+        )
+        return {
+            "kind": kind,
+            "reviewStatus": spec["review_status"],
+            "executionClass": execution_class_for_adapter(spec["adapter_name"]),
+            "workerExecutable": worker_can_execute(spec["adapter_name"]),
+            "caseCount": len(dataset.cases),
+            "datasetId": dataset_id,
+            "datasetVersionId": dataset.id,
+            "targetId": target_id,
+            "targetVersionId": target.id,
+            "benchmarkId": benchmark_id,
+            "benchmarkVersionId": benchmark.id,
+            "trialsPerCase": spec["trials_per_case"],
+            "note": (
+                "Candidate rows are unreviewed synthetic or seed data. "
+                "They are not a company golden set, and this adapter is a "
+                "deterministic test double."
+            ),
+        }
+
+
+_BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
+    "rag": {
+        "filename": "rag_golden_candidate.jsonl",
+        "dataset_name": "RAG 未审核候选集",
+        "dataset_kind": "CANDIDATE",
+        "description": "UNREVIEWED_CANDIDATE synthetic RAG seed. Not a company golden set.",
+        "case_type": CaseType.RAG,
+        "target_name": "确定性 BM25 RAG",
+        "target_type": "RAG",
+        "adapter_name": "deterministic-bm25-rag",
+        "capabilities": ["RETRIEVAL"],
+        "benchmark_name": "RAG 候选集 Benchmark",
+        "benchmark_type": "RAG",
+        "evaluators": ["recall_at_k", "precision_at_k", "mrr", "ndcg_at_k"],
+        "trials_per_case": 1,
+        "rag_mode": RagEvaluationMode.RETRIEVAL_ONLY,
+        "review_status": "UNREVIEWED_CANDIDATE",
+    },
+    "agent": {
+        "filename": "agent_candidate.jsonl",
+        "dataset_name": "Agent 未审核合成候选集",
+        "dataset_kind": "CANDIDATE",
+        "description": "UNREVIEWED_SYNTHETIC agent cases. Not a company golden set.",
+        "case_type": CaseType.AGENT,
+        "target_name": "确定性脚本 Agent",
+        "target_type": "AGENT",
+        "adapter_name": "scripted-agent",
+        "capabilities": ["TOOLS", "TRACE"],
+        "benchmark_name": "Agent 候选集 Benchmark",
+        "benchmark_type": "AGENT",
+        "evaluators": [
+            "task_completion",
+            "environment_state",
+            "tool_selection",
+            "tool_argument_correctness",
+            "critical_rule_compliance",
+        ],
+        "trials_per_case": 2,
+        "rag_mode": None,
+        "review_status": "UNREVIEWED_SYNTHETIC",
+    },
+}
+
+
+def _candidate_dataset_path(filename: str) -> Path:
+    return Path(__file__).resolve().parents[3] / "data" / filename
 
 
 def parse_dataset_file(
@@ -862,12 +1185,23 @@ def parse_dataset_file(
     if len(content) > 10 * 1024 * 1024:
         raise ValueError("dataset file exceeds 10MB limit")
     text = content.decode("utf-8-sig")
-    if filename.lower().endswith(".jsonl"):
+    lowered = filename.lower()
+    if lowered.endswith(".jsonl"):
         records = [json.loads(line) for line in text.splitlines() if line.strip()]
-    elif filename.lower().endswith(".csv"):
+    elif lowered.endswith(".json"):
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            records = parsed
+        elif isinstance(parsed, dict) and isinstance(parsed.get("cases"), list):
+            records = parsed["cases"]
+        elif isinstance(parsed, dict):
+            records = [parsed]
+        else:
+            raise ValueError("JSON dataset must be an object or an array")
+    elif lowered.endswith(".csv"):
         records = list(csv.DictReader(io.StringIO(text)))
     else:
-        raise ValueError("only JSONL and CSV are supported")
+        raise ValueError("only JSON, JSONL, and CSV are supported")
     if not records:
         raise ValueError("dataset file is empty")
     cases = []
@@ -883,9 +1217,7 @@ def parse_dataset_file(
                 target_input={"query": record.get("query") or record.get("input") or ""},
                 evaluation_context={
                     "expected": {
-                        "answer": record.get("expected")
-                        or record.get("expected_answer")
-                        or ""
+                        "answer": record.get("expected") or record.get("expected_answer") or ""
                     }
                 },
                 metadata=_json_field(record.get("metadata_json")),

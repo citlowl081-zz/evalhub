@@ -93,7 +93,10 @@ class InMemoryRepository:
 
     def save_evaluator(self, evaluator: Any) -> None:
         with self._lock:
-            self.evaluators[evaluator.version.id] = evaluator
+            version = getattr(evaluator, "version", evaluator)
+            if not hasattr(version, "id"):
+                version = evaluator
+            self.evaluators[version.id] = version
 
     def get_evaluator(self, evaluator_version_id: str) -> Any:
         return self._get(self.evaluators, evaluator_version_id, "evaluator")
@@ -246,8 +249,7 @@ class InMemoryRepository:
                     (
                         item
                         for item in self.batches.values()
-                        if item.trial_id == batch.trial_id
-                        and item.kind == EvaluationBatchKind.MAIN
+                        if item.trial_id == batch.trial_id and item.kind == EvaluationBatchKind.MAIN
                     ),
                     None,
                 )
@@ -262,22 +264,18 @@ class InMemoryRepository:
         with self._lock:
             if attempt.evaluation_batch_id not in self.batches:
                 raise RepositoryError("evaluation attempt references an unknown batch")
-            for existing in self.evaluation_attempt_order.get(
-                attempt.evaluation_batch_id, []
-            ):
+            for existing in self.evaluation_attempt_order.get(attempt.evaluation_batch_id, []):
                 item = self.evaluation_attempts[existing]
                 if (
                     item.id != attempt.id
                     and item.evaluator_version_id == attempt.evaluator_version_id
                     and item.attempt_no == attempt.attempt_no
                 ):
-                    raise RepositoryError(
-                        "evaluation attempt number is already allocated"
-                    )
+                    raise RepositoryError("evaluation attempt number is already allocated")
             if attempt.id not in self.evaluation_attempts:
-                self.evaluation_attempt_order.setdefault(
-                    attempt.evaluation_batch_id, []
-                ).append(attempt.id)
+                self.evaluation_attempt_order.setdefault(attempt.evaluation_batch_id, []).append(
+                    attempt.id
+                )
             self.evaluation_attempts[attempt.id] = attempt
 
     def allocate_evaluation_attempt(
@@ -365,9 +363,7 @@ class InMemoryRepository:
             if run.status == RunStatus.CANCELLED:
                 return 0
             if run.status not in {RunStatus.QUEUED, RunStatus.RUNNING}:
-                raise StateConflictError(
-                    f"run in {run.status.value} state cannot be cancelled"
-                )
+                raise StateConflictError(f"run in {run.status.value} state cannot be cancelled")
             run.status = RunStatus.CANCELLED
             cancelled = 0
             for trial in self.list_trials(run_id):
@@ -391,8 +387,7 @@ class InMemoryRepository:
     def list_batches(self, execution_result_id: str) -> list[EvaluationBatch]:
         with self._lock:
             return [
-                self.batches[batch_id]
-                for batch_id in self.batch_order.get(execution_result_id, [])
+                self.batches[batch_id] for batch_id in self.batch_order.get(execution_result_id, [])
             ]
 
     def get_main_batch_for_trial(self, trial_id: str) -> EvaluationBatch | None:
@@ -401,8 +396,7 @@ class InMemoryRepository:
                 (
                     batch
                     for batch in self.batches.values()
-                    if batch.trial_id == trial_id
-                    and batch.kind == EvaluationBatchKind.MAIN
+                    if batch.trial_id == trial_id and batch.kind == EvaluationBatchKind.MAIN
                 ),
                 None,
             )
@@ -430,20 +424,17 @@ class InMemoryRepository:
         with self._lock:
             return {
                 "datasets": {
-                    key: value.model_dump(mode="json")
-                    for key, value in self.datasets.items()
+                    key: value.model_dump(mode="json") for key, value in self.datasets.items()
                 },
                 "benchmarks": {
                     key: value.model_dump(mode="json") for key, value in self.benchmarks.items()
                 },
                 "targets": {
-                    key: value.model_dump(mode="json")
-                    for key, value in self.targets.items()
+                    key: value.model_dump(mode="json") for key, value in self.targets.items()
                 },
                 "runs": {key: value.model_dump(mode="json") for key, value in self.runs.items()},
                 "trials": {
-                    key: value.model_dump(mode="json")
-                    for key, value in self.trials.items()
+                    key: value.model_dump(mode="json") for key, value in self.trials.items()
                 },
                 "trialOrder": self.trial_order,
                 "attempts": {
@@ -454,8 +445,7 @@ class InMemoryRepository:
                 },
                 "executionByTrial": self.execution_by_trial,
                 "batches": {
-                    key: value.model_dump(mode="json")
-                    for key, value in self.batches.items()
+                    key: value.model_dump(mode="json") for key, value in self.batches.items()
                 },
                 "batchOrder": self.batch_order,
                 "evaluationAttempts": {
@@ -490,16 +480,14 @@ class InMemoryRepository:
             for key, value in state.get("targets", {}).items()
         }
         repository.runs = {
-            key: EvaluationRun.model_validate(value)
-            for key, value in state.get("runs", {}).items()
+            key: EvaluationRun.model_validate(value) for key, value in state.get("runs", {}).items()
         }
         repository.trials = {
             key: Trial.model_validate(value) for key, value in state.get("trials", {}).items()
         }
         repository.trial_order = state.get("trialOrder", {})
         repository.attempts = {
-            key: Attempt.model_validate(value)
-            for key, value in state.get("attempts", {}).items()
+            key: Attempt.model_validate(value) for key, value in state.get("attempts", {}).items()
         }
         repository.executions = {
             key: ExecutionResult.model_validate(value)
@@ -515,9 +503,7 @@ class InMemoryRepository:
             key: EvaluationAttempt.model_validate(value)
             for key, value in state.get("evaluationAttempts", {}).items()
         }
-        repository.evaluation_attempt_order = state.get(
-            "evaluationAttemptOrder", {}
-        )
+        repository.evaluation_attempt_order = state.get("evaluationAttemptOrder", {})
         repository.results = {
             key: [EvaluationResult.model_validate(value) for value in values]
             for key, values in state.get("results", {}).items()

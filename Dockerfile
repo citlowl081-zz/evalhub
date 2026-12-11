@@ -16,10 +16,11 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY migrations ./migrations
+COPY data ./data
 COPY alembic.ini ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --group ragas \
+    uv sync --frozen --no-dev --group ragas --group deepeval \
     && chown -R evalhub:evalhub /app
 
 USER evalhub

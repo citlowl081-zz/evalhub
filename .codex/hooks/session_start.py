@@ -35,7 +35,8 @@ def main() -> None:
             _read(ROOT / "GOALS.md", 80),
             _read(ROOT / "HANDOFF.md", 120),
             f"Git status:\n{status or '(clean)'}",
-            "Do not expand beyond the approved Phase 1C + Phase 2 scope.",
+            "Do not expand beyond the approved Phase 3 scope. Phase 4 frontend "
+            "requires explicit human approval.",
         ]
     )
     payload = {

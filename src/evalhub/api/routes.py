@@ -22,6 +22,7 @@ from evalhub.api.deps import (
     require_project,
 )
 from evalhub.api.schemas import (
+    AgentCompatibilityRequest,
     BenchmarkCreateRequest,
     BenchmarkVersionRequest,
     DatasetCreateRequest,
@@ -38,6 +39,13 @@ from evalhub.api.schemas import (
     RunCreateResponse,
     TargetCreateRequest,
     TargetVersionRequest,
+    WorkspaceBootstrapRequest,
+)
+from evalhub.application.agent_observability import sanitize_value
+from evalhub.application.provenance import (
+    execution_class_for_adapter,
+    public_secret_ref,
+    worker_can_execute,
 )
 from evalhub.domain.models import CaseType, ModelProviderPurpose, Project
 from evalhub.persistence.postgres import PostgresRepository
@@ -174,14 +182,25 @@ def list_dataset_cases(
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     repository: PostgresRepository = Depends(get_repository),
 ) -> dict:
-    return _paginate(
-        repository.list_test_cases(
-            version_id,
-            limit=page_size,
-            offset=(page - 1) * page_size,
-        ),
-        page,
-        page_size,
+    try:
+        total = repository.count_test_cases(version_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="dataset version not found") from exc
+    rows = repository.list_test_cases(
+        version_id,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+    )
+    return _page(rows, page, page_size, total)
+
+
+@router.get("/projects/{project_id}/dataset-versions/{version_id}/evaluation-view")
+def get_dataset_evaluation_view(
+    version_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(
+        _not_found(service.dataset_evaluation_view, version_id, "dataset version")
     )
 
 
@@ -260,6 +279,20 @@ def create_model_provider_version(
     return version.model_dump(mode="json")
 
 
+@router.get("/projects/{project_id}/model-provider-versions/{version_id}")
+def get_model_provider_version(
+    version_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        payload = repository.describe_model_provider_version(version_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="model provider version not found") from exc
+    payload["secretRef"] = public_secret_ref(str(payload["secretRef"]))
+    payload["extraParams"] = None
+    return sanitize_value(payload)
+
+
 @router.get("/projects/{project_id}/model-providers/{provider_id}/versions")
 def list_model_provider_versions(
     provider_id: str,
@@ -268,9 +301,7 @@ def list_model_provider_versions(
     return repository.list_versions("model_provider", provider_id)
 
 
-@router.post(
-    "/projects/{project_id}/model-providers/versions/{version_id}/connection-tests"
-)
+@router.post("/projects/{project_id}/model-providers/versions/{version_id}/connection-tests")
 async def test_model_provider_connection(
     version_id: str,
     service: EvalHubService = Depends(get_service),
@@ -300,6 +331,22 @@ def create_target_version(
     return target.model_dump(mode="json")
 
 
+@router.get("/projects/{project_id}/target-versions/{version_id}")
+def get_target_version(
+    version_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        payload = repository.describe_target_version(version_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="target version not found") from exc
+    adapter_name = str(payload["adapterName"])
+    payload["adapterConfig"] = sanitize_value(payload["adapterConfig"])
+    payload["executionClass"] = execution_class_for_adapter(adapter_name)
+    payload["workerExecutable"] = worker_can_execute(adapter_name)
+    return payload
+
+
 @router.get("/projects/{project_id}/targets/{target_id}/versions")
 def list_target_versions(
     target_id: str,
@@ -322,9 +369,7 @@ def publish_target_version(
     return PublishResponse(versionId=version_id)
 
 
-@router.post(
-    "/projects/{project_id}/targets/{target_id}/versions/{version_id}/connection-tests"
-)
+@router.post("/projects/{project_id}/targets/{target_id}/versions/{version_id}/connection-tests")
 def test_target_connection(
     target_id: str,
     version_id: str,
@@ -379,6 +424,17 @@ def create_benchmark_version(
     return benchmark.model_dump(mode="json")
 
 
+@router.get("/projects/{project_id}/benchmark-versions/{version_id}")
+def get_benchmark_version(
+    version_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.describe_benchmark_version(version_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="benchmark version not found") from exc
+
+
 @router.get("/projects/{project_id}/benchmarks/{benchmark_id}/versions")
 def list_benchmark_versions(
     benchmark_id: str,
@@ -407,6 +463,51 @@ def list_ragas_metrics(
         for item in repository.list_evaluator_versions()
         if item["config"].get("implementation") == "ragas"
     ]
+
+
+@router.get("/projects/{project_id}/deepeval/metrics")
+def list_deepeval_metrics(
+    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    service.ensures_builtin_evaluators()
+    return [
+        item
+        for item in repository.list_evaluator_versions()
+        if item["config"].get("implementation") == "deepeval"
+    ]
+
+
+@router.get("/projects/{project_id}/dataset-versions/{version_id}/agent-environments")
+def list_agent_environments(
+    version_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    return sanitize_value(
+        _not_found(
+            service.agent_environment_configs,
+            version_id,
+            "dataset version",
+        )
+    )
+
+
+@router.get("/projects/{project_id}/judge-configs")
+def list_judge_configs(
+    repository: PostgresRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_judge_configs()
+
+
+@router.post("/projects/{project_id}/workspace/bootstrap")
+def bootstrap_workspace(
+    payload: WorkspaceBootstrapRequest,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.bootstrap_candidate_workspace(kind=payload.kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/judge-configs")
@@ -445,9 +546,23 @@ def check_rag_compatibility(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post(
-    "/projects/{project_id}/judge-configs/{config_id}/connection-tests"
-)
+@router.post("/projects/{project_id}/agent/compatibility-checks")
+def check_agent_compatibility(
+    payload: AgentCompatibilityRequest,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.agent_compatibility(
+            benchmark_version_id=payload.benchmarkVersionId,
+            target_version_id=payload.targetVersionId,
+            evaluator_version_ids=payload.evaluatorVersionIds,
+            judge_config_version_ids=payload.judgeConfigVersionIds,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/projects/{project_id}/judge-configs/{config_id}/connection-tests")
 async def test_judge_connection(
     config_id: str,
     service: EvalHubService = Depends(get_service),
@@ -505,10 +620,15 @@ def list_runs(
     items = repository.list_runs(
         limit=page_size,
         offset=(page - 1) * page_size,
+        status=status_filter,
     )
-    if status_filter:
-        items = [item for item in items if item.status.value == status_filter]
-    return _paginate([item.model_dump(mode="json") for item in items], page, page_size)
+    total = repository.count_runs(status_filter)
+    return _page(
+        [item.model_dump(mode="json") for item in items],
+        page,
+        page_size,
+        total,
+    )
 
 
 @router.get("/projects/{project_id}/runs/{run_id}")
@@ -550,13 +670,8 @@ def list_trials(
     repository: PostgresRepository = Depends(get_repository),
 ) -> dict:
     repository.get_run(run_id)
-    trials = repository.list_trials(run_id)
-    start = (page - 1) * page_size
-    return _paginate(
-        [item.model_dump(mode="json") for item in trials[start : start + page_size]],
-        page,
-        page_size,
-    )
+    trials = [item.model_dump(mode="json") for item in repository.list_trials(run_id)]
+    return _paginate(trials, page, page_size)
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/trials/{trial_id}")
@@ -579,9 +694,8 @@ def get_execution(
     execution_id: str,
     repository: PostgresRepository = Depends(get_repository),
 ) -> dict:
-    return _not_found(repository.get_execution, execution_id, "execution result").model_dump(
-        mode="json"
-    )
+    execution = _not_found(repository.get_execution, execution_id, "execution result")
+    return sanitize_value(execution.model_dump(mode="json"))
 
 
 @router.get("/projects/{project_id}/execution-results/{execution_id}/trace")
@@ -592,7 +706,22 @@ def get_trace(
     trace = repository.get_trace(execution_id)
     if trace is None:
         raise HTTPException(status_code=404, detail="trace not found")
-    return trace.model_dump(mode="json")
+    return sanitize_value(trace.model_dump(mode="json"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/execution-results/{execution_id}/agent-trace")
+def get_agent_trace(
+    run_id: str,
+    execution_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.agent_trace_view(
+            run_id=run_id,
+            execution_result_id=execution_id,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="agent trace not found") from exc
 
 
 @router.get("/projects/{project_id}/execution-results/{execution_id}/batches")
@@ -601,7 +730,7 @@ def list_batches(
     repository: PostgresRepository = Depends(get_repository),
 ) -> list[dict]:
     return [
-        batch.model_dump(mode="json")
+        sanitize_value(batch.model_dump(mode="json"))
         for batch in repository.list_batches(execution_id)
     ]
 
@@ -613,13 +742,13 @@ def get_batch(
 ) -> dict:
     batch = _not_found(repository.get_batch, batch_id, "batch")
     return {
-        "batch": batch.model_dump(mode="json"),
+        "batch": sanitize_value(batch.model_dump(mode="json")),
         "attempts": [
-            item.model_dump(mode="json")
+            sanitize_value(item.model_dump(mode="json"))
             for item in repository.list_evaluation_attempts(batch_id)
         ],
         "results": [
-            item.model_dump(mode="json")
+            sanitize_value(item.model_dump(mode="json"))
             for item in repository.list_results(batch_id)
         ],
     }
@@ -651,7 +780,33 @@ def get_report(
     run_id: str,
     service: EvalHubService = Depends(get_service),
 ) -> dict:
-    return _not_found(service.run_report, run_id, "summary")
+    return sanitize_value(_not_found(service.run_report, run_id, "summary"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/agent-stability")
+def get_agent_stability(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(_not_found(service.run_agent_stability, run_id, "run"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/agent-failures")
+def get_agent_failures(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    return sanitize_value(
+        _not_found(service.run_agent_attributions, run_id, "run")
+    )
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/agent-report")
+def get_agent_report(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(_not_found(service.run_agent_report, run_id, "summary"))
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/attributions")
@@ -659,7 +814,7 @@ def get_run_attributions(
     run_id: str,
     service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
-    return _not_found(service.run_attributions, run_id, "run")
+    return sanitize_value(_not_found(service.run_attributions, run_id, "run"))
 
 
 @router.get("/projects/{project_id}/experiments/compare-runs")
@@ -691,23 +846,28 @@ def sample_diff(
     right_batch_id: str = Query(alias="rightBatchId"),
     service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
-    return _not_found(
-        service.sample_score_diff,
-        left_batch_id,
-        "evaluation batch",
-        right_batch_id,
+    return sanitize_value(
+        _not_found(
+            service.sample_score_diff,
+            left_batch_id,
+            "evaluation batch",
+            right_batch_id,
+        )
     )
 
 
 def _paginate(items: list, page: int, page_size: int) -> dict:
-    start = (page - 1) * page_size
-    page_items = items[start : start + page_size]
+    return _page(items[(page - 1) * page_size : page * page_size], page, page_size, len(items))
+
+
+def _page(items: list, page: int, page_size: int, total: int) -> dict:
     return {
-        "data": page_items,
+        "data": items,
         "pagination": {
             "page": page,
             "pageSize": page_size,
-            "hasMore": len(items) > start + page_size,
+            "hasMore": page * page_size < total,
+            "total": total,
         },
     }
 

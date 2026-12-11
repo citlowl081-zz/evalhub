@@ -2,13 +2,28 @@
 
 EvalHub 是面向 RAG、Agent、Agentic RAG 和通用 LLM 应用的可私有化统一评测中台。
 
-当前完成 Phase 1A、Phase 1B、Phase 1C 和 Phase 2 软件实现。Phase 2 状态为：
+当前完成 Phase 1A、Phase 1B、Phase 1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现。
+Phase 2 状态为：
 
 ```text
 IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 ```
 
-真实 PostgreSQL、Redis、Celery、Outbox、Dispatcher 和 Recovery 闭环已验证；公司真实 Chat、Embedding 和 Reranker 凭据尚未提供，因此不能宣称真实模型验收完成。
+Phase 3 状态为：
+
+```text
+COMPLETED_WITH_LIMITATIONS
+```
+
+Phase 4 工作台状态为：
+
+```text
+COMPLETED_WITH_LIMITATIONS
+```
+
+真实 PostgreSQL、Redis、Celery、Outbox、Dispatcher 和 Recovery 闭环已验证；
+公司真实 Chat、Judge、Embedding 和 Reranker 凭据尚未提供，因此不能宣称
+真实模型验收完成。
 
 ## 当前能力
 
@@ -20,20 +35,29 @@ IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 - `RETRIEVAL_ONLY`、`GENERATION_ONLY`、`END_TO_END` 三种 RAG 评测模式。
 - BM25、向量检索、Hybrid RRF、可选 Reranker 和确定性 Extractive Fallback。
 - Ragas 0.4.4 可选插件：Context Precision、Context Recall、Faithfulness、Answer Correctness、Answer Relevancy。
+- DeepEval 4.3.7 可选 Agent 插件：Task Completion、Tool Correctness、Argument Correctness、Step Efficiency、GEval。
+- OpenAI-compatible Tool Calling Agent Loop，保留脚本 Agent 作为确定性基线。
+- Agent LLM/Tool/Step/Handoff/Trace、初始/终态环境和状态 Diff。
+- HTTP 黑盒/白盒、Python Function 和 Offline Execution 接入。
+- Tool/Step/Goal/Policy/Recovery 指标、隔离故障注入和隐式写幂等。
+- 每 Case 多 Trial、pass@k、pass^k、工具/Token/延迟分布。
+- 40 条未审核合成 Agent 候选集。
+- Agent Trace Tree、稳定性、失败归因、兼容性和实验报告 API。
 - OpenAI-compatible Chat、Embedding、Rerank Gateway，以及 Worker JudgeProvider。
 - 40 条未审核 RAG 候选黄金集、控制变量实验、失败归因和报告扩展。
 - Trial 级 PostgreSQL Advisory Slot，防止重复消息并发评分同一 Trial。
 - FastAPI 项目级 Token、幂等、分页、OpenAPI 和统一错误协议。
 - 非 root Docker Compose 部署，包含 API、Worker、Dispatcher、Recovery、PostgreSQL 和 Redis。
 
-当前不包含正式 React 前端、生产 SSO/RBAC/RLS、Kubernetes、完整知识库平台和 DeepEval/EvalScope/Inspect AI 全量集成。
+当前不包含正式 React 前端、生产 SSO/RBAC/RLS、Kubernetes、完整知识库平台、
+Multi-Agent 产品编排、Agent-as-a-Judge 和 EvalScope/BFCL/tau-bench 全量集成。
 
 ## 快速开始
 
 要求 Python 3.11-3.13、uv、Docker 和 Docker Compose。
 
 ```bash
-uv sync
+uv sync --group ragas --group deepeval
 uv run pytest -q -m 'not postgres and not e2e'
 uv run ruff check .
 ```
@@ -53,6 +77,34 @@ docker compose ps
 - Redis：`127.0.0.1:56379`
 
 开发默认 Admin Token 为 `dev-admin-token`，只用于本地环境。
+
+## 评测工作台
+
+前端在 `frontend/`。开发时由 Vite 把 `/api` 代理到 API，浏览器不直连公司模型。
+
+```bash
+cd frontend
+npm ci
+VITE_PROXY_TARGET=http://127.0.0.1:58010 npm run dev
+```
+
+本机如果要使用尚未打进 Compose 镜像的 Phase 4 接口，在仓库根目录另起 API，并继续使用已有 Worker：
+
+```bash
+uv run uvicorn evalhub.api.main:app --host 127.0.0.1 --port 58010
+```
+
+工作台地址是 `http://127.0.0.1:5173/`。Compose 中的 `web` 服务会在镜像重建后监听 `http://127.0.0.1:58080/`。管理员令牌只留在创建项目的那次操作里，不写入 localStorage。
+
+前端检查：
+
+```bash
+cd frontend
+npm run typecheck
+npm test
+npm run lint
+npm run build
+```
 
 ## 创建项目
 
@@ -97,7 +149,9 @@ FastAPI
   -> RunSummary / Report
 ```
 
-Phase 1B 使用真实本地 BM25 风格检索和隔离 Mock Tool Agent。Phase 2 使用 40 条候选 RAG 集，验证 RAG 契约、实际上下文、N/A、失败归因和重评分。
+Phase 1B 使用真实本地 BM25 风格检索和隔离 Mock Tool Agent。Phase 2 使用
+40 条候选 RAG 集。Phase 3 Agent E2E 每条 Case 运行 2 次 Trial，验证 Tool
+Calling/Trace、稳定性、失败归因、DeepEval Tool Correctness 和重评分。
 
 ## Mock Judge E2E
 
@@ -134,6 +188,17 @@ uv run pytest -q -m ragas
 
 Ragas 只作为 Evaluator 插件存在，不进入 Domain/Runner 核心依赖。未安装时确定性指标仍可运行。
 
+## DeepEval 可选组
+
+```bash
+uv sync --group deepeval
+uv run pytest -q -m deepeval tests/unit/test_deepeval_adapter.py
+uv run python scripts/verify_optional_engines.py deepeval
+```
+
+DeepEval 只作为 Evaluator 插件存在，所有 Judge 调用必须经过现有
+`JudgeProvider`，不能绕过平台 SecretRef 和 Host 策略。
+
 ## 数据库迁移
 
 ```bash
@@ -154,12 +219,14 @@ a9d2e4f6b801
 
 ```bash
 EVALHUB_REAL_MODEL_BASE_URL=https://internal.example/v1 \
+EVALHUB_REAL_CHAT_MODEL=chat-v1 \
 EVALHUB_REAL_JUDGE_MODEL=judge-v1 \
-EVALHUB_REAL_MODEL_API_KEY='<secret>' \
+EVALHUB_REAL_MODEL_API_KEY='<secret-from-authorized-source>' \
 uv run python scripts/verify_real_models.py
 ```
 
-当前无凭据时脚本明确返回 `BLOCKED`，不会伪造通过。
+Embedding 和 Reranker 有独立可选变量，缺失只跳过对应能力。当前无凭据时
+脚本明确返回 `BLOCKED`，不会伪造通过。
 
 ## CLI 兼容
 
@@ -182,15 +249,15 @@ src/evalhub/
   protocols/     Adapter/Evaluator/Judge/Environment/Repository
   runner/        统一执行、评分、聚合
   adapters/      HTTP、Python、Offline
-  evaluators/    确定性指标、Judge 指标、Ragas Adapter
+  evaluators/    确定性指标、Judge 指标、Ragas/DeepEval Adapter
   judges/        OpenAI-compatible JudgeProvider
   models/        Chat/Embedding/Rerank Gateway
   persistence/   SQLAlchemy 模型与 PostgreSQL Repository
   services/      应用服务与事务编排
   api/           FastAPI
   worker/        Celery、Outbox、Recovery
-  application/   实验比较与失败归因
-  demos/         RAG/Agent Demo
+  application/   Agent Trace、稳定性、实验比较与失败归因
+  demos/         RAG/脚本 Agent/LLM Tool Calling Agent Demo
   repositories/  InMemory/File
 ```
 
@@ -205,34 +272,36 @@ src/evalhub/
 
 ## 最近验证结果
 
-2026-12-10 Phase 2：
+2026-12-11 Phase 4 接管复查：
 
 ```text
-非 PostgreSQL/非 E2E:  83 passed, 23 deselected
-PostgreSQL:            20 passed, 86 deselected
-Ragas 原生契约:         6 passed
-本地 RAG/Agent E2E:     2 passed
-Mock Judge E2E:         1 passed
-最终容器 E2E:           2 passed
-Ruff:                  passed
-uv lock --check:       passed
-uv build:              passed
-架构检查:               passed
-安全检查:               passed
+非 PostgreSQL/非 E2E:  134 passed, 24 deselected
+PostgreSQL:            21 passed, 137 deselected
+前端 typecheck/test/lint/build: passed，11 tests
+本机 API + Docker Worker 冒烟:
+  RAG Run COMPLETED，指标 recall_at_k / precision_at_k / mrr / ndcg_at_k
+  Agent Run COMPLETED，Trace root 1，tool call 5，pass@k 0.0，validTrials 2
+浏览器: 创建项目、载入未审核 RAG 候选集、总览计数与数据集说明已核对
 ```
+
+容器 RAG/Agent E2E 和 Worker Judge E2E 本轮没有重跑。正在运行的 Compose API 镜像还不包含 Phase 4 路由。真实模型验收仍然 BLOCKED。
 
 ## 已知限制
 
 - 真实公司模型、Embedding、Reranker 凭据未提供，Phase 2 仍为待真实模型验证。
 - 40 条 RAG 黄金集是 `UNREVIEWED_CANDIDATE`，需要业务专家审核。
+- 40 条 Agent 用例是 `UNREVIEWED_SYNTHETIC`，不是公司业务黄金集。
+- DeepEval Judge 指标和真实 LLM Agent 尚未完成真实模型验证。
 - 无生产 SSO/RBAC/RLS。
 - DNS pinning 尚未实现，私网访问仍依赖 Allowlist 和受控网络。
 - Trace 与大响应仍存 PostgreSQL JSONB，未接入对象存储。
-- 正式前端、DeepEval 全量 Agent 指标和公开 Benchmark 执行器未实现。
+- 正式前端、Multi-Agent 产品编排、Agent-as-a-Judge 和公开 Benchmark 执行器未实现。
 
 详细设计与验证：
 
 - `docs/18-rag-evaluation-implementation.md`
 - `docs/19-rag-experiment-and-validation.md`
+- `docs/20-agent-evaluation-implementation.md`
+- `docs/21-agent-experiment-and-validation.md`
 - `docs/16-deployment-and-testing.md`
 - `docs/17-development-harness.md`

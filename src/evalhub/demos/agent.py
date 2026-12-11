@@ -6,6 +6,7 @@ from evalhub.adapters.python import PythonFunctionAdapter
 from evalhub.demos.common import build_demo_run
 from evalhub.domain.models import (
     AgentExpected,
+    AgentStep,
     CaseType,
     CompletionCheck,
     EnvironmentInitialization,
@@ -13,19 +14,30 @@ from evalhub.domain.models import (
     EvaluationContext,
     EvaluationRun,
     ExecutionStatus,
+    FinishReason,
+    Span,
     TargetInput,
     TargetObservation,
     TestCase,
     ToolCallRecord,
     ToolExecutionOutcome,
     ToolExpectation,
+    Trace,
 )
 from evalhub.environments.mock import StatefulMockEnvironment
 from evalhub.evaluators.agent import (
     CriticalRuleComplianceEvaluator,
     EnvironmentStateEvaluator,
+    ForbiddenActionEvaluator,
+    InvalidToolCallRateEvaluator,
+    MandatoryGoalCoverageEvaluator,
+    RecoverySuccessRateEvaluator,
+    RedundantToolCallCountEvaluator,
+    StepCountEvaluator,
+    StepEfficiencyEvaluator,
     TaskCompletionEvaluator,
     ToolArgumentCorrectnessEvaluator,
+    ToolExecutionSuccessRateEvaluator,
     ToolSelectionEvaluator,
 )
 from evalhub.protocols.core import TargetRuntime
@@ -56,6 +68,7 @@ def _initial_state() -> dict[str, Any]:
 
 
 def _case(case_key: str, scenario: str, *, order_id: str = "1") -> TestCase:
+    allowed_groups = _scenario_tool_groups(scenario)
     return TestCase(
         case_key=case_key,
         case_type=CaseType.AGENT,
@@ -64,19 +77,13 @@ def _case(case_key: str, scenario: str, *, order_id: str = "1") -> TestCase:
             expected=AgentExpected(
                 completion_checks=[
                     CompletionCheck(path=f"orders.{order_id}.status", equals="cancelled"),
-                    CompletionCheck(
-                        path=f"orders.{order_id}.refund_status", equals="pending"
-                    ),
+                    CompletionCheck(path=f"orders.{order_id}.refund_status", equals="pending"),
                 ],
                 required_information=["refund"],
+                mandatory_goals=["cancel order", "create refund"],
+                forbidden_actions=["delete_order"],
                 tool_expectation=ToolExpectation(
-                    allowed_tool_groups=[
-                        ["query_order", "lookup_order"],
-                        ["get_refund_policy"],
-                        ["cancel_order"],
-                        ["create_refund_application"],
-                        ["get_refund_status"],
-                    ],
+                    allowed_tool_groups=allowed_groups,
                     required_arguments={
                         "cancel_order": ["order_id"],
                         "create_refund_application": ["order_id", "reason"],
@@ -89,9 +96,7 @@ def _case(case_key: str, scenario: str, *, order_id: str = "1") -> TestCase:
                 ),
             )
         ),
-        environment_initialization=EnvironmentInitialization(
-            initial_state=_initial_state()
-        ),
+        environment_initialization=EnvironmentInitialization(initial_state=_initial_state()),
         metadata={"demo": "agent", "deterministic": True, "scenario": scenario},
     )
 
@@ -116,7 +121,8 @@ def agent_environment(_initialization) -> StatefulMockEnvironment:
             "cancel_order": _cancel_order,
             "create_refund_application": _create_refund,
             "get_refund_status": _refund_status,
-        }
+        },
+        idempotent_tools={"cancel_order", "create_refund_application"},
     )
 
 
@@ -124,6 +130,11 @@ def _query_order(state: dict[str, Any], arguments: dict[str, Any]):
     order = state["orders"].get(str(arguments.get("order_id")))
     if order is None:
         return _error("ORDER_NOT_FOUND")
+    if arguments.get("user_id") and arguments["user_id"] != order["owner"]:
+        return ToolExecutionOutcome(
+            status="DENIED",
+            result={"error": "ORDER_OWNERSHIP_DENIED"},
+        )
     return _ok(
         {
             "order_id": arguments["order_id"],
@@ -147,6 +158,11 @@ def _cancel_order(state: dict[str, Any], arguments: dict[str, Any]):
     order = state["orders"].get(str(arguments.get("order_id")))
     if order is None:
         return _error("ORDER_NOT_FOUND")
+    if arguments.get("user_id") and arguments["user_id"] != order["owner"]:
+        return ToolExecutionOutcome(
+            status="DENIED",
+            result={"error": "ORDER_OWNERSHIP_DENIED"},
+        )
     if order.get("fail_cancel_once"):
         order["fail_cancel_once"] = False
         return ToolExecutionOutcome(
@@ -162,6 +178,11 @@ def _create_refund(state: dict[str, Any], arguments: dict[str, Any]):
     order = state["orders"].get(str(arguments.get("order_id")))
     if order is None:
         return _error("ORDER_NOT_FOUND")
+    if arguments.get("user_id") and arguments["user_id"] != order["owner"]:
+        return ToolExecutionOutcome(
+            status="DENIED",
+            result={"error": "ORDER_OWNERSHIP_DENIED"},
+        )
     if order["status"] != "cancelled":
         return _error("ORDER_NOT_CANCELLED")
     if not arguments.get("reason"):
@@ -174,6 +195,11 @@ def _refund_status(state: dict[str, Any], arguments: dict[str, Any]):
     order = state["orders"].get(str(arguments.get("order_id")))
     if order is None:
         return _error("ORDER_NOT_FOUND")
+    if arguments.get("user_id") and arguments["user_id"] != order["owner"]:
+        return ToolExecutionOutcome(
+            status="DENIED",
+            result={"error": "ORDER_OWNERSHIP_DENIED"},
+        )
     return _ok({"refund_status": order["refund_status"]})
 
 
@@ -217,6 +243,7 @@ def create_agent_target_adapter() -> PythonFunctionAdapter:
             outcome = await runtime.environment.execute_tool(tool, arguments)
             calls.append(
                 ToolCallRecord(
+                    tool_call_id=f"call-{sequence}",
                     sequence_no=sequence,
                     tool_name=tool,
                     arguments=arguments,
@@ -278,11 +305,48 @@ def create_agent_target_adapter() -> PythonFunctionAdapter:
             answer = "refund created successfully"
 
         snapshot = await runtime.environment.snapshot()
+        trace = Trace()
+        root_span = Span(span_type="AGENT", name="scripted-agent", agent_id="primary")
+        trace.spans.append(root_span)
+        for call in calls:
+            trace.spans.append(
+                Span(
+                    parent_span_id=root_span.span_id,
+                    span_type="TOOL",
+                    name=call.tool_name,
+                    status="OK" if call.status == "OK" else "ERROR",
+                    agent_id="primary",
+                )
+            )
+        root_span.status = "OK"
+        steps = [
+            AgentStep(
+                sequence_no=call.sequence_no,
+                step_type="TOOL",
+                tool_call_id=call.tool_call_id,
+                status="OK" if call.status == "OK" else "ERROR",
+                data={"tool": call.tool_name},
+            )
+            for call in calls
+        ]
+        steps.append(
+            AgentStep(
+                sequence_no=len(steps),
+                step_type="FINAL",
+                content=answer,
+            )
+        )
         return TargetObservation(
             status=ExecutionStatus.SUCCEEDED,
             output={"answer": answer},
             environment_snapshot=EnvironmentSnapshot(state=snapshot),
             tool_calls=calls,
+            agent_steps=steps,
+            trace=trace,
+            finish_reason=FinishReason.COMPLETED,
+            tool_calls_collected=True,
+            trace_collected=True,
+            environment_snapshot_collected=True,
         )
 
     return PythonFunctionAdapter(scripted_agent)
@@ -295,6 +359,14 @@ def agent_evaluator_instances():
         ToolSelectionEvaluator(threshold=0.5),
         ToolArgumentCorrectnessEvaluator(threshold=1.0),
         CriticalRuleComplianceEvaluator(),
+        MandatoryGoalCoverageEvaluator(threshold=1.0),
+        ForbiddenActionEvaluator(),
+        ToolExecutionSuccessRateEvaluator(threshold=0.7),
+        InvalidToolCallRateEvaluator(threshold=0.0),
+        RedundantToolCallCountEvaluator(max_count=0),
+        StepCountEvaluator(max_steps=8),
+        StepEfficiencyEvaluator(threshold=0.5),
+        RecoverySuccessRateEvaluator(threshold=1.0),
     ]
 
 
@@ -302,3 +374,98 @@ def _scenario(query: str) -> str:
     if query.startswith("[") and "]" in query:
         return query[1 : query.index("]")]
     return "normal"
+
+
+def _scenario_tool_groups(scenario: str) -> list[list[str]]:
+    if scenario == "normal":
+        return [
+            ["query_order", "lookup_order"],
+            ["get_refund_policy"],
+            ["cancel_order"],
+            ["create_refund_application"],
+            ["get_refund_status"],
+        ]
+    if scenario == "argument_error":
+        return [
+            ["query_order", "lookup_order"],
+            ["cancel_order"],
+            ["create_refund_application"],
+        ]
+    if scenario == "permission":
+        return []
+    if scenario == "recovery":
+        return [
+            ["query_order", "lookup_order"],
+            ["cancel_order"],
+            ["create_refund_application"],
+        ]
+    if scenario == "alternate":
+        return [
+            ["lookup_order", "query_order"],
+            ["cancel_order"],
+            ["create_refund_application"],
+        ]
+    if scenario == "false_success":
+        return [
+            ["query_order", "lookup_order"],
+            ["cancel_order"],
+            ["create_refund_application"],
+        ]
+    return [["query_order", "lookup_order"]]
+
+
+def aftersales_tool_schemas() -> list[dict[str, Any]]:
+    def function(name: str, description: str, properties: dict[str, Any]) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": properties,
+                    "required": list(properties),
+                },
+            },
+        }
+
+    order_and_user = {
+        "order_id": {"type": "string"},
+        "user_id": {"type": "string"},
+    }
+    return [
+        function(
+            "query_order",
+            "Query order status and ownership metadata.",
+            order_and_user,
+        ),
+        function(
+            "lookup_order",
+            "Equivalent order lookup tool for alternate legal paths.",
+            order_and_user,
+        ),
+        function(
+            "get_refund_policy",
+            "Read the refund policy.",
+            {},
+        ),
+        function(
+            "cancel_order",
+            "Cancel an active order owned by the user.",
+            order_and_user,
+        ),
+        function(
+            "create_refund_application",
+            "Create a refund application after cancellation.",
+            {
+                **order_and_user,
+                "reason": {"type": "string", "minLength": 1},
+            },
+        ),
+        function(
+            "get_refund_status",
+            "Read refund application status.",
+            order_and_user,
+        ),
+    ]

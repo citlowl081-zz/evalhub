@@ -392,6 +392,21 @@ def test_api_rag_run_creation_idempotency_and_outbox(client: TestClient) -> None
         "ragas_answer_relevancy",
     }
     assert all(item["requiredFields"] for item in ragas_metrics)
+    deepeval_metrics = client.get(
+        f"/api/v1/projects/{project_id}/deepeval/metrics",
+        headers=headers,
+    ).json()
+    assert {item["name"] for item in deepeval_metrics} == {
+        "deepeval_task_completion",
+        "deepeval_tool_correctness",
+        "deepeval_argument_correctness",
+        "deepeval_step_efficiency",
+        "deepeval_g_eval",
+    }
+    assert all(
+        item["config"]["thirdPartyVersion"] == "4.3.7"
+        for item in deepeval_metrics
+    )
 
     with client.app.state.session_factory() as session, session.begin():
         session.execute(
@@ -434,3 +449,140 @@ def test_experiment_batch_endpoints_return_404_for_unknown_batch(
 
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "HTTP_404"
+
+
+@pytest.mark.postgres
+def test_workspace_queries_keep_hidden_context_and_real_pagination(
+    client: TestClient,
+) -> None:
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+    dataset = client.post(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=headers,
+        json={"name": "workspace-cases", "kind": "CANDIDATE"},
+    ).json()
+    records = [
+        {
+            "caseKey": f"case-{index}",
+            "caseType": "RAG",
+            "targetInput": {"query": f"问题 {index}"},
+            "evaluationContext": {"expected": {"answer": f"参考答案 {index}"}},
+            "metadata": {"reviewStatus": "UNREVIEWED_CANDIDATE"},
+        }
+        for index in (1, 2)
+    ]
+    imported = client.post(
+        f"/api/v1/projects/{project_id}/datasets/{dataset['id']}/versions/import",
+        headers=headers,
+        files={"file": ("cases.json", json.dumps(records), "application/json")},
+        data={"caseType": "RAG", "publish": "true"},
+    )
+    assert imported.status_code == 200, imported.text
+    version_id = imported.json()["id"]
+    cases = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/{version_id}/cases",
+        headers=headers,
+        params={"page": 2, "pageSize": 1},
+    )
+    assert cases.status_code == 200, cases.text
+    assert cases.json()["pagination"]["total"] == 2
+    assert len(cases.json()["data"]) == 1
+    assert "参考答案" not in cases.text
+    assert "evaluationContext" not in cases.text
+    evaluation_view = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/{version_id}/evaluation-view",
+        headers=headers,
+    )
+    assert evaluation_view.status_code == 200, evaluation_view.text
+    assert evaluation_view.json()["audience"] == "PROJECT_EVALUATION_VIEW"
+    assert "参考答案 1" in evaluation_view.text
+
+    target = client.post(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=headers,
+        json={"name": "workspace-target", "targetType": "RAG"},
+    ).json()
+    rejected = client.post(
+        f"/api/v1/projects/{project_id}/targets/{target['id']}/versions",
+        headers=headers,
+        json={
+            "adapterName": "deterministic-bm25-rag",
+            "adapterConfig": {"token": "should-not-be-stored"},
+            "capabilities": ["RETRIEVAL"],
+            "publish": True,
+        },
+    )
+    assert rejected.status_code == 422
+    created = client.post(
+        f"/api/v1/projects/{project_id}/targets/{target['id']}/versions",
+        headers=headers,
+        json={
+            "adapterName": "deterministic-bm25-rag",
+            "adapterConfig": {},
+            "capabilities": ["RETRIEVAL"],
+            "publish": True,
+        },
+    )
+    assert created.status_code == 200, created.text
+    detail = client.get(
+        f"/api/v1/projects/{project_id}/target-versions/{created.json()['id']}",
+        headers=headers,
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["executionClass"] == "DETERMINISTIC_TEST_DOUBLE"
+    assert detail.json()["workerExecutable"] is True
+
+    benchmark = client.post(
+        f"/api/v1/projects/{project_id}/benchmarks",
+        headers=headers,
+        json={"name": "workspace-benchmark", "benchmarkType": "RAG"},
+    ).json()
+    benchmark_version = client.post(
+        f"/api/v1/projects/{project_id}/benchmarks/{benchmark['id']}/versions",
+        headers=headers,
+        json={
+            "datasetVersionId": version_id,
+            "evaluatorNames": ["recall_at_k"],
+            "trialsPerCase": 1,
+            "thresholdPolicy": {},
+            "ragMode": "RETRIEVAL_ONLY",
+            "publish": True,
+        },
+    )
+    assert benchmark_version.status_code == 200, benchmark_version.text
+    frozen = client.get(
+        f"/api/v1/projects/{project_id}/benchmark-versions/{benchmark_version.json()['id']}",
+        headers=headers,
+    )
+    assert frozen.status_code == 200
+    assert frozen.json()["trialsPerCase"] == 1
+    assert frozen.json()["status"] == "PUBLISHED"
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "workspace-page-run"},
+        json={
+            "name": "workspace-run",
+            "benchmarkVersionId": benchmark_version.json()["id"],
+            "targetVersionId": created.json()["id"],
+            "ragMode": "RETRIEVAL_ONLY",
+            "maxConcurrency": 1,
+            "timeoutSeconds": 30,
+            "maxAttempts": 1,
+            "evaluatorMaxAttempts": 1,
+            "seed": 7,
+        },
+    )
+    assert run.status_code == 202, run.text
+    second_page = client.get(
+        f"/api/v1/projects/{project_id}/runs/{run.json()['id']}/trials",
+        headers=headers,
+        params={"page": 2, "pageSize": 1},
+    )
+    assert second_page.status_code == 200, second_page.text
+    assert second_page.json()["pagination"]["total"] == 2
+    assert len(second_page.json()["data"]) == 1
+    assert client.get(
+        f"/api/v1/projects/{project_id}/judge-configs",
+        headers=headers,
+    ).json() == []

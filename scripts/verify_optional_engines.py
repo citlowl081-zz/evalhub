@@ -21,7 +21,14 @@ async def verify_ragas() -> dict:
 
 
 def verify_deepeval() -> dict:
-    from deepeval.metrics import ExactMatchMetric
+    from deepeval.metrics import (
+        ArgumentCorrectnessMetric,
+        ExactMatchMetric,
+        GEval,
+        StepEfficiencyMetric,
+        TaskCompletionMetric,
+        ToolCorrectnessMetric,
+    )
     from deepeval.test_case import LLMTestCase
 
     metric = ExactMatchMetric(threshold=0.5)
@@ -39,6 +46,13 @@ def verify_deepeval() -> dict:
         "metric": metric.__name__,
         "score": metric.score,
         "success": metric.success,
+        "agentMetrics": [
+            TaskCompletionMetric.__name__,
+            ToolCorrectnessMetric.__name__,
+            ArgumentCorrectnessMetric.__name__,
+            StepEfficiencyMetric.__name__,
+            GEval.__name__,
+        ],
     }
 
 

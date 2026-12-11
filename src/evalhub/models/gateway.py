@@ -86,6 +86,26 @@ class OpenAICompatibleGateway:
                     "results": len(results),
                     "model": self.config.model_id,
                 }
+            if self.config.purpose == ModelProviderPurpose.TARGET:
+                response = await self.chat(
+                    [
+                        {
+                            "role": "user",
+                            "content": "Reply with one short sentence.",
+                        }
+                    ],
+                    max_tokens=32,
+                )
+                if not response["content"]:
+                    raise ModelGatewayError(
+                        "MODEL_EMPTY_RESPONSE",
+                        "target chat connection test returned empty content",
+                    )
+                return {
+                    "status": "PASSED",
+                    "model": self.config.model_id,
+                    "usage": response["usage"].model_dump(mode="json"),
+                }
             response = await self.chat(
                 [
                     {
@@ -128,11 +148,13 @@ class OpenAICompatibleGateway:
 
     async def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         response_schema: dict[str, Any] | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.config.purpose not in {
             ModelProviderPurpose.JUDGE,
@@ -150,34 +172,41 @@ class OpenAICompatibleGateway:
         body: dict[str, Any] = {
             "model": self.config.model_id,
             "messages": messages,
-            "temperature": (
-                self.config.temperature if temperature is None else temperature
-            ),
-            "max_tokens": (
-                self.config.max_tokens if max_tokens is None else max_tokens
-            ),
+            "temperature": (self.config.temperature if temperature is None else temperature),
+            "max_tokens": (self.config.max_tokens if max_tokens is None else max_tokens),
             **self._extra_request_params(),
         }
         body = {key: value for key, value in body.items() if value is not None}
         if response_schema:
             body["response_format"] = {"type": "json_object"}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = tool_choice or "auto"
         started = time.monotonic()
         payload = await self._post_json("/chat/completions", body)
         latency_ms = int((time.monotonic() - started) * 1000)
         try:
-            content = payload["choices"][0]["message"]["content"]
+            message = payload["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelGatewayError(
                 "MODEL_RESPONSE_SHAPE",
                 "chat response did not match OpenAI-compatible shape",
             ) from exc
+        content = message.get("content")
+        parsed_tool_calls = _parse_tool_calls(message.get("tool_calls") or [])
         usage_payload = payload.get("usage", {})
         usage = Usage(
             input_tokens=int(usage_payload.get("prompt_tokens", 0) or 0),
             output_tokens=int(usage_payload.get("completion_tokens", 0) or 0),
             latency_ms=latency_ms,
         )
-        return {"content": content, "usage": usage, "raw": payload}
+        return {
+            "content": None if content is None else str(content),
+            "message": message,
+            "tool_calls": parsed_tool_calls,
+            "usage": usage,
+            "raw": payload,
+        }
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -208,9 +237,7 @@ class OpenAICompatibleGateway:
                 "MODEL_EMBEDDING_SHAPE",
                 "embedding response did not match OpenAI-compatible shape",
             ) from exc
-        if len(vectors) != len(texts) or any(
-            not isinstance(vector, list) for vector in vectors
-        ):
+        if len(vectors) != len(texts) or any(not isinstance(vector, list) for vector in vectors):
             raise ModelGatewayError(
                 "MODEL_EMBEDDING_SHAPE",
                 "embedding response vector count or shape is invalid",
@@ -355,9 +382,47 @@ class OpenAICompatibleReranker:
                     "MODEL_RERANK_SHAPE",
                     "rerank result index is out of range",
                 )
-            ordered.append(
-                items[index].model_copy(
-                    update={"rank": rank, "score": score}
-                )
-            )
+            ordered.append(items[index].model_copy(update={"rank": rank, "score": score}))
         return ordered
+
+
+def _parse_tool_calls(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ModelGatewayError(
+            "MODEL_TOOL_CALL_SHAPE",
+            "chat tool_calls must be a list",
+        )
+    parsed = []
+    for item in value:
+        try:
+            call_id = str(item["id"])
+            function = item["function"]
+            name = str(function["name"])
+            raw_arguments = function.get("arguments", "{}")
+        except (KeyError, TypeError) as exc:
+            raise ModelGatewayError(
+                "MODEL_TOOL_CALL_SHAPE",
+                "chat tool call did not match OpenAI-compatible shape",
+            ) from exc
+        try:
+            arguments = (
+                jsonlib.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+            )
+        except jsonlib.JSONDecodeError as exc:
+            raise ModelGatewayError(
+                "MODEL_TOOL_CALL_ARGUMENTS",
+                "chat tool call arguments are not valid JSON",
+            ) from exc
+        if not isinstance(arguments, dict):
+            raise ModelGatewayError(
+                "MODEL_TOOL_CALL_ARGUMENTS",
+                "chat tool call arguments must be a JSON object",
+            )
+        parsed.append(
+            {
+                "id": call_id,
+                "name": name,
+                "arguments": arguments,
+            }
+        )
+    return parsed

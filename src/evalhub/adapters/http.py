@@ -9,9 +9,15 @@ from urllib.parse import urlparse
 import httpx
 
 from evalhub.domain.models import (
+    AgentStep,
+    ChatMessage,
+    EnvironmentSnapshot,
     ErrorClass,
     ErrorInfo,
     ExecutionStatus,
+    FinishReason,
+    HandoffRecord,
+    LLMCallRecord,
     RetrievalItem,
     RetrievalObservation,
     TargetObservation,
@@ -189,18 +195,10 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
                 fields = mapping["retrieval"]
                 retrieval = RetrievalObservation(
                     items=_retrieval_items(payload, fields.get("items")),
-                    initial_items=_retrieval_items(
-                        payload, fields.get("initialItems")
-                    ),
-                    fused_items=_retrieval_items(
-                        payload, fields.get("fusedItems")
-                    ),
-                    reranked_items=_retrieval_items(
-                        payload, fields.get("rerankedItems")
-                    ),
-                    final_context_items=_retrieval_items(
-                        payload, fields.get("finalContextItems")
-                    ),
+                    initial_items=_retrieval_items(payload, fields.get("initialItems")),
+                    fused_items=_retrieval_items(payload, fields.get("fusedItems")),
+                    reranked_items=_retrieval_items(payload, fields.get("rerankedItems")),
+                    final_context_items=_retrieval_items(payload, fields.get("finalContextItems")),
                     actual_generation_contexts=list(
                         _get_path(
                             payload,
@@ -218,22 +216,58 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_RETRIEVAL_MAPPING", str(exc))
     tool_calls = []
-    if mapping.get("tool_calls"):
+    tool_calls_path = mapping.get("toolCalls") or mapping.get("tool_calls")
+    if tool_calls_path:
         try:
             tool_calls = [
                 ToolCallRecord.model_validate(item)
-                for item in (_get_path(payload, mapping["tool_calls"]) or [])
+                for item in (_get_path(payload, tool_calls_path) or [])
             ]
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_TOOL_MAPPING", str(exc))
+    tool_calls_collected = True if tool_calls_path else None
+    llm_calls = []
+    if mapping.get("llmCalls"):
+        try:
+            llm_calls = [
+                LLMCallRecord.model_validate(item)
+                for item in (_get_path(payload, mapping["llmCalls"]) or [])
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return _target_error("HTTP_LLM_MAPPING", str(exc))
+    agent_steps = []
+    if mapping.get("agentSteps"):
+        try:
+            agent_steps = [
+                AgentStep.model_validate(item)
+                for item in (_get_path(payload, mapping["agentSteps"]) or [])
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return _target_error("HTTP_AGENT_STEP_MAPPING", str(exc))
+    handoffs = []
+    if mapping.get("handoffs"):
+        try:
+            handoffs = [
+                HandoffRecord.model_validate(item)
+                for item in (_get_path(payload, mapping["handoffs"]) or [])
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return _target_error("HTTP_HANDOFF_MAPPING", str(exc))
+    messages = []
+    if mapping.get("messages"):
+        try:
+            messages = [
+                ChatMessage.model_validate(item)
+                for item in (_get_path(payload, mapping["messages"]) or [])
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return _target_error("HTTP_MESSAGE_MAPPING", str(exc))
     usage = Usage()
     if mapping.get("usage"):
         usage = Usage.model_validate(_get_path(payload, mapping["usage"]) or {})
     if mapping.get("latencyMs"):
         usage = usage.model_copy(
-            update={
-                "latency_ms": int(_get_path(payload, mapping["latencyMs"]) or 0)
-            }
+            update={"latency_ms": int(_get_path(payload, mapping["latencyMs"]) or 0)}
         )
     trace = None
     if mapping.get("trace"):
@@ -246,23 +280,74 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
             external_trace_id=str(_get_path(payload, mapping["traceId"])),
             trace_schema="CUSTOM",
         )
+    trace_collected = True if mapping.get("trace") or mapping.get("traceId") else None
+    try:
+        initial_snapshot = _environment_snapshot(
+            payload,
+            mapping.get("initialEnvironmentSnapshot"),
+        )
+        terminal_snapshot = _environment_snapshot(
+            payload,
+            mapping.get("environmentSnapshot"),
+        )
+    except (TypeError, ValueError) as exc:
+        return _target_error("HTTP_ENVIRONMENT_MAPPING", str(exc))
+    environment_collected = (
+        True
+        if mapping.get("environmentSnapshot") or mapping.get("initialEnvironmentSnapshot")
+        else None
+    )
+    finish_reason = None
+    if mapping.get("finishReason"):
+        raw_finish_reason = _get_path(payload, mapping["finishReason"])
+        if raw_finish_reason:
+            try:
+                finish_reason = FinishReason(raw_finish_reason)
+            except ValueError as exc:
+                return _target_error("HTTP_FINISH_REASON_MAPPING", str(exc))
     return TargetObservation(
         status=ExecutionStatus.SUCCEEDED,
         output=output or None,
+        messages=messages,
         retrieval=retrieval,
         tool_calls=tool_calls,
+        llm_calls=llm_calls,
+        agent_steps=agent_steps,
+        handoffs=handoffs,
+        initial_environment_snapshot=initial_snapshot,
+        environment_snapshot=terminal_snapshot,
+        environment_state_diff=(
+            _get_path(payload, mapping["stateDiff"]) or {} if mapping.get("stateDiff") else {}
+        ),
         trace=trace,
         usage=usage,
+        finish_reason=finish_reason,
+        tool_calls_collected=tool_calls_collected,
+        trace_collected=trace_collected,
+        environment_snapshot_collected=environment_collected,
     )
 
 
 def _retrieval_items(payload: dict[str, Any], path: str | None) -> list[RetrievalItem]:
     if not path:
         return []
-    return [
-        RetrievalItem.model_validate(item)
-        for item in (_get_path(payload, path) or [])
-    ]
+    return [RetrievalItem.model_validate(item) for item in (_get_path(payload, path) or [])]
+
+
+def _environment_snapshot(
+    payload: dict[str, Any],
+    path: str | None,
+) -> EnvironmentSnapshot | None:
+    if not path:
+        return None
+    value = _get_path(payload, path)
+    if value is None:
+        return None
+    if isinstance(value, dict) and "state" in value:
+        return EnvironmentSnapshot.model_validate(value)
+    if not isinstance(value, dict):
+        raise ValueError("environment snapshot mapping must resolve to an object")
+    return EnvironmentSnapshot(state=value)
 
 
 def _get_path(data: Any, path: str) -> Any:
@@ -291,9 +376,6 @@ def _target_error(code: str, message: str) -> TargetObservation:
 
 def _resolve(host: str, port: int) -> set[str]:
     try:
-        return {
-            item[4][0]
-            for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        }
+        return {item[4][0] for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
     except socket.gaierror as exc:
         raise ValueError(f"host {host!r} could not be resolved") from exc

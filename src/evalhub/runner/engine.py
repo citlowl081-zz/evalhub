@@ -137,6 +137,7 @@ class EvaluationRunner:
                 self.repository.complete_claim(claim, claim.trial)
                 return claim.trial
             case = self._find_case(claim.trial)
+            initial_snapshot: EnvironmentSnapshot | None = None
             if case.environment_initialization is not None:
                 if self.environment_factory is None:
                     raise RuntimeError("agent case requires an environment_factory")
@@ -148,6 +149,7 @@ class EvaluationRunner:
                         "faultInjection": case.environment_initialization.fault_injection,
                     }
                 )
+                initial_snapshot = EnvironmentSnapshot(state=await environment.snapshot())
 
             target_version = self.repository.get_target(
                 self.repository.get_run(claim.trial.run_id).spec.target_version_id
@@ -171,13 +173,22 @@ class EvaluationRunner:
             )
             observation = await self._execute_target_with_timeout(request, runtime)
             if environment is not None:
+                terminal_snapshot = EnvironmentSnapshot(state=await environment.snapshot())
                 observation = observation.model_copy(
                     update={
-                        "environment_snapshot": EnvironmentSnapshot(
-                            state=await environment.snapshot()
-                        )
+                        "initial_environment_snapshot": initial_snapshot,
+                        "environment_snapshot": terminal_snapshot,
+                        "environment_state_diff": _state_diff(
+                            initial_snapshot.state if initial_snapshot else {},
+                            terminal_snapshot.state,
+                        ),
+                        "environment_snapshot_collected": True,
                     }
                 )
+            if observation.tool_calls:
+                observation = observation.model_copy(update={"tool_calls_collected": True})
+            if observation.trace is not None:
+                observation = observation.model_copy(update={"trace_collected": True})
             run = self.repository.get_run(claim.trial.run_id)
             if (
                 observation.error is not None
@@ -373,9 +384,7 @@ class EvaluationRunner:
         run = self.repository.get_run(trial.run_id)
         benchmark = self.repository.get_benchmark(run.spec.benchmark_version_id)
         case = self._find_case(trial)
-        selected_ids = list(
-            dict.fromkeys(evaluator_version_ids or run.spec.evaluator_version_ids)
-        )
+        selected_ids = list(dict.fromkeys(evaluator_version_ids or run.spec.evaluator_version_ids))
         batch = existing_batch or EvaluationBatch(
             execution_result_id=execution.id,
             trial_id=trial.id,
@@ -389,9 +398,7 @@ class EvaluationRunner:
             batch = self.repository.start_evaluation_batch(batch)
         results: list[EvaluationResult] = []
         existing_results = self.repository.list_results(batch.id)
-        results_by_evaluator = {
-            result.evaluator_version_id: result for result in existing_results
-        }
+        results_by_evaluator = {result.evaluator_version_id: result for result in existing_results}
         for evaluator_id in selected_ids:
             if evaluator_id in results_by_evaluator:
                 results.append(results_by_evaluator[evaluator_id])
@@ -403,9 +410,7 @@ class EvaluationRunner:
                     "EVALUATOR_NOT_REGISTERED",
                     f"evaluator {evaluator_id!r} is not registered",
                 )
-                results.append(
-                    _to_result(batch, execution, evaluator_id, output, None, None)
-                )
+                results.append(_to_result(batch, execution, evaluator_id, output, None, None))
                 continue
             if not evaluator.applies_to(case):
                 output = EvaluatorOutput(
@@ -551,9 +556,7 @@ class EvaluationRunner:
             return target_input
         if not target_version.adapter_config.get("allow_gold_context_injection", False):
             raise ValueError("context injection requires explicit allow_gold_context_injection")
-        contexts = list(
-            target_version.adapter_config.get("injected_contexts", [])
-        )
+        contexts = list(target_version.adapter_config.get("injected_contexts", []))
         if (
             target_version.adapter_config.get("context_source") == "case_gold"
             and case is not None
@@ -609,11 +612,7 @@ class EvaluationRunner:
             for execution in executions
             for batch in self.repository.list_batches(execution.id)
         ]
-        results = [
-            result
-            for batch in batches
-            for result in self.repository.list_results(batch.id)
-        ]
+        results = [result for batch in batches for result in self.repository.list_results(batch.id)]
         summary = self.aggregator.aggregate(
             run=run,
             trials=trials,
@@ -679,9 +678,7 @@ def _apply_threshold_policy(
     value = output.score.value.numeric
     passed = value >= float(threshold) if higher_is_better else value <= float(threshold)
     status = MetricStatus.PASSED if passed else MetricStatus.FAILED
-    score = output.score.model_copy(
-        update={"threshold": float(threshold), "status": status}
-    )
+    score = output.score.model_copy(update={"threshold": float(threshold), "status": status})
     return output.model_copy(update={"status": status, "score": score})
 
 
@@ -689,7 +686,11 @@ def _judge_config_id_for_evaluator(
     evaluator: Evaluator,
     run: EvaluationRun,
 ) -> str | None:
-    if evaluator.name == "rubric_judge" or evaluator.name.startswith("ragas_"):
+    if (
+        evaluator.name == "rubric_judge"
+        or evaluator.name.startswith("ragas_")
+        or evaluator.name.startswith("deepeval_")
+    ):
         return run.spec.judge_config_version_ids[0] if run.spec.judge_config_version_ids else None
     return evaluator.version.judge_config_version_id
 
@@ -719,3 +720,21 @@ def _trial_status_for_results(results: list[EvaluationResult]) -> TrialStatus:
     ):
         return TrialStatus.INCOMPLETE
     return TrialStatus.COMPLETED
+
+
+def _state_diff(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    prefix: str = "",
+) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    for key in sorted(before.keys() | after.keys()):
+        path = f"{prefix}.{key}" if prefix else key
+        left = before.get(key, "<missing>")
+        right = after.get(key, "<missing>")
+        if isinstance(left, dict) and isinstance(right, dict):
+            changes.update(_state_diff(left, right, prefix=path))
+        elif left != right:
+            changes[path] = {"before": left, "after": right}
+    return changes

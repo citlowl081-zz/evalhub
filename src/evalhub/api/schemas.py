@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -123,6 +123,17 @@ class RagCompatibilityRequest(StrictModel):
     benchmarkVersionId: str
     targetVersionId: str
     ragMode: RagEvaluationMode | None = None
+    evaluatorVersionIds: list[str] | None = None
+    judgeConfigVersionIds: list[str] | None = None
+
+
+class WorkspaceBootstrapRequest(StrictModel):
+    kind: Literal["rag", "agent"]
+
+
+class AgentCompatibilityRequest(StrictModel):
+    benchmarkVersionId: str
+    targetVersionId: str
     evaluatorVersionIds: list[str] | None = None
     judgeConfigVersionIds: list[str] | None = None
 

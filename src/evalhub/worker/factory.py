@@ -17,6 +17,10 @@ from evalhub.demos.agent import (
     agent_evaluator_instances,
     create_agent_target_adapter,
 )
+from evalhub.demos.llm_agent import (
+    ToolCallingAgentAdapter,
+    ToolCallingAgentConfig,
+)
 from evalhub.demos.rag import create_rag_target_adapter, rag_evaluator_instances
 from evalhub.domain.models import (
     CaseType,
@@ -27,11 +31,20 @@ from evalhub.domain.models import (
 from evalhub.evaluators.agent import (
     CriticalRuleComplianceEvaluator,
     EnvironmentStateEvaluator,
+    ForbiddenActionEvaluator,
+    InvalidToolCallRateEvaluator,
+    MandatoryGoalCoverageEvaluator,
+    RecoverySuccessRateEvaluator,
+    RedundantToolCallCountEvaluator,
+    StepCountEvaluator,
+    StepEfficiencyEvaluator,
     TaskCompletionEvaluator,
     ToolArgumentCorrectnessEvaluator,
+    ToolExecutionSuccessRateEvaluator,
     ToolSelectionEvaluator,
 )
 from evalhub.evaluators.common import ExactMatchEvaluator, JSONSchemaEvaluator
+from evalhub.evaluators.deepeval_adapter import DeepEvalEvaluatorAdapter
 from evalhub.evaluators.judge_backed import RubricJudgeEvaluator
 from evalhub.evaluators.rag import (
     CitationAccuracyEvaluator,
@@ -174,6 +187,64 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
             {},
         ),
         (
+            "mandatory_goal_coverage",
+            {CaseType.AGENT},
+            {
+                "execution.output",
+                "execution.toolCalls",
+                "execution.agentSteps",
+                "case.evaluationContext.expected.mandatoryGoals",
+            },
+            {"threshold": 1.0},
+        ),
+        (
+            "forbidden_action",
+            {CaseType.AGENT},
+            {
+                "execution.output",
+                "execution.toolCalls",
+                "execution.agentSteps",
+                "case.evaluationContext.expected.forbiddenActions",
+            },
+            {},
+        ),
+        (
+            "tool_execution_success_rate",
+            {CaseType.AGENT},
+            {"execution.toolCalls"},
+            {"threshold": 0.7},
+        ),
+        (
+            "invalid_tool_call_rate",
+            {CaseType.AGENT},
+            {"execution.toolCalls"},
+            {"threshold": 0.0},
+        ),
+        (
+            "redundant_tool_call_count",
+            {CaseType.AGENT},
+            {"execution.toolCalls"},
+            {"max_count": 0},
+        ),
+        (
+            "step_count",
+            {CaseType.AGENT},
+            {"execution.agentSteps"},
+            {"max_steps": 8},
+        ),
+        (
+            "step_efficiency",
+            {CaseType.AGENT},
+            {"execution.agentSteps", "execution.toolCalls"},
+            {"threshold": 0.5},
+        ),
+        (
+            "recovery_success_rate",
+            {CaseType.AGENT},
+            {"execution.toolCalls"},
+            {"threshold": 1.0},
+        ),
+        (
             "exact_match",
             {CaseType.RAG, CaseType.AGENT, CaseType.LLM},
             {"execution.output", "case.evaluationContext.expected"},
@@ -247,6 +318,77 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "ragasVersion": "0.4.4",
                 "requiresLLM": True,
                 "requiresEmbedding": True,
+            },
+        ),
+        (
+            "deepeval_task_completion",
+            {CaseType.AGENT},
+            {
+                "execution.output.answer",
+                "execution.agentSteps",
+                "execution.trace",
+            },
+            {
+                "implementation": "deepeval",
+                "implementationVersion": "evalhub-deepeval-v1",
+                "thirdPartyVersion": "4.3.7",
+                "requiresLLM": True,
+                "threshold": 0.5,
+            },
+        ),
+        (
+            "deepeval_tool_correctness",
+            {CaseType.AGENT},
+            {
+                "execution.toolCalls",
+                "case.evaluationContext.expected.toolExpectation",
+            },
+            {
+                "implementation": "deepeval",
+                "implementationVersion": "evalhub-deepeval-v1",
+                "thirdPartyVersion": "4.3.7",
+                "requiresLLM": False,
+                "threshold": 1.0,
+            },
+        ),
+        (
+            "deepeval_argument_correctness",
+            {CaseType.AGENT},
+            {"execution.toolCalls"},
+            {
+                "implementation": "deepeval",
+                "implementationVersion": "evalhub-deepeval-v1",
+                "thirdPartyVersion": "4.3.7",
+                "requiresLLM": True,
+                "threshold": 1.0,
+            },
+        ),
+        (
+            "deepeval_step_efficiency",
+            {CaseType.AGENT},
+            {"execution.agentSteps", "execution.trace"},
+            {
+                "implementation": "deepeval",
+                "implementationVersion": "evalhub-deepeval-v1",
+                "thirdPartyVersion": "4.3.7",
+                "requiresLLM": True,
+                "threshold": 0.5,
+            },
+        ),
+        (
+            "deepeval_g_eval",
+            {CaseType.AGENT},
+            {
+                "execution.output",
+                "execution.agentSteps",
+                "case.evaluationContext.rubric",
+            },
+            {
+                "implementation": "deepeval",
+                "implementationVersion": "evalhub-deepeval-v1",
+                "thirdPartyVersion": "4.3.7",
+                "requiresLLM": True,
+                "threshold": 0.5,
             },
         ),
     ]
@@ -338,6 +480,22 @@ def _build_evaluator(
         return ToolArgumentCorrectnessEvaluator(**config)
     if name == "critical_rule_compliance":
         return CriticalRuleComplianceEvaluator(**config)
+    if name == "mandatory_goal_coverage":
+        return MandatoryGoalCoverageEvaluator(**config)
+    if name == "forbidden_action":
+        return ForbiddenActionEvaluator()
+    if name == "tool_execution_success_rate":
+        return ToolExecutionSuccessRateEvaluator(**config)
+    if name == "invalid_tool_call_rate":
+        return InvalidToolCallRateEvaluator(**config)
+    if name == "redundant_tool_call_count":
+        return RedundantToolCallCountEvaluator(**config)
+    if name == "step_count":
+        return StepCountEvaluator(**config)
+    if name == "step_efficiency":
+        return StepEfficiencyEvaluator(**config)
+    if name == "recovery_success_rate":
+        return RecoverySuccessRateEvaluator(**config)
     if name == "exact_match":
         return ExactMatchEvaluator(**config)
     if name == "json_schema":
@@ -351,6 +509,15 @@ def _build_evaluator(
             version=version,
             runtime=ragas_runtime,
             threshold=config.get("threshold"),
+        )
+    if name.startswith("deepeval_"):
+        return DeepEvalEvaluatorAdapter(
+            evaluator_version_id=version.id,
+            metric_key=name,
+            threshold=config.get("threshold"),
+            judge_model=judge_config.model if judge_config is not None else None,
+            criteria=config.get("criteria"),
+            evaluation_steps=config.get("evaluationSteps"),
         )
     raise ValueError(f"unknown builtin evaluator {name!r}")
 
@@ -366,8 +533,7 @@ def create_worker_runner(
     target_version = repository.get_target(run.spec.target_version_id)
     secret_resolver = EnvSecretResolver()
     evaluator_versions = [
-        repository.get_evaluator(evaluator_id)
-        for evaluator_id in run.spec.evaluator_version_ids
+        repository.get_evaluator(evaluator_id) for evaluator_id in run.spec.evaluator_version_ids
     ]
     judge_config = (
         repository.get_judge_config(run.spec.judge_config_version_ids[0])
@@ -387,6 +553,32 @@ def create_worker_runner(
         evaluator_instances = rag_evaluator_instances()
     elif target_version.adapter_name == "scripted-agent":
         adapter = create_agent_target_adapter()
+        evaluator_instances = agent_evaluator_instances()
+        environment_factory = agent_environment
+    elif target_version.adapter_name == "openai-compatible-agent":
+        config = target_version.adapter_config
+        provider_id = config.get("target_provider_version_id") or config.get("provider_version_id")
+        if not provider_id:
+            raise ValueError("openai-compatible-agent requires target_provider_version_id")
+        provider_config = repository.get_model_provider_version(provider_id)
+        if provider_config.purpose != ModelProviderPurpose.TARGET:
+            raise ValueError("agent target provider purpose must be TARGET")
+        gateway = OpenAICompatibleGateway(
+            provider_config,
+            secret_resolver=secret_resolver,
+            global_allowed_hosts=app_settings.allowed_model_hosts,
+            allow_private_networks=app_settings.allow_private_targets,
+        )
+        adapter = ToolCallingAgentAdapter(
+            client=gateway,
+            config=ToolCallingAgentConfig(
+                max_steps=int(config.get("max_steps", 8)),
+                max_tool_calls=int(config.get("max_tool_calls", 12)),
+                token_budget=int(config.get("token_budget", 32000)),
+                temperature=config.get("temperature", 0),
+                max_output_tokens=config.get("max_output_tokens"),
+            ),
+        )
         evaluator_instances = agent_evaluator_instances()
         environment_factory = agent_environment
     elif target_version.adapter_name == "advanced-rag":
@@ -491,9 +683,7 @@ def _optional_model_component(
         return None
     config = repository.get_model_provider_version(provider_version_id)
     if config.purpose != purpose:
-        raise ValueError(
-            f"provider {provider_version_id} must have purpose {purpose.value}"
-        )
+        raise ValueError(f"provider {provider_version_id} must have purpose {purpose.value}")
     gateway = OpenAICompatibleGateway(
         config,
         secret_resolver=secret_resolver,
@@ -511,31 +701,36 @@ def _create_ragas_runtime(
     app_settings: Settings,
 ) -> RagasRuntime | None:
     evaluators = [
-        repository.get_evaluator(evaluator_id)
-        for evaluator_id in run.spec.evaluator_version_ids
+        repository.get_evaluator(evaluator_id) for evaluator_id in run.spec.evaluator_version_ids
     ]
     if not any(item.name.startswith("ragas_") for item in evaluators):
         return None
     if not run.spec.judge_config_version_ids:
         return None
-    judge_config = repository.get_judge_config(
-        run.spec.judge_config_version_ids[0]
-    )
+    judge_config = repository.get_judge_config(run.spec.judge_config_version_ids[0])
     if not judge_config.provider_version_id:
         return None
-    judge_provider = repository.get_model_provider_version(
-        judge_config.provider_version_id
+    judge_provider = repository.get_model_provider_version(judge_config.provider_version_id)
+    if judge_provider.purpose != ModelProviderPurpose.JUDGE:
+        raise ValueError("Ragas judge provider purpose must be JUDGE")
+    platform_judge = _create_judge_provider(
+        repository,
+        run,
+        app_settings,
+        secret_resolver,
     )
+    if platform_judge is None:
+        return None
     embedding_provider = None
-    embedding_id = target_version.adapter_config.get(
-        "embedding_provider_version_id"
-    )
+    embedding_id = target_version.adapter_config.get("embedding_provider_version_id")
     if embedding_id:
         embedding_provider = repository.get_model_provider_version(embedding_id)
         if embedding_provider.purpose != ModelProviderPurpose.EMBEDDING:
             raise ValueError("embedding provider purpose must be EMBEDDING")
     return build_ragas_runtime(
-        judge_provider=judge_provider,
+        judge_provider=platform_judge,
+        judge_model=judge_config.model,
+        judge_timeout_seconds=judge_provider.timeout_seconds,
         embedding_provider=embedding_provider,
         secret_resolver=secret_resolver,
         global_allowed_hosts=app_settings.allowed_model_hosts,
@@ -551,16 +746,12 @@ def _create_judge_provider(
 ) -> OpenAICompatibleJudgeProvider | None:
     if not run.spec.judge_config_version_ids:
         return None
-    judge_config = repository.get_judge_config(
-        run.spec.judge_config_version_ids[0]
-    )
+    judge_config = repository.get_judge_config(run.spec.judge_config_version_ids[0])
     default_generation_params: dict = {}
     policy = None
     policy_config = None
     if judge_config.provider_version_id:
-        provider = repository.get_model_provider_version(
-            judge_config.provider_version_id
-        )
+        provider = repository.get_model_provider_version(judge_config.provider_version_id)
         if provider.purpose != ModelProviderPurpose.JUDGE:
             raise ValueError("judge config provider purpose must be JUDGE")
         base_url = provider.base_url
@@ -589,9 +780,7 @@ def _create_judge_provider(
         secret_ref=secret_ref,
         secret_resolver=secret_resolver,
         default_generation_params={
-            key: value
-            for key, value in default_generation_params.items()
-            if value is not None
+            key: value for key, value in default_generation_params.items() if value is not None
         },
         policy=policy,
         policy_config=policy_config,

@@ -15,7 +15,7 @@ EvalHub 是公司内部可私有化部署的 RAG、Agent、Agentic RAG 与通用
 ## 当前批准阶段
 
 ```text
-Phase 1C + Phase 2
+Phase 4
 ```
 
 ### Phase 1C 目标
@@ -60,9 +60,35 @@ IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 - 已通过真实 PostgreSQL/Redis/Celery 的 RAG、Agent 和 Mock Judge E2E。
 - 真实公司 Chat/Embedding/Reranker 凭据仍缺失，Phase 2 保持 `IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`。
 
+### Phase 3 目标
+
+在统一 Runner 和既有 PostgreSQL/API/Worker/Outbox/Trace/EvaluationBatch/Score
+体系上，完成 Agent 专项评测闭环：
+
+- Agent 多轮任务、LLM Call、Tool Call、Agent Step、Handoff、Span 和外部 Trace 协议。
+- OpenAI-compatible Tool Calling Agent Loop、参数校验、步数/调用数/Token/超时边界。
+- HTTP 黑盒/白盒、Python Function 和 Offline Execution 接入。
+- DeepEval 4.3.7 可选插件及 JudgeProvider 统一路由。
+- Agent 确定性指标、隔离 Mock 环境终态、故障注入和恢复评测。
+- 每 Case 多次 Trial、pass@k、pass^k、分布和证据不足语义。
+- 30-50 条合成 Agent 候选集，未经业务审核不得冒充正式黄金集。
+- Agent 失败归因、Trace/Analysis API、实验可比性和独立重新评分。
+- 真实模型不可用时保留 `IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION` 或
+  `COMPLETED_WITH_LIMITATIONS`，不得伪造真实模型结论。
+
+### Phase 4 目标
+
+在既有后端评测能力上提供可操作的评测工作台：
+
+- React/TypeScript 工作台通过真实 FastAPI 读写项目、数据集、Target、Benchmark、Run 和报告。
+- RAG/Agent 报告、Trace、稳定性、失败归因、实验可比性和重新评分使用后端返回值。
+- 缺失、不适用和错误状态不能显示成 0 分或真实模型结论。
+- 管理员令牌不进入浏览器持久化存储，API Key 只允许以 SecretRef 提交。
+
+Phase 4 不把真实模型验收、SSO、生产级沙箱或公开 Benchmark 算作完成条件。缺少公司模型凭据时，工程交付可以完成，Release Gate 的真实模型项保持 BLOCKED。
+
 ## 当前阶段非目标
 
-- 完整 React 正式前端。
 - DeepEval 全量 Agent 指标。
 - 真实多 Agent 编排或 Coding Agent 沙箱。
 - Agent-as-a-Judge。
@@ -81,8 +107,8 @@ IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION
 | Phase 1B | PostgreSQL/API/Worker/Compose | 已完成 |
 | Phase 1C | Development Harness 与质量门禁 | 已完成 |
 | Phase 2 | 真实 RAG 评测与 Ragas/Model Provider | 软件实现完成，待真实模型验证 |
-| Phase 3 | 正式前端、企业治理、真实 Agent 扩展 | 未批准 |
-| Phase 4 | 更多公开 Benchmark、生产可观测性和规模化 | 未来规划 |
+| Phase 3 | Agent 专项评测、Trace、DeepEval、故障与稳定性 | 软件实现完成，待真实模型验证 |
+| Phase 4 | 正式前端评测工作台 | 软件实现完成，受真实模型和未重建镜像限制 |
 
 ## 变更原则
 

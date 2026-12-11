@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from urllib.parse import urlparse
 
 import httpx
 
@@ -32,8 +33,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:58001")
     parser.add_argument("--mock-url", default="http://127.0.0.1:59090")
+    parser.add_argument(
+        "--provider-mock-url",
+        default=None,
+        help="mock URL as seen by API/Worker containers; defaults to --mock-url",
+    )
     parser.add_argument("--admin-token", default="dev-admin-token")
     args = parser.parse_args()
+    provider_mock_url = args.provider_mock_url or args.mock_url
     stats_before = httpx.get(f"{args.mock_url}/stats", timeout=10).json()
     with httpx.Client(base_url=args.base_url, timeout=30) as client:
         project = client.post(
@@ -52,10 +59,10 @@ def main() -> None:
             f"/api/v1/projects/{project_id}/model-providers/{provider['id']}/versions",
             headers=headers,
             json={
-                "baseUrl": f"{args.mock_url}/v1",
+                "baseUrl": f"{provider_mock_url}/v1",
                 "modelId": "mock-judge",
                 "secretRef": "env://EVALHUB_MOCK_JUDGE_KEY",
-                "allowedHosts": ["127.0.0.1"],
+                "allowedHosts": [urlparse(provider_mock_url).hostname],
                 "capabilities": ["CHAT", "STRUCTURED_OUTPUT", "USAGE"],
                 "extraParams": {"allow_private_networks": True},
             },

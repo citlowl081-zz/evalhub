@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 
+from evalhub.application.agent_stability import build_stability_from_records
 from evalhub.domain.models import (
     EvaluationBatch,
     EvaluationBatchStatus,
@@ -41,16 +42,12 @@ class DefaultAggregator:
         for result in results:
             results_by_batch[result.evaluation_batch_id].append(result)
 
-        non_cancelled = [
-            trial for trial in trials if trial.status != TrialStatus.CANCELLED
-        ]
+        non_cancelled = [trial for trial in trials if trial.status != TrialStatus.CANCELLED]
         target_success_count = 0
         target_failure_count = 0
         task_success_count = 0
         task_failure_count = 0
-        cancelled_count = sum(
-            1 for trial in trials if trial.status == TrialStatus.CANCELLED
-        )
+        cancelled_count = sum(1 for trial in trials if trial.status == TrialStatus.CANCELLED)
         infrastructure_error_count = 0
         evaluator_error_count = 0
         judge_error_count = 0
@@ -63,9 +60,7 @@ class DefaultAggregator:
         total_input_tokens = sum(item.usage.input_tokens for item in executions)
         total_output_tokens = sum(item.usage.output_tokens for item in executions)
         target_latencies = [
-            item.usage.latency_ms
-            for item in executions
-            if item.usage.latency_ms > 0
+            item.usage.latency_ms for item in executions if item.usage.latency_ms > 0
         ]
         total_input_tokens += sum(item.usage.input_tokens for item in results)
         total_output_tokens += sum(item.usage.output_tokens for item in results)
@@ -150,6 +145,8 @@ class DefaultAggregator:
                         metric_values[result.score.metric_key].append(value)
             if required_error or (not has_valid_result and not all_not_applicable):
                 incomplete_count += 1
+            elif execution.counts_as_task_failure:
+                task_failure_count += 1
             elif all_not_applicable:
                 continue
             elif valid_failure:
@@ -164,6 +161,18 @@ class DefaultAggregator:
         e2e_denominator = max(1, len(non_cancelled))
         execution_denominator = max(1, target_success_count + target_failure_count)
         sorted_latencies = sorted(target_latencies)
+        main_batches = [batch for batch in batches if batch.kind.value == "MAIN"]
+        stability = (
+            build_stability_from_records(
+                trials=trials,
+                executions=executions,
+                batches=main_batches,
+                results=results,
+                k=max(trial.trial_index + 1 for trial in trials),
+            )
+            if trials and any(result.score.metric_key == "task_completion" for result in results)
+            else None
+        )
         return RunSummary(
             run_id=run.id,
             total_trials=len(trials),
@@ -184,26 +193,21 @@ class DefaultAggregator:
             execution_success_rate=target_success_count / execution_denominator,
             end_to_end_task_success_rate=task_success_count / e2e_denominator,
             evaluation_coverage=(
-                covered_evaluations / expected_evaluations
-                if expected_evaluations
-                else None
+                covered_evaluations / expected_evaluations if expected_evaluations else None
             ),
             infrastructure_error_rate=infrastructure_error_count / max(1, len(trials)),
-            judge_error_rate=judge_error_count / judge_evaluations
-            if judge_evaluations
-            else None,
+            judge_error_rate=judge_error_count / judge_evaluations if judge_evaluations else None,
             total_input_tokens=total_input_tokens,
             total_output_tokens=total_output_tokens,
             average_target_latency_ms=(
-                sum(target_latencies) / len(target_latencies)
-                if target_latencies
-                else None
+                sum(target_latencies) / len(target_latencies) if target_latencies else None
             ),
             p95_target_latency_ms=(
                 sorted_latencies[max(0, math.ceil(len(sorted_latencies) * 0.95) - 1)]
                 if sorted_latencies
                 else None
             ),
+            stability=stability,
             metrics=metrics,
         )
 

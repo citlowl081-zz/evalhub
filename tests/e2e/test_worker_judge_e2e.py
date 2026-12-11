@@ -12,6 +12,7 @@ import pytest
 def test_worker_judge_provider_orchestration_with_test_double() -> None:
     base_url = os.getenv("EVALHUB_E2E_BASE_URL")
     mock_url = os.getenv("EVALHUB_MOCK_OPENAI_URL")
+    provider_mock_url = os.getenv("EVALHUB_PROVIDER_MOCK_URL")
     if not base_url or not mock_url:
         pytest.skip("live API and mock OpenAI URL are required")
     result = subprocess.run(
@@ -22,6 +23,11 @@ def test_worker_judge_provider_orchestration_with_test_double() -> None:
             base_url,
             "--mock-url",
             mock_url,
+            *(
+                ["--provider-mock-url", provider_mock_url]
+                if provider_mock_url
+                else []
+            ),
         ],
         capture_output=True,
         text=True,

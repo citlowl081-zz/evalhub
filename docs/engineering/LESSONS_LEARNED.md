@@ -224,3 +224,135 @@
 - 回归测试：多 Trial 初始化失败测试。
 - 防复发规则：终态聚合必须同时检查父 Run 和全部子 Trial 状态。
 - 当前状态：已解决。
+
+## LL-020 新增 ExecutionResult 字段破坏历史内容哈希
+
+- 发生阶段：Phase 3 Agent 协议扩展。
+- 问题描述：直接给 `ExecutionResult`、`ToolCallRecord`、`ChatMessage` 增加默认字段后，Phase 2 历史 JSONB payload 重新校验会出现 hash mismatch。
+- 触发条件：读取 Phase 2 已保存 ExecutionResult，或新版本重新加载旧文件状态。
+- 根本原因：内容哈希包含 Pydantic 新增默认字段，而历史 payload 和旧 hash 不包含这些字段。
+- 修复措施：新增证据字段为空时从兼容 hash payload 中递归剔除；有实际证据时仍参与哈希；`resultSchemaVersion` 不参与兼容 hash。
+- 涉及文件：`src/evalhub/domain/models.py`。
+- 回归测试：`test_execution_hash_remains_compatible_with_phase2_payload`。
+- 防复发规则：扩展自校验 hash DTO 时必须提供旧 payload 回读测试，并定义默认字段的哈希兼容策略。
+- 当前状态：已解决。
+
+## LL-021 写操作响应丢失后重复执行副作用
+
+- 发生阶段：Phase 3 故障注入。
+- 问题描述：模型重试相同写工具但未显式传 `_idempotency_key` 时，环境会再次执行 handler，产生重复副作用。
+- 触发条件：`WRITE_SUCCEEDED_RESPONSE_LOST` 后 Agent 用相同工具名和参数重试。
+- 根本原因：幂等缓存只在调用方显式提供键时启用。
+- 修复措施：Mock Environment 可声明幂等写工具，并自动根据工具名和排序规范化参数派生键；响应丢失路径先保存成功结果再返回丢包错误。
+- 涉及文件：`src/evalhub/environments/mock.py`、`src/evalhub/demos/agent.py`。
+- 回归测试：`test_lost_write_response_preserves_side_effect_and_idempotency`。
+- 防复发规则：故障注入中的写操作不能假设模型会提供幂等键；测试环境必须自身保护已知写副作用。
+- 当前状态：已解决。
+
+## LL-022 可选评测依赖错误被误判为业务零分
+
+- 发生阶段：Phase 3 DeepEval 插件。
+- 问题描述：DeepEval 未安装、Judge Secret 缺失或 Judge JSON 非法时，如果直接返回数值，会污染业务质量分布。
+- 触发条件：未安装 `deepeval`，Judge 返回 `INVALID_JSON`/`SCHEMA_ERROR`/`TIMEOUT`。
+- 根本原因：第三方 metric API 的可选依赖和异常状态没有映射到平台 `MetricStatus`。
+- 修复措施：懒加载依赖；缺包返回 `EVALUATOR_ERROR`，Judge 问题返回 `JUDGE_ERROR`，score numeric 保持 `None`。
+- 涉及文件：`src/evalhub/evaluators/deepeval_adapter.py`、`src/evalhub/worker/factory.py`。
+- 回归测试：`test_missing_optional_dependency_is_isolated`、`test_deepeval_judge_failure_remains_judge_error`。
+- 防复发规则：第三方 Adapter 必须显式映射依赖缺失、Judge 失败、Schema 失败和不适用，不得转换为 0。
+- 当前状态：已解决；真实模型验证仍待完成。
+
+## LL-023 InMemory Repository 混存 Evaluator 实例和版本
+
+- 发生阶段：Phase 3 兼容性测试。
+- 问题描述：`save_evaluator` 假定传入运行时 Evaluator 对象，直接保存普通 `EvaluatorVersion` 时访问整数 `.version.id`。
+- 触发条件：测试或服务直接用 `EvaluatorVersion` 写入 InMemory Repository。
+- 根本原因：仓储接口语义与 MVP 内部调用历史上混用了 wrapper 和 version。
+- 修复措施：同时接受运行时 Evaluator wrapper 和 EvaluatorVersion，统一保存版本对象。
+- 涉及文件：`src/evalhub/repositories/memory.py`。
+- 回归测试：`tests/unit/test_agent_compatibility.py`。
+- 防复发规则：Repository Protocol 声明的输入类型必须在所有实现中一致，兼容逻辑只保留在边界。
+- 当前状态：已解决。
+
+## LL-024 部分评分证据错误仍被算入 pass@k
+
+- 发生阶段：Phase 3 独立评审。
+- 问题描述：`task_completion=PASSED` 但同 Batch 存在 `JUDGE_ERROR` 时，稳定性仍把 Trial 视为成功。
+- 触发条件：Trial 为 `INCOMPLETE`，或 MAIN Batch/任一评分结果为错误状态。
+- 根本原因：稳定性只读取 task_completion 单一结果，没有遵循 Runner 的完整证据语义。
+- 修复措施：先检查 Trial、MAIN Batch 和全部结果特殊状态；任何评分证据错误排除出有效 Trial；同 Batch 任一过程指标失败也不能算任务成功。
+- 涉及文件：`src/evalhub/application/agent_stability.py`。
+- 回归测试：`test_stability_excludes_trial_with_partial_scoring_evidence`、`test_failed_process_metric_prevents_task_success_even_if_completion_passes`。
+- 防复发规则：稳定性分母必须复用与 RunSummary 一致的成功/失败/不完整语义。
+- 当前状态：已解决。
+
+## LL-025 HTTP Agent 缺少隔离测试环境门禁
+
+- 发生阶段：Phase 3 独立评审。
+- 问题描述：`configurable-http` Agent 可向任意 allowlist 地址发送写请求，Host 白名单不能证明目标是隔离测试环境。
+- 触发条件：创建带 TOOLS/TRACE 的 HTTP Agent Target，或 Run 使用未声明沙箱模式的 Agent HTTP Target。
+- 根本原因：没有业务流程层的 Mock/Test/Sandbox 显式声明。
+- 修复措施：TargetVersion 创建和 Agent 兼容性检查均要求 `agent_execution_mode` 为 `MOCK`、`TEST` 或 `SANDBOX`。
+- 涉及文件：`src/evalhub/services/evalhub.py`。
+- 回归测试：`test_agent_http_target_requires_explicit_isolated_execution_mode`。
+- 防复发规则：任何可能产生外部写副作用的 Agent Target 必须有显式隔离环境声明，不能只依赖网络白名单。
+- 当前状态：已解决。
+
+## LL-026 Agent API 对 JSON 字符串和环境状态漏脱敏
+
+- 发生阶段：Phase 3 独立评审。
+- 问题描述：统一脱敏只处理字典/列表；工具 `arguments` 若为 JSON 字符串，内部 password/token 可原样返回。环境初始/终态也未脱敏。
+- 触发条件：Trace、Execution、Agent environment 或报告包含 JSON 字符串或敏感环境键。
+- 根本原因：脱敏函数没有解析 JSON 字符串，且部分新端点未走统一清洗。
+- 修复措施：`sanitize_value` 解析 JSON Object/Array 后清洗；环境、fault config、Trace、Execution、Batch、Report 和 sample diff 均走统一清洗；Token usage 字段保持可读。
+- 涉及文件：`src/evalhub/application/agent_observability.py`、`src/evalhub/api/routes.py`。
+- 回归测试：`test_trace_view_builds_tree_timeline_links_and_redacts_secrets`。
+- 防复发规则：API 边界脱敏必须覆盖字典、列表、JSON 字符串和新增响应端点。
+- 当前状态：已解决。
+
+## LL-027 Ragas 绕过平台 JudgeProvider
+
+- 发生阶段：Phase 3 独立评审，追溯到 Phase 2 插件。
+- 问题描述：Ragas 直接创建 `AsyncOpenAI`，Judge 错误统一降级为 `EVALUATOR_ERROR`。
+- 触发条件：Ragas 指标使用 Judge；Provider 返回非法 JSON、Schema 错误、超时或鉴权错误。
+- 根本原因：Ragas LLM Factory 绕过统一 JudgeProvider。
+- 修复措施：实现 `InstructorBaseRagasLLM` 平台桥接，调用冻结 JudgeProvider；Judge 异常链保留 `JUDGE_ERROR`，Embedding 仍使用冻结平台 Provider/SecretRef。
+- 涉及文件：`src/evalhub/evaluators/ragas_adapter.py`、`src/evalhub/worker/factory.py`。
+- 回归测试：`test_ragas_judge_errors_preserve_judge_semantics`、`test_ragas_platform_llm_bridges_structured_output_through_judge_provider`。
+- 防复发规则：第三方 Eval Engine 的 LLM/Judge 调用必须经过统一 Provider 边界。
+- 当前状态：已解决。
+
+## LL-028 Agent Target 并发和 RESCORE Trial 槽位缺失
+
+- 发生阶段：Phase 3 独立评审。
+- 问题描述：Agent Provider 的 `max_concurrency` 未进入 Worker 槽位；RESCORE 只获取 Run/Judge 槽，未与同 Trial 的执行/评分串行化。
+- 触发条件：多个 Agent Trial 并发调用同一 Target Provider；重评分与执行/评分消息并发。
+- 根本原因：槽位编排只覆盖 Run、Judge Provider 和可选 Trial，没有覆盖 Agent Target Provider；RESCORE 未反查 Trial。
+- 修复措施：Agent Target Provider 增加独立 advisory slot；RESCORE 按 ExecutionResult 反查 Trial，并获取 trial slot，但不占用 Target Provider 槽。
+- 涉及文件：`src/evalhub/worker/tasks.py`。
+- 回归测试：`test_execution_slots_include_target_provider_and_trial`、`test_rescore_slots_skip_target_provider_but_keep_trial`。
+- 防复发规则：所有有冻结并发上限的外部模型 Provider 都必须在 Worker 槽位层生效；重评分仍需与同 Trial 串行。
+- 当前状态：已解决。
+
+## LL-029 已证实的任务失败被不完整证据移出 pass@k 分母
+
+- 发生阶段：Phase 3 接管复查。
+- 问题描述：`task_completion` 已经是 FAILED 时，只要同批另有指标为 DATA_MISSING，整次试验就被标成无效。
+- 触发条件：任务终态已判定失败，同时 Trace 或其他过程指标证据不完整。
+- 根本原因：证据错误检查早于已证实的任务失败判断，分母被缩小。
+- 修复措施：先保留已证实的 `task_completion=FAILED` 为有效失败；Judge/数据缺失只在没有已证实失败时排除试验。
+- 涉及文件：`src/evalhub/application/agent_stability.py`。
+- 回归测试：`test_confirmed_task_failure_stays_in_denominator_when_trace_is_incomplete`。
+- 防复发规则：已发生的 Agent/任务失败不能仅因 Trace 或其他指标不完整而离开任务成功率分母。
+- 当前状态：已解决。
+
+## LL-030 列表接口先切片再分页导致第二页为空
+
+- 发生阶段：Phase 4 工作台联调。
+- 问题描述：Trial 和数据集样本接口先按页切开，`_paginate` 又按同一页码切开，第 2 页返回空列表。
+- 触发条件：`page > 1` 的 Trial 或 TestCase 查询。
+- 根本原因：SQL/切片分页和内存分页叠用，且响应没有 total。
+- 修复措施：Run 和样本使用一次分页并返回 total；Trial 对完整列表分页一次。
+- 涉及文件：`src/evalhub/api/routes.py`、`src/evalhub/persistence/postgres.py`。
+- 回归测试：`test_workspace_queries_keep_hidden_context_and_real_pagination`。
+- 防复发规则：一个列表响应只能有一处分页，并返回 total。
+- 当前状态：已解决。

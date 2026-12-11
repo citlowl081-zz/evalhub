@@ -29,6 +29,15 @@ def test_live_api_postgres_redis_celery_rag_and_agent() -> None:
     assert rag["progress"]["status"] == "COMPLETED"
     assert rag["report"]["taskSuccessCount"] == 4
     assert agent["progress"]["status"] == "COMPLETED"
-    assert agent["report"]["taskSuccessCount"] == 3
-    assert agent["report"]["taskFailureCount"] == 3
+    assert agent["report"]["taskSuccessCount"] == 6
+    assert agent["report"]["taskFailureCount"] == 6
+    assert agent["stability"]["validTrials"] == 12
+    assert agent["stability"]["k"] == 2
+    assert agent["stability"]["passAtK"] == 0.5
+    assert agent["stability"]["passHatK"] == 0.5
+    assert agent["trace"]["trace"]["roots"]
+    assert agent["failures"]
+    assert agent["agentReport"]["caseOutcomes"]
+    assert len(agent["environments"]) == 6
+    assert all(item["environment"] is not None for item in agent["environments"])
     assert agent["batchCountAfterRescore"] > agent["batchCountBeforeRescore"]

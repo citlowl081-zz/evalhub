@@ -1,6 +1,6 @@
 # 17 Development Harness
 
-> 阶段：Phase 1C  
+> 阶段：Phase 3
 > Codex CLI：0.134.0  
 > 状态：脚本与项目级配置已实现，待人工 `/hooks` 信任后在内置会话自动生效
 
@@ -70,10 +70,11 @@ last_verified_at: <UTC timestamp>
 
 ## 5. 信任与生效状态
 
-项目 Hook 尚未在当前已运行的 Codex 会话中自动生效，原因是：
+项目 Hook 文件与四个脚本已通过手工协议检查。非托管项目 Hook 的正式自动
+生效仍要求：
 
 1. 非托管项目 Hook 需要人工审查。
-2. Hook 文件在本会话中新建，当前会话不会追溯加载。
+2. Hook 信任变化通常需要新会话或重启后生效。
 
 人工启用步骤：
 
@@ -184,7 +185,16 @@ uv run python scripts/handoff_check.py --update-meta
 
 所有 fixture 都位于 pytest `tmp_path`，不修改正式代码或数据库。
 
-## 10. 当前限制
+## 10. Phase 3 Hook 状态
+
+- `SessionStart` 手工执行成功，并已更新为加载 Phase 3 范围。
+- `UserPromptSubmit` 会记录 Prompt 指纹并对 Phase 4/多 Agent 等越界关键词提醒。
+- `PostToolUse` 使用工作区指纹节流，只运行 Quick Gate。
+- `Stop` 仍限制自动续跑最多 1 次。
+- 当前无法仅根据仓库文件证明 Codex App 已信任并自动触发 Hook；需通过
+  `/hooks` 人工确认。
+
+## 11. 当前限制
 
 - 自动语义目标一致性仍由人工/独立 Reviewer 判断，关键词只作提醒。
 - 当前会话未自动加载 Hook，需人工信任并新开会话。
