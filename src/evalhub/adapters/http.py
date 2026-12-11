@@ -36,16 +36,21 @@ def effective_allowed_hosts(
     configured_hosts,
     global_hosts,
 ) -> frozenset[str]:
+    """Return the host ceiling shared by Target, Judge, and model providers.
+
+    An empty global allowlist fails closed. A non-empty global set is an upper
+    bound: an empty version set inherits it, and a version set may only narrow it.
+    """
     configured = frozenset(configured_hosts)
-    global_hosts = frozenset(global_hosts)
-    if global_hosts:
-        expanded = configured - global_hosts
-        if expanded:
-            raise ValueError(
-                f"target allowed_hosts expands the global allowlist: {sorted(expanded)}"
-            )
-        return configured or global_hosts
-    return configured
+    allowed = frozenset(global_hosts)
+    if not allowed:
+        raise ValueError("global host allowlist is empty")
+    expanded = configured - allowed
+    if expanded:
+        raise ValueError(
+            f"target allowed_hosts expands the global allowlist: {sorted(expanded)}"
+        )
+    return configured or allowed
 
 
 @dataclass(frozen=True, slots=True)

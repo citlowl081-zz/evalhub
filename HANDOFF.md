@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 31a6445842674898b401d0fd04b16d9bf7b8a1ea
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: 9eddec686d0f92f3a85c828243f82980871867c1
+worktree_fingerprint: a47ddd38b508470732f1be738ddd44211d0bc4f87cc5d5661327db3aec21f8ed
 db_head: a9d2e4f6b801
-last_verified_at: 2026-12-11T06:23:17.426750+00:00
+last_verified_at: 2026-12-11T09:05:56.898387+00:00
 -->
 
 ## 1. 项目目标
@@ -18,6 +18,7 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Phase 2：`IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
 - Phase 4：`NEEDS FIX`
+- P4-FIX-01 / KI-018：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
 
@@ -51,11 +52,13 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 
 ## 5. 正在进行
 
-当前工作区冻结。Codex 接管审查结论为 `NEEDS FIX`，F-01 至 F-05 尚未开始整改。
+P4-FIX-01（F-01 / KI-018）实现完成，状态 `READY_FOR_REVIEW`。尚未经过 Codex 复核。
+F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 6. 下一步
 
-1. 完成 F-01 至 F-05，并提交复核证据。
+1. 等待 Codex 复核 F-01。通过前不得把 KI-018 写成已通过审查。
+2. 复核通过后再处理 F-02 至 F-05。
 2. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
 3. 重建 API 与 `web` 镜像后再跑容器 E2E。
 4. 不要自动进入 Phase 5。
@@ -152,14 +155,29 @@ cd frontend && npm run build       passed
 
 本轮没有运行容器 E2E、真实模型验证、Phase Gate 或浏览器验收。
 
-`uv run python scripts/quality_gate.py --level task` 在刷新 Handoff 元数据前返回 FAIL：
-python_syntax、ruff、security_scan、architecture、task_tests 为 PASS；
-task_tests 为 134 passed、24 deselected、1 warning；handoff 为 FAIL，
-原因是 `HANDOFF_WORKTREE_STALE`。
+2026-12-11 P4-FIX-01 实际执行：
 
-`python scripts/handoff_check.py --update-meta` 之后再次运行同一 Task Gate，
-2026-12-11T06:08:43Z 结果为 PASS：6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED。
-task_tests 仍是 134 passed、24 deselected、1 warning。这不是 Phase Gate。
+```text
+uv run pytest -q tests/unit/test_security_policy.py
+  9 passed
+uv run pytest -q -m 'not postgres and not e2e'
+  141 passed, 25 deselected, 1 warning
+uv run pytest -q -m postgres
+  22 passed, 144 deselected
+```
+
+```text
+uv run ruff check .                              passed
+uv run python scripts/architecture_check.py      PASS
+uv run python scripts/security_check.py          PASS
+uv run python scripts/quality_gate.py --level task
+  2026-12-11T08:53:56Z PASS
+  6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED
+  task_tests: 141 passed, 25 deselected, 1 warning
+```
+
+这不是 Phase Gate，也不是 Codex 对 F-01 的审查通过。
+冻结轮次的前端检查和当时的 Task Gate 记录留在提交 `0e0b7e1`，不作为本次复跑。
 
 ## 13. 当前已知问题
 

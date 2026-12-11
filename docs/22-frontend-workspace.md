@@ -1,6 +1,6 @@
 # 22 前端评测工作台
 
-> 状态：`COMPLETED_WITH_LIMITATIONS`  
+> 状态：`NEEDS FIX`  
 > 日期：2026-12-11
 
 ## 范围

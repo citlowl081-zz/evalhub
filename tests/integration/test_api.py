@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from evalhub.api import deps
 from evalhub.api.main import create_app
 from evalhub.config import settings
 from evalhub.persistence.db import create_database_engine, create_session_factory
@@ -51,7 +53,10 @@ def auth_headers(token: str) -> dict[str, str]:
 
 
 @pytest.mark.postgres
-def test_api_project_auth_pagination_and_hidden_context(client: TestClient) -> None:
+def test_api_project_auth_pagination_and_hidden_context(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     project_id, token = create_project(client)
     other_project_id, _other_token = create_project(client)
 
@@ -187,6 +192,24 @@ def test_api_project_auth_pagination_and_hidden_context(client: TestClient) -> N
         },
     )
     assert inline_provider_secret.status_code == 422
+    closed_provider = client.post(
+        f"/api/v1/projects/{project_id}/model-providers/{provider_id}/versions",
+        headers=auth_headers(token),
+        json={
+            "baseUrl": "https://judge.example/v1",
+            "modelId": "judge-model-v1",
+            "secretRef": "env://EVALHUB_JUDGE_API_KEY",
+            "allowedHosts": ["judge.example"],
+            "capabilities": ["CHAT", "STRUCTURED_OUTPUT"],
+        },
+    )
+    assert closed_provider.status_code == 422
+    assert "allowlist is empty" in closed_provider.text
+    monkeypatch.setattr(
+        deps,
+        "settings",
+        replace(settings, allowed_model_hosts=frozenset({"judge.example"})),
+    )
     provider_version = client.post(
         f"/api/v1/projects/{project_id}/model-providers/{provider_id}/versions",
         headers=auth_headers(token),
@@ -586,3 +609,51 @@ def test_workspace_queries_keep_hidden_context_and_real_pagination(
         f"/api/v1/projects/{project_id}/judge-configs",
         headers=headers,
     ).json() == []
+
+
+@pytest.mark.postgres
+def test_http_target_host_allowlist_fails_closed_until_global_is_set(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "evalhub.adapters.http.socket.getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+    target = client.post(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=headers,
+        json={"name": "http-target", "targetType": "RAG"},
+    ).json()
+    path = f"/api/v1/projects/{project_id}/targets/{target['id']}/versions"
+
+    def create(hosts: list[str], endpoint: str = "https://api.example/run"):
+        return client.post(
+            path,
+            headers=headers,
+            json={
+                "adapterName": "configurable-http",
+                "adapterConfig": {"endpoint": endpoint, "allowed_hosts": hosts},
+                "capabilities": ["RETRIEVAL"],
+                "publish": True,
+            },
+        )
+
+    closed = create(["api.example"])
+    assert closed.status_code == 422
+    assert "allowlist is empty" in closed.text
+    monkeypatch.setattr(
+        deps,
+        "settings",
+        replace(settings, allowed_target_hosts=frozenset({"api.example"})),
+    )
+    inherited = create([], endpoint="https://api.example/run")
+    assert inherited.status_code == 200, inherited.text
+    outside = create([], endpoint="https://evil.example/run")
+    assert outside.status_code == 422
+    assert "not allowlisted" in outside.text
+    expanded = create(["evil.example"])
+    assert expanded.status_code == 422
+    assert "expands" in expanded.text
