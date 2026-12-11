@@ -78,6 +78,20 @@
 - 纯读取、概念问答和代码浏览任务不得触发全量测试；变更相关 Hook 必须使用文件指纹节流。
 - Stop Hook 自动续跑最多 1 次；超过上限必须停止并保留失败报告。
 
+## Codex 与 Cursor 协作
+
+- Codex 默认承担技术负责人、架构、需求、独立审查和研发监督，不直接改 Cursor
+  正在实现的业务代码；用户明确要求时才切换为实施者。
+- Cursor 默认负责 `src/`、`frontend/`、`migrations/`、`tests/`、业务实现文档、
+  `HANDOFF.md` 和 Git；Codex 默认负责 `CURRENT_TASK.md`、协议、路线、审查和门禁脚本。
+- 审查必须固定分支、HEAD、工作区指纹、文件范围和测试代码状态。审查后源码变化时，
+  原结论自动失效。
+- 证据必须标记 `REPORTED`、`SOURCE_VERIFIED`、`TEST_VERIFIED`、`MOCK_VERIFIED`、
+  `REAL_MODEL_VERIFIED` 或 `NOT_VERIFIED`。
+- 未通过审查的问题写入 `docs/engineering/KNOWN_ISSUES.md`；影响阶段的结论写入
+  `docs/reviews/`，不得由实现方改写为通过。
+- 详细协作流程见 `docs/engineering/CODEX_CURSOR_COLLABORATION.md`。
+
 ## Development Harness
 
 ```bash

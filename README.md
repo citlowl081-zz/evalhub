@@ -18,12 +18,16 @@ COMPLETED_WITH_LIMITATIONS
 Phase 4 工作台状态为：
 
 ```text
-COMPLETED_WITH_LIMITATIONS
+IMPLEMENTED_PENDING_REVIEW_FIXES
 ```
 
 真实 PostgreSQL、Redis、Celery、Outbox、Dispatcher 和 Recovery 闭环已验证；
 公司真实 Chat、Judge、Embedding 和 Reranker 凭据尚未提供，因此不能宣称
 真实模型验收完成。
+
+Codex 首次接管审查发现 Host Allowlist 失败开放、未采集稳定性字段显示为 0、
+Ragas 可选依赖错误分类、Phase Gate 覆盖不足和 Trace Tree 层级失真，Phase 4
+当前为 `NEEDS FIX`。详见 `docs/reviews/2026-12-11-phase4-takeover.md`。
 
 ## 当前能力
 
@@ -49,8 +53,9 @@ COMPLETED_WITH_LIMITATIONS
 - FastAPI 项目级 Token、幂等、分页、OpenAPI 和统一错误协议。
 - 非 root Docker Compose 部署，包含 API、Worker、Dispatcher、Recovery、PostgreSQL 和 Redis。
 
-当前不包含正式 React 前端、生产 SSO/RBAC/RLS、Kubernetes、完整知识库平台、
-Multi-Agent 产品编排、Agent-as-a-Judge 和 EvalScope/BFCL/tau-bench 全量集成。
+Phase 4 已包含 React 评测工作台，但独立审查仍为 `NEEDS FIX`。当前不包含生产
+SSO/RBAC/RLS、Kubernetes、完整知识库平台、Multi-Agent 产品编排、
+Agent-as-a-Judge 和 EvalScope/BFCL/tau-bench 全量集成。
 
 ## 快速开始
 
@@ -272,19 +277,20 @@ src/evalhub/
 
 ## 最近验证结果
 
-2026-12-11 Phase 4 接管复查：
+2026-12-11 Codex 接管审查：
 
 ```text
 非 PostgreSQL/非 E2E:  134 passed, 24 deselected
 PostgreSQL:            21 passed, 137 deselected
+完整非 E2E:            155 passed, 3 deselected
 前端 typecheck/test/lint/build: passed，11 tests
-本机 API + Docker Worker 冒烟:
-  RAG Run COMPLETED，指标 recall_at_k / precision_at_k / mrr / ndcg_at_k
-  Agent Run COMPLETED，Trace root 1，tool call 5，pass@k 0.0，validTrials 2
-浏览器: 创建项目、载入未审核 RAG 候选集、总览计数与数据集说明已核对
+Phase Gate:            PASS 13/13，但未覆盖前端与镜像新鲜度
+Compose E2E:           2 passed, 1 skipped；运行 API 不含 Phase 4 路由
+浏览器:                总览与带“示例轨迹”标识的 Trace 页面已核对
 ```
 
-容器 RAG/Agent E2E 和 Worker Judge E2E 本轮没有重跑。正在运行的 Compose API 镜像还不包含 Phase 4 路由。真实模型验收仍然 BLOCKED。
+正在运行的 Compose API 镜像还不包含 Phase 4 路由，真实模型验收仍然 BLOCKED。
+Phase Gate 的 `PASS` 不能视为 Phase 4 完整容器验收。
 
 ## 已知限制
 
@@ -295,7 +301,8 @@ PostgreSQL:            21 passed, 137 deselected
 - 无生产 SSO/RBAC/RLS。
 - DNS pinning 尚未实现，私网访问仍依赖 Allowlist 和受控网络。
 - Trace 与大响应仍存 PostgreSQL JSONB，未接入对象存储。
-- 正式前端、Multi-Agent 产品编排、Agent-as-a-Judge 和公开 Benchmark 执行器未实现。
+- Phase 4 工作台存在审查整改项 F-01 至 F-05，详见 Codex 接管报告。
+- Multi-Agent 产品编排、Agent-as-a-Judge 和公开 Benchmark 执行器未实现。
 
 详细设计与验证：
 
