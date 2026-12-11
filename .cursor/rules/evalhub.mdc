@@ -1,0 +1,16 @@
+---
+description: EvalHub 架构、阶段边界和交付约束
+alwaysApply: true
+---
+
+# EvalHub
+
+事实源是 `AGENTS.md`、`GOALS.md` 和 `HANDOFF.md`。本规则只保留 Cursor 会话需要立刻看到的约束，不复制第二套架构说明。
+
+- RAG、Agent、Agentic RAG 和通用 LLM 共用 Runner、Trial、ExecutionResult、EvaluationBatch 和 Score。
+- Target 不接收黄金答案、标准上下文或预期终态。重新评分不重新执行 Target，也不覆盖旧 Score。
+- 缺失数据用 `DATA_MISSING` 或空值，不能当成 0 分。确定性测试替身、Mock Judge 和未审核合成数据必须按真实来源展示。
+- 不要把模型名称当成真实模型验收证据。真实模型缺失时保持 BLOCKED。
+- 前端通过真实 FastAPI 接口取数。不要硬编码分数、伪造 Trace，或在浏览器保存管理员令牌和 API Key。
+- 开发任务结束前更新 `HANDOFF.md`，并手动运行适用的 Quality Gate。Cursor Hook 未观察到原生触发时，不能把手工运行脚本写成自动触发证据。
+- 当前批准阶段以 `GOALS.md` 为准。未获批准时不要进入下一阶段。

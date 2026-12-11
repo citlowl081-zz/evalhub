@@ -1,0 +1,138 @@
+:root {
+  color: #1c2430;
+  background: #f3f5f7;
+  font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.workspace-sider {
+  border-right: 1px solid #101820;
+}
+
+.workspace-sider .ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+}
+
+.brand {
+  padding: 16px 18px 12px;
+  color: #f4f7f8;
+}
+
+.brand strong {
+  display: block;
+  font-size: 16px;
+  letter-spacing: 0.02em;
+}
+
+.brand span {
+  color: #9aabba;
+  font-size: 12px;
+}
+
+.page {
+  padding: 16px 20px 28px;
+}
+
+.page-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.page-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.page-heading p {
+  margin: 4px 0 0;
+  color: #5c6b7a;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.stat {
+  background: #fff;
+  border: 1px solid #d8dee6;
+  padding: 10px 12px;
+}
+
+.stat b {
+  display: block;
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.stat span {
+  color: #5c6b7a;
+  font-size: 12px;
+}
+
+.safe-json {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  background: #f7f9fb;
+  border: 1px solid #d8dee6;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.trace-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) 340px;
+  gap: 8px;
+  min-height: 520px;
+}
+
+.trace-pane {
+  background: #fff;
+  border: 1px solid #d8dee6;
+  overflow: auto;
+  max-height: 720px;
+  padding: 8px;
+}
+
+.trace-node {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.trace-node.selected {
+  background: #e7f3f2;
+}
+
+.trace-node.error {
+  color: #b42318;
+}
+
+@media (max-width: 1100px) {
+  .stat-grid,
+  .trace-layout {
+    grid-template-columns: 1fr;
+  }
+}

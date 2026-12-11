@@ -1,0 +1,133 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Form, Input, Select, Space, Table } from "antd";
+import { useState } from "react";
+import { api, type JsonRecord } from "../api/client";
+import { QueryState, SafeJson, SafeText } from "../components/States";
+import { errorPresentation, executionClassLabel, text } from "../lib/display";
+import { useSession } from "../session";
+
+const ADAPTERS = [
+  { value: "deterministic-bm25-rag", label: "确定性 BM25 RAG", capabilities: ["RETRIEVAL"] },
+  { value: "scripted-agent", label: "确定性脚本 Agent", capabilities: ["TOOLS", "TRACE"] },
+  { value: "advanced-rag", label: "Advanced RAG Demo", capabilities: ["RETRIEVAL"] },
+  { value: "openai-compatible-agent", label: "OpenAI-compatible Agent", capabilities: ["TOOLS", "TRACE"] },
+  { value: "configurable-http", label: "HTTP Adapter", capabilities: ["RETRIEVAL"] },
+];
+
+export function TargetsPage() {
+  const { session } = useSession();
+  const queryClient = useQueryClient();
+  const token = session?.token ?? "";
+  const projectId = session?.projectId ?? "";
+  const [selected, setSelected] = useState<JsonRecord | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const targets = useQuery({
+    queryKey: ["targets", projectId],
+    queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
+  });
+  const versions = useQuery({
+    queryKey: ["target-versions", projectId, text(selected?.id)],
+    enabled: Boolean(selected?.id),
+    queryFn: ({ signal }) => api.listVersions(token, projectId, "targets", text(selected?.id), signal),
+  });
+  const detailId = text(versions.data?.[0]?.id);
+  const detail = useQuery({
+    queryKey: ["target-version", projectId, detailId],
+    enabled: Boolean(detailId),
+    queryFn: ({ signal }) => api.getTargetVersion(token, projectId, detailId, signal),
+  });
+
+  return (
+    <div className="page">
+      <div className="page-heading">
+        <div>
+          <h1>被测系统</h1>
+          <p>只能登记 Worker 已接入的 Adapter。页面不提供任意代码执行。Python Function 与 Offline Adapter 目前不能由 Worker 执行。</p>
+        </div>
+      </div>
+      {notice ? <Alert type="success" showIcon message={notice} style={{ marginBottom: 12 }} /> : null}
+      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
+      <Form
+        layout="inline"
+        style={{ marginBottom: 16 }}
+        onFinish={async (values: { name: string; targetType: string; adapterName: string; endpoint?: string; mode?: string }) => {
+          setError(null);
+          const adapter = ADAPTERS.find((item) => item.value === values.adapterName);
+          const adapterConfig: JsonRecord = {};
+          if (values.adapterName === "configurable-http") {
+            adapterConfig.endpoint = values.endpoint;
+            adapterConfig.agent_execution_mode = values.mode || "TEST";
+          }
+          if (values.adapterName === "advanced-rag") {
+            adapterConfig.retrieval_strategy = "bm25";
+          }
+          try {
+            const target = await api.createTarget(token, projectId, {
+              name: values.name,
+              targetType: values.targetType,
+            });
+            await api.createTargetVersion(token, projectId, text(target.id), {
+              adapterName: values.adapterName,
+              adapterConfig,
+              capabilities: adapter?.capabilities ?? [],
+              publish: true,
+            });
+            setNotice(`${values.name} 已登记为 ${executionClassLabel(values.adapterName === "deterministic-bm25-rag" || values.adapterName === "scripted-agent" ? "DETERMINISTIC_TEST_DOUBLE" : "EXTERNAL_UNVALIDATED")}`);
+            await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+          } catch (caught) {
+            setError(errorPresentation(caught).detail);
+          }
+        }}
+      >
+        <Form.Item name="name" rules={[{ required: true }]}><Input placeholder="名称" /></Form.Item>
+        <Form.Item name="targetType" initialValue="RAG">
+          <Select style={{ width: 120 }} options={["RAG", "AGENT", "LLM"].map((value) => ({ value, label: value }))} />
+        </Form.Item>
+        <Form.Item name="adapterName" initialValue="deterministic-bm25-rag">
+          <Select style={{ width: 240 }} options={ADAPTERS.map((item) => ({ value: item.value, label: item.label }))} />
+        </Form.Item>
+        <Form.Item name="endpoint"><Input placeholder="HTTP endpoint，仅 HTTP Adapter" style={{ width: 260 }} /></Form.Item>
+        <Form.Item name="mode" initialValue="TEST">
+          <Select style={{ width: 120 }} options={["MOCK", "TEST", "SANDBOX"].map((value) => ({ value, label: value }))} />
+        </Form.Item>
+        <Button type="primary" htmlType="submit">登记版本</Button>
+      </Form>
+      <QueryState isLoading={targets.isLoading} error={targets.error} empty={(targets.data?.length ?? 0) === 0}>
+        <Table
+          rowKey={(row) => text(row.id)}
+          dataSource={targets.data ?? []}
+          pagination={false}
+          onRow={(row) => ({ onClick: () => setSelected(row) })}
+          columns={[
+            { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
+            { title: "类型", dataIndex: "targetType" },
+          ]}
+        />
+      </QueryState>
+      {detail.data ? (
+        <Space direction="vertical" style={{ marginTop: 16, width: "100%" }}>
+          <Alert
+            type={detail.data.executionClass === "DETERMINISTIC_TEST_DOUBLE" ? "warning" : "info"}
+            showIcon
+            message={executionClassLabel(detail.data.executionClass)}
+            description={detail.data.workerExecutable ? "Worker 可以执行该 Adapter。" : "Worker 当前不能执行该 Adapter。"}
+          />
+          <SafeJson value={detail.data} />
+          <Button
+            onClick={async () => {
+              try {
+                const result = await api.testTarget(token, projectId, text(detail.data?.targetId), text(detail.data?.id));
+                setNotice(`连接测试：${text(result.status)} ${text(result.message)}`);
+              } catch (caught) {
+                setError(errorPresentation(caught).detail);
+              }
+            }}
+          >
+            连接测试
+          </Button>
+        </Space>
+      ) : null}
+    </div>
+  );
+}
