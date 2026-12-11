@@ -5,9 +5,9 @@ import { useParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { MetricBars } from "../components/MetricBars";
 import { QueryState, SafeJson, SafeText } from "../components/States";
+import { TraceExplorer } from "../components/TraceExplorer";
 import {
   asRecord,
-  collectionLabel,
   errorPresentation,
   formatMetric,
   idempotencyKey,
@@ -158,15 +158,12 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
   );
 }
 
-type TraceNode = JsonRecord & { children?: TraceNode[] };
-
 function TracePanel({ projectId, token, runId }: PanelProps) {
   const trials = useQuery({
     queryKey: ["trials", projectId, runId, 1],
     queryFn: ({ signal }) => api.listTrials(token, projectId, runId, 1, signal),
   });
   const [executionId, setExecutionId] = useState("");
-  const [selectedId, setSelectedId] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const trace = useQuery({
@@ -174,24 +171,19 @@ function TracePanel({ projectId, token, runId }: PanelProps) {
     enabled: Boolean(executionId),
     queryFn: ({ signal }) => api.agentTrace(token, projectId, runId, executionId, signal),
   });
-  const roots = (asRecord(trace.data?.trace)?.roots ?? []) as TraceNode[];
-  const timeline = (asRecord(trace.data?.trace)?.timeline ?? []) as JsonRecord[];
-  const visibleTimeline = timeline.filter((item) => {
-    if (typeFilter && text(item.spanType) !== typeFilter) {
-      return false;
-    }
-    if (errorsOnly && text(item.status) !== "ERROR") {
-      return false;
-    }
-    return true;
-  });
-  const selected = timeline.find((item) => text(item.spanId) === selectedId) ?? null;
-  const toolCalls = Array.isArray(trace.data?.toolCalls) ? trace.data.toolCalls : [];
-  const environment = asRecord(trace.data?.environment);
-  const collection = asRecord(trace.data?.collection);
-
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
+      <Select
+        allowClear
+        style={{ width: 180 }}
+        placeholder="节点类型"
+        value={typeFilter || undefined}
+        onChange={(value) => setTypeFilter(value ?? "")}
+        options={["LLM", "TOOL", "AGENT", "RETRIEVER"].map((value) => ({ value, label: value }))}
+      />
+      <Button type={errorsOnly ? "primary" : "default"} onClick={() => setErrorsOnly((value) => !value)}>
+        只看错误
+      </Button>
       <Select
         style={{ width: 420 }}
         placeholder="选择一条已有 ExecutionResult"
@@ -204,79 +196,35 @@ function TracePanel({ projectId, token, runId }: PanelProps) {
             label: `${text(item.caseKey)} #${text(item.trialIndex)}`,
           }))}
       />
-      <Space>
-        <Select
-          allowClear
-          placeholder="节点类型"
-          style={{ width: 180 }}
-          value={typeFilter || undefined}
-          onChange={(value) => setTypeFilter(value ?? "")}
-          options={[...new Set(timeline.map((item) => text(item.spanType)).filter(Boolean))].map((value) => ({ value, label: value }))}
-        />
-        <Button type={errorsOnly ? "primary" : "default"} onClick={() => setErrorsOnly((value) => !value)}>
-          只看错误
-        </Button>
-      </Space>
       <QueryState isLoading={trace.isLoading} error={trace.error}>
-        {executionId && roots.length === 0 && !trace.isLoading ? (
-          <Alert type="warning" showIcon message="这条执行没有 Trace。页面不会根据最终回答补造轨迹。" />
-        ) : null}
-        <div className="trace-layout">
-          <div className="trace-pane">
-            {roots.map((node) => (
-              <TraceTree key={text(node.spanId)} node={node} depth={0} selectedId={selectedId} onSelect={setSelectedId} />
-            ))}
-          </div>
-          <div className="trace-pane">
-            {visibleTimeline.map((item) => (
-              <button
-                key={text(item.spanId)}
-                className={`trace-node${text(item.spanId) === selectedId ? " selected" : ""}${text(item.status) === "ERROR" ? " error" : ""}`}
-                onClick={() => setSelectedId(text(item.spanId))}
-              >
-                {text(item.spanType) || "SPAN"} · {text(item.name)} · {item.durationMs == null ? "耗时未采集" : `${text(item.durationMs)} ms`}
-              </button>
-            ))}
-          </div>
-          <div className="trace-pane">
-            {selected ? <SafeJson value={selected} /> : <p>选择一个节点查看参数、结果和耗时。</p>}
-            <p>工具调用 {collectionLabel(collection?.toolCalls, toolCalls.length)}</p>
-            <SafeJson value={toolCalls} />
-          </div>
-        </div>
-        <h3>环境状态</h3>
-        <p>终态和预期断言来自执行记录。未采集的快照保持为空。</p>
-        <SafeJson value={environment} />
+        <TraceExplorer trace={filterTrace(trace.data ?? null, typeFilter, errorsOnly)} />
       </QueryState>
     </Space>
   );
 }
 
-function TraceTree({
-  node,
-  depth,
-  selectedId,
-  onSelect,
-}: {
-  node: TraceNode;
-  depth: number;
-  selectedId: string;
-  onSelect: (id: string) => void;
-}) {
-  const children = Array.isArray(node.children) ? node.children : [];
-  return (
-    <div style={{ marginLeft: depth * 12 }}>
-      <button
-        className={`trace-node${text(node.spanId) === selectedId ? " selected" : ""}${text(node.status) === "ERROR" ? " error" : ""}`}
-        onClick={() => onSelect(text(node.spanId))}
-      >
-        {text(node.spanType) || "SPAN"} {text(node.name)}
-      </button>
-      {children.map((child) => (
-        <TraceTree key={text(child.spanId)} node={child} depth={depth + 1} selectedId={selectedId} onSelect={onSelect} />
-      ))}
-    </div>
-  );
+function filterTrace(trace: JsonRecord | null, typeFilter: string, errorsOnly: boolean): JsonRecord | null {
+  if (!trace) {
+    return null;
+  }
+  const body = asRecord(trace.trace);
+  const timeline = Array.isArray(body?.timeline) ? body.timeline : [];
+  return {
+    ...trace,
+    trace: {
+      ...(body ?? {}),
+      timeline: timeline.filter((item) => {
+        const row = asRecord(item);
+        if (typeFilter && text(row?.spanType) !== typeFilter) {
+          return false;
+        }
+        if (errorsOnly && text(row?.status) !== "ERROR") {
+          return false;
+        }
+        return true;
+      }),
+    },
+  };
 }
 
 function StabilityPanel({ projectId, token, runId }: PanelProps) {

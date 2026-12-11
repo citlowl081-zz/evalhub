@@ -7,10 +7,12 @@ import { EvaluatorsPage } from "./pages/EvaluatorsPage";
 import { ExperimentsPage } from "./pages/ExperimentsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { ReportsPage } from "./pages/ReportsPage";
 import { RunCreatePage } from "./pages/RunCreatePage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
+import { TracePage } from "./pages/TracePage";
 import { useSession } from "./session";
 
 function Protected() {
@@ -35,6 +37,8 @@ export function App() {
         <Route path="runs/new" element={<RunCreatePage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
+        <Route path="reports" element={<ReportsPage />} />
+        <Route path="traces" element={<TracePage />} />
         <Route path="experiments" element={<ExperimentsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

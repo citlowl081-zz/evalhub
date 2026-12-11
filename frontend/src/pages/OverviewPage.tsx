@@ -1,10 +1,17 @@
+import {
+  ApartmentOutlined,
+  BarChartOutlined,
+  DatabaseOutlined,
+  FileSearchOutlined,
+  ThunderboltOutlined,
+} from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Table, Tag } from "antd";
+import { Button, Table, Tag } from "antd";
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import { MetricBars } from "../components/MetricBars";
 import { QueryState } from "../components/States";
-import { asRecord, isActiveRun, text } from "../lib/display";
+import { asRecord, text } from "../lib/display";
 import { useSession } from "../session";
 
 export function OverviewPage() {
@@ -20,79 +27,154 @@ export function OverviewPage() {
     queryKey: ["targets", projectId],
     queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
   });
-  const benchmarks = useQuery({
-    queryKey: ["benchmarks", projectId],
-    queryFn: ({ signal }) => api.listBenchmarks(token, projectId, signal),
-  });
   const runs = useQuery({
     queryKey: ["runs", projectId, 1, ""],
-    queryFn: ({ signal }) => api.listRuns(token, projectId, { page: 1, pageSize: 20 }, signal),
-    refetchInterval: (query) =>
-      query.state.data?.data.some((item) => isActiveRun(item.status)) ? 3000 : false,
+    queryFn: ({ signal }) => api.listRuns(token, projectId, { page: 1, pageSize: 8 }, signal),
   });
-  const loading = datasets.isLoading || targets.isLoading || benchmarks.isLoading || runs.isLoading;
-  const error = datasets.error ?? targets.error ?? benchmarks.error ?? runs.error;
+  const loading = datasets.isLoading || targets.isLoading || runs.isLoading;
+  const error = datasets.error ?? targets.error ?? runs.error;
   const rows = runs.data?.data ?? [];
-  const statusCounts = new Map<string, number>();
-  let ragRuns = 0;
-  let otherRuns = 0;
-  for (const row of rows) {
-    const status = text(row.status) || "未知";
-    statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1);
-    const spec = asRecord(row.spec);
-    if (spec?.ragMode) {
-      ragRuns += 1;
-    } else {
-      otherRuns += 1;
-    }
-  }
+  const experimentCount = new Set(
+    rows.map((row) => text(asRecord(row.spec)?.experimentName) || text(asRecord(asRecord(row.spec)?.experiment)?.name)),
+  ).size;
 
   return (
     <div className="page">
       <div className="page-heading">
         <div>
-          <h1>项目总览</h1>
-          <p>计数来自当前项目接口。不同 Benchmark 的分数不会被汇总成一个全局能力分。</p>
+          <h1>项目评测总览</h1>
+          <p>Evaluation Workspace</p>
         </div>
+        <Button type="primary" onClick={() => navigate("/runs/new")}>
+          + 创建评测
+        </Button>
       </div>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 12 }}
-        message="真实模型验收仍以运行元数据为准"
-        description="工作台不会根据模型名称猜测结果是否来自真实模型。确定性 Demo 会标记为测试替身；外部 Adapter 标记为尚未验收。"
-      />
-      <QueryState isLoading={loading} error={error}>
-        <div className="stat-grid">
-          <div className="stat"><b>{datasets.data?.pagination.total ?? "—"}</b><span>数据集</span></div>
-          <div className="stat"><b>{targets.data?.length ?? "—"}</b><span>被测系统</span></div>
-          <div className="stat"><b>{benchmarks.data?.length ?? "—"}</b><span>Benchmark</span></div>
-          <div className="stat"><b>{runs.data?.pagination.total ?? "—"}</b><span>评测任务</span></div>
-          <div className="stat"><b>{rows.filter((row) => isActiveRun(row.status)).length}</b><span>本页运行中</span></div>
+      <QueryState isLoading={false} error={error}>
+        <div className="overview-grid">
+          <StatCard
+            title="评测数据集"
+            icon={<DatabaseOutlined />}
+            value={datasets.isLoading ? null : datasets.data?.pagination.total}
+            waiting={datasets.isLoading}
+          />
+          <StatCard
+            title="被测系统"
+            icon={<ApartmentOutlined />}
+            value={targets.isLoading ? null : targets.data?.length}
+            waiting={targets.isLoading}
+          />
+          <StatCard
+            title="评测任务"
+            icon={<ThunderboltOutlined />}
+            value={runs.isLoading ? null : runs.data?.pagination.total}
+            waiting={runs.isLoading}
+          />
+          <StatCard
+            title="实验对比"
+            icon={<BarChartOutlined />}
+            value={runs.isLoading ? null : experimentCount}
+            waiting={runs.isLoading}
+            hint={runs.data?.pagination.hasMore ? "仅统计已加载任务" : "按已加载任务的实验名"}
+          />
         </div>
-        <MetricBars
-          items={[
-            { name: "本页 RAG 模式任务", value: ragRuns },
-            { name: "本页未声明 RAG 模式", value: otherRuns },
-            ...[...statusCounts.entries()].map(([name, value]) => ({ name: `状态 ${name}`, value })),
-          ]}
-        />
-        {runs.data?.pagination.hasMore ? <p>状态分布只覆盖已加载的第一页任务。</p> : null}
-        <Table
-          style={{ marginTop: 12 }}
-          rowKey={(row) => text(row.id)}
-          dataSource={rows}
-          pagination={false}
-          locale={{ emptyText: "还没有评测任务" }}
-          onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}
-          columns={[
-            { title: "名称", dataIndex: ["spec", "name"], render: (_value, row) => text(asRecord(row.spec)?.name) },
-            { title: "状态", dataIndex: "status", render: (value) => <Tag>{text(value)}</Tag> },
-            { title: "RAG 模式", render: (_value, row) => text(asRecord(row.spec)?.ragMode) || "未声明" },
-            { title: "任务 ID", dataIndex: "id", render: (value) => text(value) },
-          ]}
-        />
+        <section className="panel">
+          <h2>评测能力</h2>
+          <Capability
+            icon="RAG"
+            title="RAG Evaluation"
+            detail="检索 · 生成 · 端到端"
+            onClick={() => navigate("/reports")}
+          />
+          <Capability
+            icon="Ag"
+            title="Agent Evaluation"
+            detail="工具 · 终态 · 稳定性"
+            onClick={() => navigate("/traces")}
+          />
+          <Capability
+            icon="Ex"
+            title="Experiment Analysis"
+            detail="对比 · 归因 · 重评分"
+            onClick={() => navigate("/experiments")}
+          />
+        </section>
+        <section className="panel">
+          <h2>最近评测任务</h2>
+          {loading ? <p className="muted">等待 API 数据</p> : null}
+          {!loading && rows.length === 0 ? (
+            <div className="empty-block">
+              <div>
+                <FileSearchOutlined />
+                <div>等待接入真实评测任务</div>
+              </div>
+            </div>
+          ) : null}
+          {rows.length > 0 ? (
+            <Table
+              rowKey={(row) => text(row.id)}
+              dataSource={rows}
+              pagination={false}
+              onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}
+              columns={[
+                { title: "任务名称", render: (_value, row) => text(asRecord(row.spec)?.name) || "未命名任务" },
+                {
+                  title: "类型",
+                  render: (_value, row) => (asRecord(row.spec)?.ragMode ? "RAG" : "Agent / 通用"),
+                },
+                { title: "状态", dataIndex: "status", render: (value) => <Tag>{text(value) || "未知"}</Tag> },
+              ]}
+            />
+          ) : null}
+        </section>
       </QueryState>
     </div>
+  );
+}
+
+function StatCard({
+  title,
+  icon,
+  value,
+  waiting,
+  hint,
+}: {
+  title: string;
+  icon: ReactNode;
+  value: number | null | undefined;
+  waiting: boolean;
+  hint?: string;
+}) {
+  return (
+    <article className="stat-card">
+      <header>
+        {title}
+        {icon}
+      </header>
+      <b>{waiting || value === null || value === undefined ? "—" : value}</b>
+      <span>{waiting ? "等待 API 数据" : hint ?? "当前项目"}</span>
+    </article>
+  );
+}
+
+function Capability({
+  icon,
+  title,
+  detail,
+  onClick,
+}: {
+  icon: string;
+  title: string;
+  detail: string;
+  onClick: () => void;
+}) {
+  return (
+    <button className="capability" onClick={onClick}>
+      <i>{icon}</i>
+      <span>
+        <strong>{title}</strong>
+        <small>{detail}</small>
+      </span>
+      <em>›</em>
+    </button>
   );
 }

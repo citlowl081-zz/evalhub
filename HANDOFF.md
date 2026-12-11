@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: c8870656ff0b70d1bcdd70318881db8cfb54ce32
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: c9c354f86a5029ff1d3d63b60a3352a1bd6242e6
+worktree_fingerprint: 06c6b4d087bc62432ad04bc0bafa819569f9337b76fc572ce38c2042558ef158
 db_head: a9d2e4f6b801
-last_verified_at: 2026-12-11T04:48:11.598963+00:00
+last_verified_at: 2026-12-11T06:10:14.204416+00:00
 -->
 
 ## 1. 项目目标
@@ -17,7 +17,7 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 
 - Phase 2：`IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
-- Phase 4：`COMPLETED_WITH_LIMITATIONS`
+- Phase 4：`NEEDS FIX`
 
 ## 3. 当前任务与验收标准
 
@@ -47,16 +47,17 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Agent Trace Tree、稳定性、失败归因、兼容性、环境配置和报告 API。
 - 无数据库结构变化，未覆盖历史评分数据。
 - Phase 4 工作台、评测查看接口、分页修正和 Cursor 项目规则。
+- 工作台导航、总览和 Trace Explorer 已按参考布局调整；示例轨迹与真实执行分开标记。
 
 ## 5. 正在进行
 
-Phase 4 工作台实现已停止扩张。真实模型验收和 Compose 镜像重建尚未做。
+当前工作区冻结。Codex 接管审查结论为 `NEEDS FIX`，F-01 至 F-05 尚未开始整改。
 
 ## 6. 下一步
 
-1. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
-2. 重建 API 与 `web` 镜像后再跑容器 E2E。
-3. 由业务专家审核 RAG 和 Agent 候选集。
+1. 完成 F-01 至 F-05，并提交复核证据。
+2. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
+3. 重建 API 与 `web` 镜像后再跑容器 E2E。
 4. 不要自动进入 Phase 5。
 
 ## 7. 重要架构约束
@@ -139,22 +140,26 @@ EVALHUB_PROVIDER_MOCK_URL=http://host.docker.internal:59090 \
 
 ## 12. 最近验证结果
 
-2026-12-11 Phase 4：
+2026-12-11 工作区冻结轮次，只记录本轮实际执行的命令：
 
 ```text
-非 PostgreSQL/非 E2E:  134 passed, 24 deselected
-PostgreSQL:            21 passed, 137 deselected
-前端:                  typecheck/lint/build passed，11 tests
-本机 API + Docker Worker 冒烟: RAG COMPLETED，Agent COMPLETED
-浏览器:                项目创建和 RAG 候选集载入已核对
-容器 E2E:              本轮未重跑
-真实模型:              BLOCKED
+cd frontend && npm run typecheck   passed
+cd frontend && npm test            3 files, 11 passed
+cd frontend && npm run lint        passed
+cd frontend && npm run build       passed
+生产包告警：dist/assets/index-DxrC6Z-M.js 2,298.02 kB，gzip 741.30 kB
 ```
 
-本轮冒烟 Run 由 `scripts/phase4_workspace_smoke.py` 打到本机 Phase 4 API，
-并由已经在运行的 Docker Worker 执行。RAG 指标为 recall/precision/mrr/ndcg。
-Agent 样本是候选集第一条，任务成功率为 0，pass@k 为 0，validTrials 为 2。
-这是实测结果，不是历史容器报告。
+本轮没有运行容器 E2E、真实模型验证、Phase Gate 或浏览器验收。
+
+`uv run python scripts/quality_gate.py --level task` 在刷新 Handoff 元数据前返回 FAIL：
+python_syntax、ruff、security_scan、architecture、task_tests 为 PASS；
+task_tests 为 134 passed、24 deselected、1 warning；handoff 为 FAIL，
+原因是 `HANDOFF_WORKTREE_STALE`。
+
+`python scripts/handoff_check.py --update-meta` 之后再次运行同一 Task Gate，
+2026-12-11T06:08:43Z 结果为 PASS：6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED。
+task_tests 仍是 134 passed、24 deselected、1 warning。这不是 Phase Gate。
 
 ## 13. 当前已知问题
 

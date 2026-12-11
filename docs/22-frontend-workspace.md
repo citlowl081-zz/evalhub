@@ -7,6 +7,8 @@
 
 工作台位于 `frontend/`，使用 React、TypeScript、Vite、Ant Design 和 ECharts。页面通过 `/api/v1` 访问 FastAPI。开发服务器把 `/api` 代理到 API，生产 Compose 的 `web` 服务由 nginx 反代到 `api:8000`。
 
+界面按评测工作台参考稿组织：顶栏品牌、浅色分组导航、总览四张计数卡、评测能力入口和最近任务。Trace 分析使用左侧执行树、跨度时间轴、Input/Output/Evidence 和状态差异。没有选中真实 ExecutionResult 时，Trace 页只显示带“示例轨迹”标记的布局示意，并写明它不代表模型运行结果。
+
 已接通的页面：
 
 - 项目进入和创建。管理员令牌只存在于当次表单状态。

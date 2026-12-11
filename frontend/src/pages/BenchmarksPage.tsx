@@ -14,6 +14,7 @@ export function BenchmarksPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown>(null);
+  const [form] = Form.useForm();
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -38,6 +39,7 @@ export function BenchmarksPage() {
       {notice ? <Alert type="success" message={notice} style={{ marginBottom: 12 }} /> : null}
       {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
       <Form
+        form={form}
         layout="vertical"
         style={{ maxWidth: 720 }}
         onFinish={async (values: {
@@ -99,38 +101,41 @@ export function BenchmarksPage() {
           <Button type="primary" htmlType="submit">创建并冻结</Button>
           <Button
             htmlType="button"
-            onClick={async (event) => {
-              const form = event.currentTarget.closest("form");
-              if (!form) {
-                return;
-              }
-              const data = new FormData(form);
-              const names = data.getAll("evaluatorNames").map(String);
-              if (!data.get("targetVersionId") || !data.get("datasetVersionId")) {
-                setError("兼容性检查需要 TargetVersion 和 DatasetVersion");
+            onClick={async () => {
+              const values = form.getFieldsValue() as {
+                name?: string;
+                benchmarkType?: string;
+                datasetVersionId?: string;
+                evaluatorNames?: string[];
+                trialsPerCase?: number;
+                ragMode?: string;
+                targetVersionId?: string;
+              };
+              if (!values.targetVersionId || !values.datasetVersionId || !values.evaluatorNames?.length) {
+                setError("兼容性检查需要数据集版本、指标和 TargetVersion");
                 return;
               }
               try {
                 const benchmark = await api.createBenchmark(token, projectId, {
-                  name: `${data.get("name")}-check`,
-                  benchmarkType: String(data.get("benchmarkType") || "MIXED"),
+                  name: `${values.name ?? "benchmark"}-check`,
+                  benchmarkType: values.benchmarkType || "MIXED",
                 });
                 const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
-                  datasetVersionId: String(data.get("datasetVersionId")),
-                  evaluatorNames: names,
-                  trialsPerCase: Number(data.get("trialsPerCase") || 1),
+                  datasetVersionId: values.datasetVersionId,
+                  evaluatorNames: values.evaluatorNames,
+                  trialsPerCase: values.trialsPerCase || 1,
                   thresholdPolicy: {},
-                  ragMode: data.get("ragMode") || null,
+                  ragMode: values.ragMode || null,
                   publish: false,
                 });
-                const mode = data.get("ragMode") ? "rag" : "agent";
+                const mode = values.ragMode ? "rag" : "agent";
                 const result = await api.checkCompatibility(token, projectId, mode, {
                   benchmarkVersionId: text(version.id),
-                  targetVersionId: String(data.get("targetVersionId")),
-                  ragMode: data.get("ragMode") || null,
+                  targetVersionId: values.targetVersionId,
+                  ragMode: values.ragMode || null,
                 });
                 setPreview(result);
-                setNotice("兼容性检查已返回，不代表任务已经创建为正式运行");
+                setNotice("兼容性检查已返回。这次检查会留下一个未发布的 Benchmark 草稿。");
               } catch (caught) {
                 setError(errorPresentation(caught).detail);
               }
