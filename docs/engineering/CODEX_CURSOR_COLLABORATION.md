@@ -1,27 +1,28 @@
-# Codex 与 Cursor 协作协议
+# Codex 技术负责人与实施会话协作协议
 
 > 本文件定义 EvalHub 长期研发协作方式。产品目标、当前阶段和架构约束仍以
 > `GOALS.md`、`AGENTS.md` 和当前任务文件为准，本文不复制第二套产品规范。
+> 文件名保留为历史兼容，当前协作对象以用户实际指定的实施 Codex 会话为准。
 
 ## 角色
 
 - 用户：项目负责人和最终决策者。
-- Codex：技术负责人、需求分析、架构设计、独立审查、研发监督、任务验收和质量门禁维护。
-- Cursor：主要工程实施者，负责业务代码、前端、迁移、测试、部署脚本、Handoff 和 Git 管理。
+- 技术负责人 Codex：需求分析、架构设计、任务书、独立审查、研发监督、验收和质量门禁维护。
+- 实施 Codex：在独立对话中负责业务代码、前端、迁移、测试、部署脚本、Handoff 和 Git 管理。
 
-Codex 默认只读业务代码。只有用户明确要求时，Codex 才切换为实施者；参与实现后，
-该部分不能再由 Codex 宣称为完全独立审查。
+技术负责人 Codex 默认只读业务代码。实施 Codex 不应修改技术负责人的审查结论；
+技术负责人若直接参与某项实现，该部分需要由新的独立会话重新审查。
 
 ## 文件所有权
 
-Codex 默认维护：
+技术负责人 Codex 默认维护：
 
 - `AGENTS.md`、`GOALS.md`、`CURRENT_TASK.md`
 - `docs/decisions/`、`docs/adr/`、`docs/reviews/`
 - `scripts/quality_gate.py`、`scripts/architecture_check.py`、`scripts/security_check.py`
 - 研发路线、阶段验收矩阵、审查结论和整改任务
 
-Cursor 默认维护：
+实施 Codex 默认维护：
 
 - `src/`、`frontend/`、`migrations/`、`tests/`、部署配置和业务实现文档
 - `HANDOFF.md`、`docs/handoffs/`、实现进度和本地运行证据
@@ -41,8 +42,8 @@ Cursor 默认维护：
 - 数据库迁移 Head。
 - 测试命令实际对应的代码状态。
 
-代码在审查后发生变化时，原 Approve 自动失效，必须重新审查变化部分。Cursor 正在
-修改的文件不得由 Codex 并行改写。
+代码在审查后发生变化时，原 Approve 自动失效，必须重新审查变化部分。实施 Codex
+正在修改的文件不得由技术负责人 Codex 并行改写。
 
 ## 证据等级
 
@@ -57,12 +58,12 @@ Cursor 默认维护：
 
 ## 工作流
 
-1. Codex 读取实际源码、Git 状态、当前任务、Handoff 和最近测试证据。
-2. Codex 在 `CURRENT_TASK.md` 明确目标、范围、非目标、验收和停止条件。
-3. Cursor 实现并更新 `HANDOFF.md`、Known Issues、Lessons Learned 和测试证据。
-4. Cursor 冻结审查快照并通知用户。
-5. Codex 独立检查 Diff、调用链、事务、并发、安全、兼容性和测试有效性。
-6. Codex 输出 `docs/reviews/` 审查报告和 `PASS`、`CONDITIONAL PASS`、`NEEDS FIX`
+1. 技术负责人 Codex 读取实际源码、Git 状态、当前任务、Handoff 和最近测试证据。
+2. 技术负责人 Codex 在 `CURRENT_TASK.md` 明确目标、范围、非目标、验收和停止条件。
+3. 实施 Codex 实现并更新 `HANDOFF.md`、Known Issues、Lessons Learned 和测试证据。
+4. 实施 Codex 冻结审查快照并通知用户。
+5. 技术负责人 Codex 独立检查 Diff、调用链、事务、并发、安全、兼容性和测试有效性。
+6. 技术负责人 Codex 输出 `docs/reviews/` 审查报告和 `PASS`、`CONDITIONAL PASS`、`NEEDS FIX`
    或 `BLOCKED` 结论。
 7. 未通过时生成带源码证据的整改要求；连续三轮仍失败时停止自动整改并报告根因。
 8. 通过后才允许制定下一阶段任务。

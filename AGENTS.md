@@ -78,19 +78,37 @@
 - 纯读取、概念问答和代码浏览任务不得触发全量测试；变更相关 Hook 必须使用文件指纹节流。
 - Stop Hook 自动续跑最多 1 次；超过上限必须停止并保留失败报告。
 
-## Codex 与 Cursor 协作
+## Codex 多会话协作
 
-- Codex 默认承担技术负责人、架构、需求、独立审查和研发监督，不直接改 Cursor
-  正在实现的业务代码；用户明确要求时才切换为实施者。
-- Cursor 默认负责 `src/`、`frontend/`、`migrations/`、`tests/`、业务实现文档、
-  `HANDOFF.md` 和 Git；Codex 默认负责 `CURRENT_TASK.md`、协议、路线、审查和门禁脚本。
+- 技术负责人 Codex 会话承担架构、需求、任务书、独立审查和研发监督，不直接改
+  实施会话正在修改的业务代码。
+- 实施 Codex 会话负责 `src/`、`frontend/`、`migrations/`、`tests/`、业务实现文档、
+  `HANDOFF.md` 和 Git。两个会话必须通过共享文件和固定 Git 快照交接。
 - 审查必须固定分支、HEAD、工作区指纹、文件范围和测试代码状态。审查后源码变化时，
   原结论自动失效。
 - 证据必须标记 `REPORTED`、`SOURCE_VERIFIED`、`TEST_VERIFIED`、`MOCK_VERIFIED`、
   `REAL_MODEL_VERIFIED` 或 `NOT_VERIFIED`。
 - 未通过审查的问题写入 `docs/engineering/KNOWN_ISSUES.md`；影响阶段的结论写入
   `docs/reviews/`，不得由实现方改写为通过。
-- 详细协作流程见 `docs/engineering/CODEX_CURSOR_COLLABORATION.md`。
+- 详细协作流程见 `docs/engineering/CODEX_CURSOR_COLLABORATION.md`。文件名保留为
+  历史兼容，当前内容适用于“技术负责人 Codex + 实施 Codex”双会话模式。
+
+## 扩展点与开闭原则
+
+- `domain`、`runner`、核心 `protocols` 和稳定 API 契约是封闭核心。新增 Target、
+  Evaluator、Environment、模型 Provider 或任务流程时，不得为每种实现向 Runner
+  或 API Route 继续堆叠业务分支。
+- 扩展通过既有 `TargetAdapter`、`Evaluator`、`Environment`、`JudgeProvider`
+  协议和受控 Registry/Factory Map 接入。新增实现应拥有自己的 Adapter 模块和契约
+  测试，现有 Runner 行为保持不变。
+- `worker/factory.py` 的 adapter/evaluator 条件链是当前已知扩展热点。后续新增
+  第二类外部 Adapter 前，应先建立最小 typed registry；不要顺便重构无关模块。
+- 新增 Bootstrap、Demo 或业务 Flow 优先采用数据驱动目录项，不在前端和 API 中
+  复制同一套枚举与分支。
+- 每项扩展必须声明能力、输入字段、错误语义、版本标识和禁用条件；未安装或未配置
+  时失败关闭或返回明确状态，不得静默降级为 0 分或成功。
+- 开闭原则不用于制造抽象。只有一个实现且无真实扩展需求时，继续使用直接代码；
+  出现多个稳定实现或同一工厂反复修改时，才引入 Registry/Factory。
 
 ## Development Harness
 
