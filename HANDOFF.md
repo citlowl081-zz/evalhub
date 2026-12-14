@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 7ea1f4fa57d25672ae6e0e50a2888f88d646acd1
+git_head: ecd75e5dfe2a3cad23bd3c7eae18836f8de99906
 worktree_fingerprint: 8305b23efb28b6411c5e5c3e401daccc3b9fbfbf95f12460f1f79731fb9faa50
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T07:13:13.154080+00:00
+last_verified_at: 2026-12-14T07:14:01.275508+00:00
 -->
 
 ## 1. 项目目标
@@ -440,7 +440,7 @@ EVALHUB_REAL_MODEL_API_KEY
 
 Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻塞非依赖任务。
 
-真实模型验收仍然 BLOCKED。2026-12-14 工作台已提交为 `7ea1f4f`，并推到 `https://github.com/citlowl081-zz/evalhub` 的 `main`。
+真实模型验收仍然 BLOCKED。2026-12-14 工作台已提交到本地 `main`：`7ea1f4f`，交接记录是 `ecd75e5`。推送到 `https://github.com/citlowl081-zz/evalhub` 时被项目 Hook 拦住，远程 `main` 仍停在 `58a6206`。
 
 ## 15. 最近 Git 基线
 
@@ -451,7 +451,7 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 feat: publish the phase 4 evaluation workbench
 ```
 
-远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 已把登录、数据集导入、轨迹记录和模型配置提交并推到 `main`。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有提交。没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
+远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 已把登录、数据集导入、轨迹记录和模型配置提交到本地 `main`，比 `origin/main` 超前。推送被项目 Hook 拦住，还没有到 GitHub。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有提交。没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
 
 ## 16. 重要变更文件
 
