@@ -171,7 +171,7 @@ uv run python scripts/handoff_check.py --update-meta
 - 工作区指纹与 metadata 一致。
 - Alembic revision 可读取。
 
-`HANDOFF.md` 不参与自身指纹，避免更新 Handoff 时产生循环。
+`HANDOFF.md` 不参与自身指纹，避免更新 Handoff 时产生循环。指纹在读取数据库版本之后计算，避免慢查询期间的文件变化把刚写入的指纹立刻判旧。Cursor Stop Hook 只在指纹过期时自行重写这四行元数据，不再为此再开一轮对话。缺章节、Git 基线无效或元数据缺失仍然提示补交接记录。这次自动重写不是 Quality Gate。
 
 ## 9. 隔离故障验证
 

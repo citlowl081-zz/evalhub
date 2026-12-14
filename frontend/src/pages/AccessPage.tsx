@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input, Space, Typography } from "antd";
+import { Alert, Button, Form, Input } from "antd";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
@@ -8,86 +8,45 @@ import { useSession } from "../session";
 export function AccessPage() {
   const navigate = useNavigate();
   const { enter } = useSession();
-  const [adminToken, setAdminToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function connect(projectId: string, projectName: string, token: string) {
-    await api.getProject(token, projectId);
-    enter({ projectId, projectName, token });
-    navigate("/");
-  }
-
   return (
-    <main style={{ maxWidth: 560, margin: "48px auto", padding: 16 }}>
-      <Typography.Title level={3}>进入 EvalHub 项目</Typography.Title>
-      <Typography.Paragraph type="secondary">
-        管理员令牌只留在这次页面操作中，不会写入浏览器持久化存储。项目令牌保存在当前标签页的 sessionStorage，关闭标签后清除。
-      </Typography.Paragraph>
-      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
-      <Typography.Title level={5}>已有项目</Typography.Title>
-      <Form
-        layout="vertical"
-        onFinish={async (values: { projectId: string; projectName?: string; token: string }) => {
-          setBusy(true);
-          setError(null);
-          try {
-            await connect(values.projectId.trim(), values.projectName?.trim() || values.projectId.trim(), values.token.trim());
-          } catch (caught) {
-            setError(errorPresentation(caught).detail);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Form.Item name="projectId" label="项目 ID" rules={[{ required: true }]}>
-          <Input autoComplete="off" />
-        </Form.Item>
-        <Form.Item name="projectName" label="项目名称（仅用于本页显示）">
-          <Input autoComplete="off" />
-        </Form.Item>
-        <Form.Item name="token" label="项目令牌" rules={[{ required: true }]}>
-          <Input.Password autoComplete="off" />
-        </Form.Item>
-        <Button type="primary" htmlType="submit" loading={busy}>
-          进入项目
-        </Button>
-      </Form>
-      <Typography.Title level={5} style={{ marginTop: 28 }}>
-        创建项目
-      </Typography.Title>
-      <Form
-        layout="vertical"
-        onFinish={async (values: { name: string }) => {
-          setBusy(true);
-          setError(null);
-          try {
-            const created = await api.createProject(adminToken, values.name.trim());
-            setAdminToken("");
-            await connect(created.id, created.name, created.token);
-          } catch (caught) {
-            setError(errorPresentation(caught).title + "：" + errorPresentation(caught).detail);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Form.Item label="管理员令牌" required>
-          <Input.Password
-            autoComplete="off"
-            value={adminToken}
-            onChange={(event) => setAdminToken(event.target.value)}
-          />
-        </Form.Item>
-        <Form.Item name="name" label="项目名称" rules={[{ required: true }]}>
-          <Input />
-        </Form.Item>
-        <Space>
-          <Button htmlType="submit" loading={busy} disabled={adminToken.length === 0}>
-            创建并进入
+    <main className="gate">
+      <section className="gate-card">
+        <div className="brand-mark">E</div>
+        <h1>EvalHub</h1>
+        <p>使用用户名和密码进入。登录后先按分类选择项目，再查看项目里的会话记录。</p>
+        {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
+        <Form
+          layout="vertical"
+          onFinish={async (values: { username: string; password: string }) => {
+            setBusy(true);
+            setError(null);
+            try {
+              const loggedIn = await api.login(values.username.trim(), values.password);
+              enter({ username: loggedIn.username, token: loggedIn.token });
+              navigate("/projects");
+            } catch (caught) {
+              const presentation = errorPresentation(caught);
+              setError(presentation.detail || presentation.title);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" }]}>
+            <Input autoComplete="username" size="large" />
+          </Form.Item>
+          <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
+            <Input.Password autoComplete="current-password" size="large" />
+          </Form.Item>
+          <Button type="primary" htmlType="submit" loading={busy} block size="large">
+            登录
           </Button>
-        </Space>
-      </Form>
+        </Form>
+        <p className="gate-hint">本地开发账号 admin，密码 admin。</p>
+      </section>
     </main>
   );
 }

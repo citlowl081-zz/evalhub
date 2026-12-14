@@ -128,6 +128,17 @@ export async function apiRequest<T>(
 const projectPath = (projectId: string, suffix = "") => `/api/v1/projects/${projectId}${suffix}`;
 
 export const api = {
+  login: (username: string, password: string) =>
+    apiRequest<{ token: string; username: string }>("POST", "/api/v1/login", {
+      body: { username, password },
+    }),
+  listWorkspaceProjects: (token: string, signal?: AbortSignal) =>
+    apiRequest<{ data: JsonRecord[] }>("GET", "/api/v1/workspace/projects", { token, signal }),
+  createWorkspaceProject: (token: string, body: { name: string; category: string }) =>
+    apiRequest<{ id: string; name: string; category: string }>("POST", "/api/v1/workspace/projects", {
+      token,
+      body,
+    }),
   createProject: (adminToken: string, name: string) =>
     apiRequest<{ id: string; name: string; token: string }>("POST", "/api/v1/projects", {
       adminToken,
@@ -262,6 +273,8 @@ export const api = {
       body,
       idempotencyKey,
     }),
+  listTaskFlows: (token: string, projectId: string, signal?: AbortSignal) =>
+    apiRequest<{ data: JsonRecord[] }>("GET", projectPath(projectId, "/task-flows"), { token, signal }),
   listRuns: (
     token: string,
     projectId: string,
@@ -286,6 +299,15 @@ export const api = {
       token,
       signal,
     }),
+  listTraceRecords: (
+    token: string,
+    projectId: string,
+    query: Query,
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<Page<JsonRecord>>("GET", projectPath(projectId, "/traces"), { token, signal, query }),
+  getTraceRecord: (token: string, projectId: string, traceId: string, signal?: AbortSignal) =>
+    apiRequest<JsonRecord>("GET", projectPath(projectId, `/traces/${traceId}`), { token, signal }),
   agentTrace: (
     token: string,
     projectId: string,

@@ -1,9 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Form, Input, InputNumber, Select } from "antd";
-import { useRef, useState } from "react";
+import { Alert, Button, Form, Input, InputNumber, Segmented, Select } from "antd";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
+import {
+  INPUT_SHAPES,
+  OUTPUT_SHAPES,
+  contractBlockers,
+  contractFromCase,
+  contractNotes,
+  scoreFieldSummary,
+  sentInputSummary,
+  type AgentInputShape,
+  type AgentOutputShape,
+} from "../flows/agentContract";
+import { EVALUATION_FLOWS, writeTaskFlowId } from "../flows/evaluationFlows";
 import { errorPresentation, idempotencyKey, text } from "../lib/display";
 import { useSession } from "../session";
 
@@ -13,9 +25,33 @@ export function RunCreatePage() {
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const keyRef = useRef(idempotencyKey());
+  const [form] = Form.useForm();
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [inputShape, setInputShape] = useState<AgentInputShape>("fields");
+  const [outputShape, setOutputShape] = useState<AgentOutputShape>("fields");
+  const [demoFlowId, setDemoFlowId] = useState("");
+  const benchmarkVersionId = Form.useWatch("benchmarkVersionId", form) as string | undefined;
+  const demoFlow = EVALUATION_FLOWS.find((item) => item.id === demoFlowId);
+  const benchmarkVersion = useQuery({
+    queryKey: ["benchmark-version", projectId, benchmarkVersionId],
+    enabled: Boolean(benchmarkVersionId),
+    queryFn: ({ signal }) => api.getBenchmarkVersion(token, projectId, benchmarkVersionId ?? "", signal),
+  });
+  const datasetVersionId = text(benchmarkVersion.data?.datasetVersionId);
+  const cases = useQuery({
+    queryKey: ["contract-cases", projectId, datasetVersionId],
+    enabled: Boolean(datasetVersionId),
+    queryFn: ({ signal }) => api.listCases(token, projectId, datasetVersionId, 1, signal),
+  });
+  const samples = useMemo(
+    () => (cases.data?.data ?? []).map((row) => contractFromCase(row as JsonRecord)),
+    [cases.data],
+  );
+  const contract = { input: inputShape, output: outputShape };
+  const blockers = benchmarkVersionId && cases.isSuccess ? contractBlockers(contract, samples) : [];
+  const notes = benchmarkVersionId && cases.isSuccess ? contractNotes(contract, samples) : [];
   const targets = useQuery({
     queryKey: ["targets", projectId],
     queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
@@ -30,14 +66,15 @@ export function RunCreatePage() {
       <div className="page-heading">
         <div>
           <h1>创建评测</h1>
-          <p>选择已冻结的 TargetVersion 和 BenchmarkVersion。重复点击会复用同一次幂等键。</p>
+          <p>先按这份数据实际发给智能体的输入、以及只用于评分的输出来建任务。示例流程不会当成这个智能体的步骤。</p>
         </div>
         <Button onClick={() => { keyRef.current = idempotencyKey(); setPreview(null); }}>更换幂等键</Button>
       </div>
       {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
       <Form
+        form={form}
         layout="vertical"
-        style={{ maxWidth: 720 }}
+        style={{ maxWidth: 760 }}
         onFinish={async (values: {
           name: string;
           targetId: string;
@@ -82,11 +119,16 @@ export function RunCreatePage() {
               setError("样本数为空，或计划 Trial 数超过 200。请缩小数据集或重复次数。");
               return;
             }
-            const mode = values.ragMode || benchmark.ragMode ? "rag" : "agent";
+            const problems = contractBlockers(contract, samples);
+            if (problems.length > 0) {
+              setError(problems[0]);
+              return;
+            }
+            const mode = inputShape === "query" && (values.ragMode || benchmark.ragMode) ? "rag" : "agent";
             const compatibility = await api.checkCompatibility(token, projectId, mode, {
               benchmarkVersionId: values.benchmarkVersionId,
               targetVersionId: values.targetVersionId,
-              ragMode: values.ragMode || benchmark.ragMode || null,
+              ragMode: inputShape === "query" ? values.ragMode || benchmark.ragMode || null : null,
             });
             if (Array.isArray(compatibility.incompatibleMetrics) && compatibility.incompatibleMetrics.length > 0) {
               setPreview({ spec, compatibility });
@@ -97,7 +139,7 @@ export function RunCreatePage() {
               name: values.name,
               benchmarkVersionId: values.benchmarkVersionId,
               targetVersionId: values.targetVersionId,
-              ragMode: values.ragMode || null,
+              ragMode: inputShape === "query" ? values.ragMode || null : null,
               maxConcurrency: values.maxConcurrency,
               timeoutSeconds: values.timeoutSeconds,
               maxAttempts: 2,
@@ -105,6 +147,7 @@ export function RunCreatePage() {
               seed: 42,
               experimentName: values.name,
               experimentAllowedChanges: values.experimentAllowedChanges,
+              workflowId: demoFlow?.id ?? null,
             }, keyRef.current);
             navigate(`/runs/${text(created.id)}`);
           } catch (caught) {
@@ -114,12 +157,86 @@ export function RunCreatePage() {
           }
         }}
       >
-        <Form.Item name="name" label="任务名称" rules={[{ required: true }]}><Input /></Form.Item>
-        <VersionPicker label="被测系统" parentName="targetId" versionName="targetVersionId" kind="targets" parents={targets.data ?? []} token={token} projectId={projectId} />
+        <Form.Item name="name" label="任务名称" rules={[{ required: true, message: "请填写任务名称" }]}><Input placeholder="例如 可比分析智能体" /></Form.Item>
         <VersionPicker label="Benchmark" parentName="benchmarkId" versionName="benchmarkVersionId" kind="benchmarks" parents={benchmarks.data ?? []} token={token} projectId={projectId} />
-        <Form.Item name="ragMode" label="覆盖 RAG 模式">
-          <Select allowClear options={["RETRIEVAL_ONLY", "GENERATION_ONLY", "END_TO_END"].map((value) => ({ value, label: value }))} />
+        <section className="contract-board">
+          <h2>智能体接口</h2>
+          <p className="muted">输入会进入被测系统。评分字段只留在评测侧，创建页不显示预期值。</p>
+          <div className="contract-grid">
+            <div>
+              <span>发给智能体</span>
+              <Segmented
+                block
+                value={inputShape}
+                options={INPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
+                onChange={(value) => setInputShape(value as AgentInputShape)}
+              />
+              <p>{INPUT_SHAPES.find((item) => item.value === inputShape)?.detail}</p>
+            </div>
+            <div>
+              <span>用来评分</span>
+              <Segmented
+                block
+                value={outputShape}
+                options={OUTPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
+                onChange={(value) => setOutputShape(value as AgentOutputShape)}
+              />
+              <p>{OUTPUT_SHAPES.find((item) => item.value === outputShape)?.detail}</p>
+            </div>
+          </div>
+          {benchmarkVersionId && !cases.isLoading ? (
+            <div className="contract-grid">
+              <div>
+                <span>这份数据会送出</span>
+                <strong>{sentInputSummary(samples).join("、") || "没有可发送的输入"}</strong>
+              </div>
+              <div>
+                <span>只用于评分的字段</span>
+                <strong>{scoreFieldSummary(samples).join("、") || "没有列出字段名"}</strong>
+              </div>
+            </div>
+          ) : null}
+          {blockers.map((item) => <Alert key={item} type="warning" showIcon message={item} style={{ marginTop: 8 }} />)}
+          {notes.map((item) => <Alert key={item} type="info" showIcon message={item} style={{ marginTop: 8 }} />)}
+        </section>
+        <VersionPicker label="被测系统" parentName="targetId" versionName="targetVersionId" kind="targets" parents={targets.data ?? []} token={token} projectId={projectId} />
+        {inputShape === "query" ? (
+          <Form.Item name="ragMode" label="RAG 模式">
+            <Select
+              allowClear
+              placeholder="不是检索问答时留空"
+              options={[
+                { value: "RETRIEVAL_ONLY", label: "只评检索" },
+                { value: "GENERATION_ONLY", label: "只评生成" },
+                { value: "END_TO_END", label: "检索加生成" },
+              ]}
+            />
+          </Form.Item>
+        ) : null}
+        <Form.Item label="没有真实轨迹时的示例">
+          <Select
+            value={demoFlowId}
+            onChange={(value) => {
+              setDemoFlowId(value);
+              if (value) {
+                writeTaskFlowId(value);
+              }
+            }}
+            options={[
+              { value: "", label: "不套用示例流程" },
+              ...EVALUATION_FLOWS.map((item) => ({ value: item.id, label: `${item.name}（示例，不是该智能体的步骤）` })),
+            ]}
+          />
         </Form.Item>
+        {demoFlow ? (
+          <div className="flow-strip">
+            {demoFlow.steps.map((step, index) => (
+              <div key={step.id} className="flow-step">
+                <span>{index + 1}. {step.name}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <Form.Item name="experimentAllowedChanges" label="允许变化的实验因素" initialValue={["target_version_id"]}>
           <Select mode="multiple" options={[{ value: "target_version_id", label: "target_version_id" }, { value: "rag_mode", label: "rag_mode" }]} />
         </Form.Item>

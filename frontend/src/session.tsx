@@ -2,30 +2,34 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { useQueryClient } from "@tanstack/react-query";
 import { setUnauthorizedHandler } from "./api/client";
 
-const STORAGE_KEY = "evalhub.project.v1";
+const STORAGE_KEY = "evalhub.session.v2";
 
-export type ProjectSession = {
-  projectId: string;
-  projectName: string;
+export type WorkbenchSession = {
+  username: string;
   token: string;
+  projectId?: string;
+  projectName?: string;
+  category?: string;
 };
 
 type SessionContextValue = {
-  session: ProjectSession | null;
-  enter: (session: ProjectSession) => void;
+  session: WorkbenchSession | null;
+  enter: (session: WorkbenchSession) => void;
+  openProject: (project: { projectId: string; projectName: string; category: string }) => void;
+  leaveProject: () => void;
   leave: () => void;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
-function readSession(): ProjectSession | null {
+function readSession(): WorkbenchSession | null {
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) {
     return null;
   }
   try {
-    const parsed = JSON.parse(raw) as ProjectSession;
-    if (!parsed.projectId || !parsed.token) {
+    const parsed = JSON.parse(raw) as WorkbenchSession;
+    if (!parsed.username || !parsed.token) {
       return null;
     }
     return parsed;
@@ -34,20 +38,53 @@ function readSession(): ProjectSession | null {
   }
 }
 
+function writeSession(session: WorkbenchSession | null): void {
+  if (session) {
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    return;
+  }
+  sessionStorage.removeItem(STORAGE_KEY);
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const [session, setSession] = useState<ProjectSession | null>(() => readSession());
+  const [session, setSession] = useState<WorkbenchSession | null>(() => readSession());
 
   const value = useMemo<SessionContextValue>(
     () => ({
       session,
       enter: (next) => {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        writeSession(next);
         queryClient.clear();
         setSession(next);
       },
+      openProject: (project) => {
+        setSession((current) => {
+          if (!current) {
+            return current;
+          }
+          const next = { ...current, ...project };
+          writeSession(next);
+          queryClient.clear();
+          return next;
+        });
+      },
+      leaveProject: () => {
+        setSession((current) => {
+          if (!current) {
+            return current;
+          }
+          const next = {
+            username: current.username,
+            token: current.token,
+          };
+          writeSession(next);
+          queryClient.clear();
+          return next;
+        });
+      },
       leave: () => {
-        sessionStorage.removeItem(STORAGE_KEY);
+        writeSession(null);
         queryClient.clear();
         setSession(null);
       },
@@ -57,7 +94,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      sessionStorage.removeItem(STORAGE_KEY);
+      writeSession(null);
       queryClient.clear();
       setSession(null);
     });

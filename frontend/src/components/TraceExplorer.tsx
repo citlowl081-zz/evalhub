@@ -2,121 +2,141 @@ import { useEffect, useMemo, useState } from "react";
 import type { JsonRecord } from "../api/client";
 import { asRecord, text } from "../lib/display";
 import { SafeJson } from "./States";
+import { diffLines, rowsFromTrace, spanWindow, type TraceRow } from "./traceRows";
 
-type TraceRow = {
-  id: string;
-  name: string;
-  kind: "llm" | "tool" | "agent" | "other";
-  depth: number;
-  start: number | null;
-  duration: number | null;
-  input: unknown;
-  output: unknown;
-  evidence: unknown;
-  status: string;
+const SCORE_LABEL: Record<string, string> = {
+  PASSED: "通过",
+  FAILED: "不通过",
+  NOT_APPLICABLE: "不适用",
+  DATA_MISSING: "未采集",
+  EVALUATOR_ERROR: "评分失败",
+  JUDGE_ERROR: "裁判失败",
+  INFRASTRUCTURE_ERROR: "平台失败",
+  CANCELLED: "已取消",
 };
-
-const SAMPLE_ROWS: TraceRow[] = [
-  { id: "agent", name: "售后退款 Agent", kind: "agent", depth: 0, start: 0, duration: 8, input: null, output: null, evidence: null, status: "OK" },
-  { id: "llm-1", name: "LLM Call", kind: "llm", depth: 1, start: 0.2, duration: 1.6, input: { messages: ["查询订单并申请退款"] }, output: { tool: "查询订单" }, evidence: null, status: "OK" },
-  { id: "tool-1", name: "查询订单", kind: "tool", depth: 1, start: 2, duration: 0.8, input: { order_id: "demo_order" }, output: { status: "paid" }, evidence: null, status: "OK" },
-  { id: "tool-2", name: "查询退款规则", kind: "tool", depth: 1, start: 3, duration: 0.7, input: {}, output: { window: "7d" }, evidence: null, status: "OK" },
-  { id: "llm-2", name: "LLM Call", kind: "llm", depth: 1, start: 3.9, duration: 1.4, input: null, output: { tool: "创建退款申请" }, evidence: null, status: "OK" },
-  {
-    id: "tool-3",
-    name: "创建退款申请",
-    kind: "tool",
-    depth: 1,
-    start: 5.4,
-    duration: 1.1,
-    input: { order_id: "demo_order", reason: "售后退款" },
-    output: { refund_request: "created" },
-    evidence: { spanId: "tool-3" },
-    status: "OK",
-  },
-  { id: "tool-4", name: "查询退款状态", kind: "tool", depth: 1, start: 6.7, duration: 0.6, input: { order_id: "demo_order" }, output: { status: "pending" }, evidence: null, status: "OK" },
-  { id: "final", name: "Final Response", kind: "other", depth: 1, start: 7.5, duration: 0.4, input: null, output: { answer: "已创建退款申请" }, evidence: null, status: "OK" },
-];
-
-const SAMPLE_DIFF: { path: string; change: "add" | "remove" | "change"; detail?: string }[] = [
-  { path: "refund_request", change: "add" },
-];
 
 export function TraceExplorer({
   trace,
-  sampleWhenEmpty = false,
+  example = false,
 }: {
   trace: JsonRecord | null;
-  sampleWhenEmpty?: boolean;
+  example?: boolean;
 }) {
-  const realRows = useMemo(() => rowsFromTrace(trace), [trace]);
-  const usingSample = sampleWhenEmpty && realRows.length === 0;
-  const rows = usingSample ? SAMPLE_ROWS : realRows;
-  const [selectedId, setSelectedId] = useState(usingSample ? "tool-3" : rows[0]?.id ?? "");
+  const rows = useMemo(() => rowsFromTrace(trace), [trace]);
+  const [selectedId, setSelectedId] = useState(rows[0]?.id ?? "");
   useEffect(() => {
-    setSelectedId(usingSample ? "tool-3" : realRows[0]?.id ?? "");
-  }, [usingSample, realRows]);
+    setSelectedId(rows.find((row) => row.status === "ERROR")?.id ?? rows[0]?.id ?? "");
+  }, [rows]);
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0] ?? null;
-  const [tab, setTab] = useState<"input" | "output" | "evidence">("input");
-  const diff = usingSample ? SAMPLE_DIFF : diffLines(asRecord(asRecord(trace?.environment)?.diff));
+  const diff = diffLines(asRecord(asRecord(trace?.environment)?.diff));
+  const scores = Array.isArray(trace?.scores) ? trace.scores : [];
+  const brief = asRecord(trace?.example);
+  const elapsed = spanWindow(rows);
 
   return (
-    <div>
+    <div className="trace-board">
+      <section className="trace-brief">
+        <div className="trace-brief-top">
+          <div>
+            <div className="trace-kicker">{example ? "流程示例" : "本次执行"}</div>
+            <h2>{text(brief?.title) || "执行轨迹"}</h2>
+          </div>
+          {elapsed !== null ? <span className="trace-time">步骤跨度 {formatDuration(elapsed)}</span> : <span className="trace-time">耗时未采集</span>}
+        </div>
+        {text(brief?.task) ? <p className="trace-task">{text(brief?.task)}</p> : null}
+        {text(brief?.successDefinition) ? (
+          <p className="trace-success">成功定义：{text(brief?.successDefinition)}</p>
+        ) : null}
+        {text(brief?.reply) ? <div className="trace-reply">{text(brief?.reply)}</div> : null}
+        <p className="muted">Token 和费用未在这条轨迹里采集，不会显示成 0。</p>
+      </section>
+      {rows.length === 0 ? <p className="muted">这条执行没有 Trace。页面不会根据回答补造轨迹。</p> : null}
       <div className="trace-shell">
         <aside className="trace-tree">
-          <div className="trace-kicker">TRACE TREE</div>
-          {rows.length === 0 ? <p className="muted">这条执行没有 Trace。页面不会根据回答补造轨迹。</p> : null}
+          <div className="trace-kicker">步骤</div>
           {rows.map((row) => (
             <button
               key={row.id}
-              className={`trace-node${selected?.id === row.id ? " selected" : ""}${row.status === "ERROR" ? " error" : ""}`}
-              style={{ paddingLeft: 8 + row.depth * 14 }}
+              className={`trace-step${selected?.id === row.id ? " selected" : ""}${row.status === "ERROR" ? " error" : ""}`}
+              style={{ paddingLeft: 10 + row.depth * 16 }}
               onClick={() => setSelectedId(row.id)}
             >
-              <span>{kindMark(row.kind)}</span>
-              {row.name}
+              <span className={`kind-pill ${row.kind}`}>{kindMark(row.kind)}</span>
+              <span className="trace-step-name">{row.name}</span>
+              <span className="trace-step-meta">{row.duration === null ? "未采集" : formatDuration(row.duration)}</span>
             </button>
           ))}
         </aside>
         <section className="trace-main">
-          <div className="trace-kicker">SPAN TIMELINE</div>
+          <div className="trace-kicker">时间轴</div>
           <Timeline rows={rows} selectedId={selected?.id ?? ""} onSelect={setSelectedId} />
           <div className="legend">
-            <span><i className="dot" style={{ background: "#5b8def" }} />LLM</span>
-            <span><i className="dot" style={{ background: "#3cbea0" }} />Tool</span>
+            <span><i className="dot llm" />模型</span>
+            <span><i className="dot tool" />工具</span>
+            <span><i className="dot agent" />Agent</span>
           </div>
           {selected ? (
-            <div>
-              <h3>{selected.name}</h3>
-              <div className="legend">
-                {(["input", "output", "evidence"] as const).map((item) => (
-                  <button key={item} className={tab === item ? "trace-node selected" : "trace-node"} onClick={() => setTab(item)}>
-                    {item === "input" ? "Input" : item === "output" ? "Output" : "Evidence"}
-                  </button>
-                ))}
+            <div className="trace-detail">
+              <div className="trace-detail-head">
+                <h3>{selected.name}</h3>
+                <span className={selected.status === "ERROR" ? "trace-status bad" : "trace-status"}>{selected.status === "ERROR" ? "失败" : "完成"}</span>
               </div>
-              <SafeJson value={tab === "input" ? selected.input : tab === "output" ? selected.output : selected.evidence} />
+              <div className="trace-io">
+                <div>
+                  <div className="trace-kicker">输入</div>
+                  <Payload value={selected.input} />
+                </div>
+                <div>
+                  <div className="trace-kicker">输出</div>
+                  <Payload value={selected.output} />
+                </div>
+              </div>
             </div>
           ) : null}
-          <h3>Environment State Diff</h3>
+          <h3>终态差异</h3>
           {diff.length === 0 ? <p className="muted">未采集状态差异。</p> : null}
-          {diff.map((item) => (
-            <div key={item.path} className={item.change === "remove" ? "diff-remove" : "diff-add"}>
-              {item.change === "remove" ? "− " : "+ "}
-              {item.path}
-              {item.detail ? ` ${item.detail}` : ""}
-            </div>
-          ))}
-          <p className="muted">关联任务终态验证与评分证据</p>
+          <div className="diff-list">
+            {diff.map((item) => (
+              <div key={item.path} className={item.change === "remove" ? "diff-line remove" : "diff-line"}>
+                <span>{item.change === "remove" ? "删除" : item.change === "add" ? "新增" : "变更"}</span>
+                <strong>{item.path}</strong>
+                {item.detail ? <em>{item.detail}</em> : null}
+              </div>
+            ))}
+          </div>
+          <h3>评分</h3>
+          {scores.length === 0 ? <p className="muted">没有评分记录。缺失分数不会显示成 0。</p> : null}
+          <ul className="score-list">
+            {scores.map((item, index) => {
+              const score = asRecord(item);
+              const status = text(score?.status);
+              return (
+                <li key={`${text(score?.metricKey)}-${index}`}>
+                  <span className={status === "FAILED" || status.endsWith("ERROR") ? "trace-status bad" : "trace-status"}>
+                    {SCORE_LABEL[status] || status || "未知"}
+                  </span>
+                  <strong>{text(score?.metricKey) || "未命名指标"}</strong>
+                  {text(score?.reason) ? <em>{text(score?.reason)}</em> : null}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       </div>
       <p className="disclaimer">
-        {usingSample
-          ? "Agent Trace 分析界面概念示意，轨迹和参数仅用于说明布局，不代表实际模型运行结果。"
+        {example
+          ? "这是按当前测评流程展开的确定性示例。它不是模型运行结果，也不是公司黄金集。"
           : "节点、参数和状态差异来自已保存的 ExecutionResult。未采集字段保持为空。"}
       </p>
     </div>
   );
+}
+
+function Payload({ value }: { value: unknown }) {
+  if (value === null || value === undefined) {
+    return <p className="muted">未采集</p>;
+  }
+  return <SafeJson value={value} />;
 }
 
 function Timeline({
@@ -132,15 +152,11 @@ function Timeline({
   return (
     <div className="gantt">
       {positioned.map((row) => (
-        <button key={row.id} className="gantt-row" onClick={() => onSelect(row.id)} style={{ display: "block", width: "100%", border: 0, background: "transparent", padding: 0 }}>
-          <span
-            className={`gantt-bar ${row.kind}`}
-            style={{
-              left: `${row.left}%`,
-              width: `${row.width}%`,
-              outline: row.id === selectedId ? "2px solid #2f6fed" : undefined,
-            }}
-          />
+        <button key={row.id} className={`gantt-row${row.id === selectedId ? " selected" : ""}`} onClick={() => onSelect(row.id)}>
+          <span className="gantt-label">{row.name}</span>
+          <span className="gantt-track">
+            <span className={`gantt-bar ${row.kind}${row.status === "ERROR" ? " error" : ""}`} style={{ left: `${row.left}%`, width: `${row.width}%` }} />
+          </span>
         </button>
       ))}
     </div>
@@ -164,51 +180,21 @@ function positionRows(rows: TraceRow[]): (TraceRow & { left: number; width: numb
     return {
       ...row,
       left: ((start - min) / span) * 100,
-      width: Math.max(3, (duration / span) * 100),
+      width: Math.max(4, (duration / span) * 100),
     };
   });
 }
 
-function rowsFromTrace(trace: JsonRecord | null): TraceRow[] {
-  const timeline = asRecord(trace?.trace)?.timeline;
-  const items = Array.isArray(timeline) ? timeline : [];
-  const toolCalls = Array.isArray(trace?.toolCalls) ? trace.toolCalls : [];
-  return items.map((item, index) => {
-    const row = asRecord(item) ?? {};
-    const kind = kindOf(text(row.spanType));
-    const started = Date.parse(text(row.startedAt));
-    const tool = toolCalls.map(asRecord).find((call) => text(call?.name) === text(row.name) || text(call?.toolName) === text(row.name));
-    return {
-      id: text(row.spanId) || `span-${index}`,
-      name: text(row.name) || text(row.spanType) || "未命名节点",
-      kind,
-      depth: text(row.parentSpanId) ? 1 : 0,
-      start: Number.isFinite(started) ? started : null,
-      duration: typeof row.durationMs === "number" ? row.durationMs : null,
-      input: tool?.arguments ?? row.attributes ?? null,
-      output: tool?.result ?? null,
-      evidence: row.attributes ?? null,
-      status: text(row.status) || "OK",
-    };
-  });
-}
-
-function kindOf(spanType: string): TraceRow["kind"] {
-  if (spanType === "LLM") {
-    return "llm";
+function formatDuration(ms: number): string {
+  if (ms < 1000) {
+    return `${Math.round(ms)} ms`;
   }
-  if (spanType === "TOOL") {
-    return "tool";
-  }
-  if (spanType === "AGENT") {
-    return "agent";
-  }
-  return "other";
+  return `${(ms / 1000).toFixed(1)} s`;
 }
 
 function kindMark(kind: TraceRow["kind"]): string {
   if (kind === "llm") {
-    return "LLM";
+    return "模型";
   }
   if (kind === "tool") {
     return "工具";
@@ -217,22 +203,4 @@ function kindMark(kind: TraceRow["kind"]): string {
     return "Agent";
   }
   return "节点";
-}
-
-function diffLines(diff: JsonRecord | null): { path: string; change: "add" | "remove" | "change"; detail?: string }[] {
-  if (!diff) {
-    return [];
-  }
-  return Object.entries(diff).map(([path, value]) => {
-    const change = asRecord(value);
-    const before = change?.before;
-    const after = change?.after;
-    if (before === "<missing>") {
-      return { path, change: "add" as const };
-    }
-    if (after === "<missing>") {
-      return { path, change: "remove" as const };
-    }
-    return { path, change: "change" as const, detail: "已修改" };
-  });
 }

@@ -168,10 +168,11 @@ def update_metadata(root: Path) -> dict[str, Any]:
     path = root / "HANDOFF.md"
     text = path.read_text(encoding="utf-8")
     base = git_head(root) or "unavailable"
+    db_head = current_db_head(root)
     meta = {
         "git_head": base,
         "worktree_fingerprint": worktree_fingerprint(root, base=base),
-        "db_head": current_db_head(root),
+        "db_head": db_head,
         "last_verified_at": utc_now(),
     }
     block = render_meta(meta)

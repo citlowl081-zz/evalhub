@@ -5,10 +5,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from evalhub.application.dataset_files import evaluation_field_names, present_target_input
 from evalhub.domain.models import (
     Attempt,
     AttemptStatus,
@@ -68,6 +69,7 @@ from evalhub.persistence.tables import (
     JudgeConfigRow,
     ModelProviderRow,
     ModelProviderVersionRow,
+    OperatorSessionRow,
     OutboxEventRow,
     ProjectRow,
     RunEventRow,
@@ -399,6 +401,7 @@ class PostgresRepository:
                     "providerVersionId": row.provider_version_id,
                     "providerName": row.provider_name,
                     "model": row.model,
+                    "promptTemplate": row.prompt_template,
                     "configSha256": row.config_sha256,
                     "createdAt": _utc(row.created_at).isoformat(),
                 }
@@ -856,6 +859,47 @@ class PostgresRepository:
                 )
             )
             return Trace.model_validate(row.payload) if row else None
+
+    def list_saved_traces(self) -> list[tuple[Trace, ExecutionResult, str, str, int]]:
+        with self.session_factory() as session:
+            statement = self._saved_trace_statement().order_by(
+                TraceRow.created_at.desc(),
+                TraceRow.id,
+            )
+            rows = session.execute(statement).all()
+            return [self._saved_trace(row) for row in rows]
+
+    def get_saved_trace(
+        self,
+        trace_id: str,
+    ) -> tuple[Trace, ExecutionResult, str, str, int] | None:
+        with self.session_factory() as session:
+            row = session.execute(
+                self._saved_trace_statement().where(TraceRow.id == trace_id)
+            ).first()
+            return self._saved_trace(row) if row else None
+
+    def _saved_trace_statement(self):
+        return (
+            select(TraceRow, ExecutionResultRow, TrialRow)
+            .join(
+                ExecutionResultRow,
+                ExecutionResultRow.id == TraceRow.execution_result_id,
+            )
+            .join(TrialRow, TrialRow.id == ExecutionResultRow.trial_id)
+            .where(TraceRow.project_id == self.project_id)
+        )
+
+    @staticmethod
+    def _saved_trace(row) -> tuple[Trace, ExecutionResult, str, str, int]:
+        trace_row, execution_row, trial_row = row
+        return (
+            Trace.model_validate(trace_row.payload),
+            ExecutionResult.model_validate(execution_row.payload),
+            trial_row.run_id,
+            trial_row.case_key,
+            trial_row.trial_index,
+        )
 
     def start_evaluation_batch(self, batch: EvaluationBatch) -> EvaluationBatch:
         with self.session_factory() as session, session.begin():
@@ -1557,16 +1601,27 @@ class PostgresRepository:
             row.status = "PUBLISHED"
             row.published_at = utc_now()
 
-    def create_project(self, name: str, token_hash: str) -> Project:
+    def create_project(
+        self,
+        name: str,
+        token_hash: str,
+        category: str = "未分类",
+    ) -> Project:
         with self.session_factory() as session, session.begin():
             row = ProjectRow(
                 id=str(uuid4()),
                 name=name,
+                category=category,
                 token_hash=token_hash,
                 settings={},
             )
             session.add(row)
-            return Project(id=row.id, name=row.name, created_at=utc_now())
+            return Project(
+                id=row.id,
+                name=row.name,
+                category=category,
+                created_at=utc_now(),
+            )
 
     @staticmethod
     def project_by_token_hash(
@@ -1576,20 +1631,51 @@ class PostgresRepository:
             row = session.scalar(
                 select(ProjectRow).where(ProjectRow.token_hash == token_hash)
             )
-            return (
-                Project(id=row.id, name=row.name, created_at=_utc(row.created_at))
-                if row
-                else None
-            )
+            return _project_from_row(row) if row else None
+
+    @staticmethod
+    def project_by_id(
+        session_factory: sessionmaker[Session], project_id: str
+    ) -> Project | None:
+        with session_factory() as session:
+            row = session.get(ProjectRow, project_id)
+            return _project_from_row(row) if row else None
 
     @staticmethod
     def list_projects(session_factory: sessionmaker[Session]) -> list[Project]:
         with session_factory() as session:
             rows = session.scalars(select(ProjectRow).order_by(ProjectRow.created_at)).all()
-            return [
-                Project(id=row.id, name=row.name, created_at=_utc(row.created_at))
-                for row in rows
-            ]
+            return [_project_from_row(row) for row in rows]
+
+    @staticmethod
+    def save_operator_session(
+        session_factory: sessionmaker[Session],
+        *,
+        token_hash: str,
+        username: str,
+        expires_at: datetime,
+    ) -> None:
+        with session_factory() as session, session.begin():
+            session.execute(
+                delete(OperatorSessionRow).where(OperatorSessionRow.expires_at <= utc_now())
+            )
+            session.add(
+                OperatorSessionRow(
+                    token_hash=token_hash,
+                    username=username,
+                    expires_at=expires_at,
+                )
+            )
+
+    @staticmethod
+    def operator_username(
+        session_factory: sessionmaker[Session], token_hash: str
+    ) -> str | None:
+        with session_factory() as session:
+            row = session.get(OperatorSessionRow, token_hash)
+            if row is None or _utc(row.expires_at) <= utc_now():
+                return None
+            return row.username
 
     def get_idempotency(self, key: str, request_hash: str) -> dict[str, Any] | None:
         with self.session_factory() as session:
@@ -1731,15 +1817,19 @@ class PostgresRepository:
                 )
                 .order_by(table.version_no.desc())
             ).all()
-            return [
-                {
+            listed = []
+            for row in rows:
+                item = {
                     "id": row.id,
                     "version": row.version_no,
                     "status": getattr(row, "status", "PUBLISHED"),
                     "createdAt": _utc(row.created_at).isoformat(),
                 }
-                for row in rows
-            ]
+                case_count = getattr(row, "case_count", None)
+                if isinstance(case_count, int):
+                    item["caseCount"] = case_count
+                listed.append(item)
+            return listed
 
     def describe_target_version(self, version_id: str) -> dict[str, Any]:
         with self.session_factory() as session:
@@ -1857,7 +1947,8 @@ class PostgresRepository:
                     "id": row.id,
                     "caseKey": row.case_key,
                     "caseType": row.case_type,
-                    "targetInput": row.target_input,
+                    "targetInput": present_target_input(row.target_input),
+                    "evaluationFieldNames": evaluation_field_names(row.evaluation_context),
                     "metadata": row.metadata_json,
                 }
                 for row in rows
@@ -2272,6 +2363,15 @@ class PostgresRepository:
             TrialStatus.TIMED_OUT: AttemptStatus.TIMED_OUT,
             TrialStatus.CANCELLED: AttemptStatus.CANCELLED,
         }.get(status, AttemptStatus.LOST)
+
+
+def _project_from_row(row: ProjectRow) -> Project:
+    return Project(
+        id=row.id,
+        name=row.name,
+        category=row.category or "未分类",
+        created_at=_utc(row.created_at),
+    )
 
 
 def _utc(value: datetime) -> datetime:

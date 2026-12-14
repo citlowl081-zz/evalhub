@@ -12,6 +12,8 @@ class Settings:
     )
     redis_url: str = os.getenv("EVALHUB_REDIS_URL", "redis://127.0.0.1:56379/0")
     admin_token: str = os.getenv("EVALHUB_ADMIN_TOKEN", "dev-admin-token")
+    login_username: str = os.getenv("EVALHUB_LOGIN_USERNAME", "admin")
+    login_password: str = os.getenv("EVALHUB_LOGIN_PASSWORD", "admin")
     allowed_target_hosts: frozenset[str] = frozenset(
         item.strip()
         for item in os.getenv("EVALHUB_ALLOWED_TARGET_HOSTS", "").split(",")

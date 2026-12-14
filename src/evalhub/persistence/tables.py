@@ -41,8 +41,22 @@ class ProjectRow(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(80), nullable=False, default="未分类", server_default="未分类"
+    )
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     settings: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+
+
+class OperatorSessionRow(Base):
+    __tablename__ = "operator_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class IdempotencyKeyRow(Base):

@@ -13,12 +13,14 @@ from fastapi import (
     UploadFile,
     status,
 )
+from sqlalchemy.exc import IntegrityError
 
 from evalhub.api.deps import (
     get_bootstrap_service,
     get_repository,
     get_service,
     require_admin,
+    require_operator,
     require_project,
 )
 from evalhub.api.schemas import (
@@ -28,6 +30,8 @@ from evalhub.api.schemas import (
     DatasetCreateRequest,
     DatasetCreateResponse,
     JudgeConfigRequest,
+    LoginRequest,
+    LoginResponse,
     ModelProviderCreateRequest,
     ModelProviderVersionRequest,
     ProjectCreateRequest,
@@ -40,6 +44,7 @@ from evalhub.api.schemas import (
     TargetCreateRequest,
     TargetVersionRequest,
     WorkspaceBootstrapRequest,
+    WorkspaceProjectResponse,
 )
 from evalhub.application.agent_observability import sanitize_value
 from evalhub.application.provenance import (
@@ -47,6 +52,7 @@ from evalhub.application.provenance import (
     public_secret_ref,
     worker_can_execute,
 )
+from evalhub.application.task_flows import list_task_flows, require_task_flow
 from evalhub.domain.models import CaseType, ModelProviderPurpose, Project
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.repositories.memory import RepositoryError, StateConflictError
@@ -72,8 +78,61 @@ def create_project(
     project, token = service.create_project(
         service.repository.session_factory,
         name=payload.name,
+        category=_category(payload.category),
     )
     return ProjectCreateResponse(id=project.id, name=project.name, token=token)
+
+
+@router.post("/login", response_model=LoginResponse)
+def login(
+    payload: LoginRequest,
+    service: EvalHubService = Depends(get_bootstrap_service),
+) -> LoginResponse:
+    try:
+        token = service.open_workbench(
+            username=payload.username,
+            password=payload.password,
+        )
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_LOGIN", "message": "用户名或密码不正确"},
+        ) from exc
+    return LoginResponse(token=token, username=service.settings.login_username)
+
+
+@router.get("/workspace/projects")
+def list_workspace_projects(
+    _username: str = Depends(require_operator),
+    service: EvalHubService = Depends(get_bootstrap_service),
+) -> dict:
+    projects = service.list_workspace_projects()
+    return {"data": [item.model_dump(mode="json") for item in projects]}
+
+
+@router.post("/workspace/projects", response_model=WorkspaceProjectResponse)
+def create_workspace_project(
+    payload: ProjectCreateRequest,
+    _username: str = Depends(require_operator),
+    service: EvalHubService = Depends(get_bootstrap_service),
+) -> Project:
+    try:
+        project, _token = service.create_project(
+            service.repository.session_factory,
+            name=payload.name,
+            category=_category(payload.category),
+        )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "PROJECT_EXISTS", "message": "同名项目已存在"},
+        ) from exc
+    return project
+
+
+def _category(value: str) -> str:
+    cleaned = " ".join(value.split())
+    return cleaned or "未分类"
 
 
 @router.get("/projects/{project_id}")
@@ -109,20 +168,35 @@ def list_datasets(
 @router.post("/projects/{project_id}/datasets/{dataset_id}/versions/import")
 async def import_dataset(
     dataset_id: str,
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile | None, File()] = None,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+    paths: Annotated[list[str] | None, Form()] = None,
     case_type: CaseType = Form(alias="caseType"),
     publish: bool = Form(default=False),
     service: EvalHubService = Depends(get_service),
 ) -> dict:
-    content = await file.read()
     try:
-        dataset = service.import_dataset(
-            dataset_id=dataset_id,
-            filename=file.filename or "dataset.jsonl",
-            content=content,
-            case_type=case_type,
-            publish=publish,
-        )
+        if files:
+            entries = []
+            for index, upload in enumerate(files):
+                relative = paths[index] if paths and index < len(paths) else (upload.filename or "")
+                entries.append((relative, await upload.read()))
+            dataset = service.import_dataset_entries(
+                dataset_id=dataset_id,
+                entries=entries,
+                case_type=case_type,
+                publish=publish,
+            )
+        elif file is not None:
+            dataset = service.import_dataset(
+                dataset_id=dataset_id,
+                filename=file.filename or "dataset.jsonl",
+                content=await file.read(),
+                case_type=case_type,
+                publish=publish,
+            )
+        else:
+            raise ValueError("dataset file is required")
     except (ValueError, RepositoryError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return dataset.model_dump(mode="json")
@@ -573,6 +647,12 @@ async def test_judge_connection(
         raise HTTPException(status_code=404, detail="judge config not found") from exc
 
 
+@router.get("/projects/{project_id}/task-flows")
+def list_flows(project: Project = Depends(require_project)) -> dict:
+    del project
+    return {"data": list_task_flows()}
+
+
 @router.post(
     "/projects/{project_id}/runs",
     response_model=RunCreateResponse,
@@ -598,6 +678,7 @@ def create_run(
             max_attempts=payload.maxAttempts,
             evaluator_max_attempts=payload.evaluatorMaxAttempts,
             seed=payload.seed,
+            workflow_id=require_task_flow(payload.workflowId),
             idempotency_key=idempotency_key,
         )
     except (RepositoryError, ValueError) as exc:
@@ -696,6 +777,24 @@ def get_execution(
 ) -> dict:
     execution = _not_found(repository.get_execution, execution_id, "execution result")
     return sanitize_value(execution.model_dump(mode="json"))
+
+
+@router.get("/projects/{project_id}/traces")
+def list_trace_records(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+    query: str | None = Query(default=None, alias="q", max_length=200),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return service.list_trace_records(page=page, page_size=page_size, query=query)
+
+
+@router.get("/projects/{project_id}/traces/{trace_id}")
+def get_trace_record(
+    trace_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(_not_found(service.get_trace_record, trace_id, "trace"))
 
 
 @router.get("/projects/{project_id}/execution-results/{execution_id}/trace")

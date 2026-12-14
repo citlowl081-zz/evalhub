@@ -594,6 +594,17 @@ def test_execution_commit_and_batch_append(repository) -> None:
     restored = repo.get_execution(execution.id)
     assert restored.content_sha256 == execution.content_sha256
     assert repo.get_trace(execution.id).spans[0].name == "bm25"
+    saved = repo.list_saved_traces()
+    assert [item[0].spans[0].name for item in saved] == ["bm25"]
+    assert saved[0][2] == run.id
+    assert repo.get_saved_trace(saved[0][0].trace_id)[1].id == execution.id
+    other_project = repo.create_project(
+        name=f"trace-other-{time.time_ns()}",
+        token_hash=f"{time.time_ns():064x}"[-64:],
+    )
+    other = PostgresRepository(factory, other_project.id)
+    assert other.list_saved_traces() == []
+    assert other.get_saved_trace(saved[0][0].trace_id) is None
     assert repo.list_batches(execution.id) == [batch]
     assert repo.list_results(batch.id) == [result]
     with factory() as session:

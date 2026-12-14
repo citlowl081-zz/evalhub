@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import Field
@@ -9,6 +10,24 @@ from evalhub.domain.models import RagEvaluationMode, StrictModel
 
 class ProjectCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=200)
+    category: str = Field(default="未分类", min_length=1, max_length=80)
+
+
+class LoginRequest(StrictModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class LoginResponse(StrictModel):
+    token: str
+    username: str
+
+
+class WorkspaceProjectResponse(StrictModel):
+    id: str
+    name: str
+    category: str
+    created_at: datetime
 
 
 class ProjectCreateResponse(StrictModel):
@@ -105,6 +124,7 @@ class RunCreateRequest(StrictModel):
     maxAttempts: int = Field(default=2, ge=1, le=10)
     evaluatorMaxAttempts: int = Field(default=1, ge=1, le=10)
     seed: int = 42
+    workflowId: str | None = None
 
 
 class RunCreateResponse(StrictModel):
