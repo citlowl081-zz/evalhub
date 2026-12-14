@@ -122,6 +122,9 @@ export function OverviewPage() {
                     if (!benchmarkVersionId || !targetVersionId) {
                       throw new Error("确定性 Agent 示例缺少冻结版本标识");
                     }
+                    if (!currentProject()) {
+                      return;
+                    }
                     pending = {
                       benchmarkVersionId,
                       targetVersionId,

@@ -244,6 +244,65 @@ describe("overview golden path", () => {
     expect(createRun).not.toHaveBeenCalled();
   });
 
+  it("does not reuse a Bootstrap result from a previous project", async () => {
+    mockEmptyProject();
+    let resolveFirstBootstrap: ((value: Record<string, unknown>) => void) | undefined;
+    const bootstrap = vi
+      .spyOn(api, "bootstrap")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirstBootstrap = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        benchmarkVersionId: "benchmark-version-2",
+        targetVersionId: "target-version-2",
+      });
+    const createRun = vi.spyOn(api, "createRun").mockResolvedValue({ id: "run-2" });
+    const view = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
+    );
+    sessionState.current = {
+      ...sessionState.current,
+      projectId: "project-2",
+      projectName: "另一个项目",
+    };
+    view.rerender(
+      <QueryClientProvider client={view.client}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/runs/:runId" element={<RunDetailProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    resolveFirstBootstrap?.({
+      benchmarkVersionId: "benchmark-version-1",
+      targetVersionId: "target-version-1",
+    });
+    await waitFor(() => expect(createRun).not.toHaveBeenCalled());
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
+    );
+
+    await waitFor(() => expect(bootstrap).toHaveBeenCalledTimes(2));
+    expect(bootstrap).toHaveBeenLastCalledWith("token", "project-2", "agent_demo");
+    expect(createRun).toHaveBeenCalledWith(
+      "token",
+      "project-2",
+      expect.objectContaining({
+        benchmarkVersionId: "benchmark-version-2",
+        targetVersionId: "target-version-2",
+      }),
+      expect.any(String),
+    );
+  });
+
   it("does not navigate when the project changes while Run creation is pending", async () => {
     mockEmptyProject();
     vi.spyOn(api, "bootstrap").mockResolvedValue({
