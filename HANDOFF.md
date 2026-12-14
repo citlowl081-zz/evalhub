@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 657d7dd055e42bb4bbc9d1f9106ee489be08ea61
-worktree_fingerprint: 997374719487f2b4a0947116abad07f9fc90c7de81e2fb7f236d03d31275567b
+git_head: 54a7271cdde0418f5d7aff250abd1b57d1a307b6
+worktree_fingerprint: 29476f7e796e528dcd8620220fe3b4dd2d78e3f910bc27df9a70d2042085b98d
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T08:57:53.799421+00:00
+last_verified_at: 2026-12-14T09:02:45.608385+00:00
 -->
 
 ## 1. 项目目标
@@ -602,7 +602,7 @@ F-02 至 F-05，没有调用真实模型，没有进入 Phase 5。
 ```text
 cd frontend && npm run typecheck passed
 cd frontend && npm test
-  16 files, 42 passed
+  16 files, 43 passed
 cd frontend && npm run lint      passed
 cd frontend && npm run build     passed, existing bundle-size warning
 uv run python scripts/quality_gate.py --level task \
@@ -636,6 +636,11 @@ Run 创建期间的切换项目竞态，并补了 `StrictMode` effect 重放回�
 验收状态为 `NOT_VERIFIED`：用户要求后台开发、不要影响当前电脑使用，因此本轮没有
 打开或操作浏览器。上述 Run 证据来自真实 API/Worker 与数据库只读复核，不是浏览器
 首屏 404 的实测替代。
+
+合并前复审发现并修复一个延迟返回竞态：组件在 Bootstrap 完成前切换项目时，旧
+Bootstrap 结果仍会写入 `pendingGoldenPath`，导致新项目后续点击误用旧项目的冻结
+版本 ID。修复提交为 `54a7271`，新增回归测试验证新项目会重新 Bootstrap，并使用
+新项目返回的版本创建 Run。
 
 ## 13. 当前已知问题
 
@@ -677,6 +682,13 @@ feat(web): add deterministic agent golden-path entry
 ```text
 657d7dd
 fix(web): gate reports until run completion
+```
+
+合并前复审修复提交：
+
+```text
+54a7271
+fix(web): prevent stale golden-path bootstrap reuse
 ```
 
 `wz` 从本地 `main` 的 `44187b4` 创建；第一个任务契约提交为 `6b560ac`。本地

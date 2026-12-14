@@ -35,7 +35,7 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 
 ## 验证
 
-- 前端：`npm run typecheck`、`npm test`（16 files / 42 tests）、`npm run lint`、`npm run build`。
+- 前端：`npm run typecheck`、`npm test`（16 files / 43 tests）、`npm run lint`、`npm run build`。
 - 后端 Golden Path：非 PostgreSQL/非 E2E 155 passed；PostgreSQL 24 passed；容器 E2E 1 passed。
 - 后台真实 API/Worker 验收 Run `c6bf510b-5d6e-4869-a9c5-d9c66f9f605f` 为 `COMPLETED`，6 Trial、3 任务成功、3 任务失败、0 incomplete、6 Trace。
 
