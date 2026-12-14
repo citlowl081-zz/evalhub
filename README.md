@@ -99,7 +99,7 @@ VITE_PROXY_TARGET=http://127.0.0.1:58010 npm run dev
 uv run uvicorn evalhub.api.main:app --host 127.0.0.1 --port 58010
 ```
 
-工作台地址是 `http://127.0.0.1:5173/`。Compose 中的 `web` 服务会在镜像重建后监听 `http://127.0.0.1:58080/`。管理员令牌只留在创建项目的那次操作里，不写入 localStorage。
+工作台地址是 `http://127.0.0.1:5173/`。Compose 中的 `web` 服务会在镜像重建后监听 `http://127.0.0.1:58080/`。本地登录账号是 `admin`，密码是 `admin`。这只是本机入口，不是企业账号体系。登录后按分类选择项目，项目里的会话记录来自已保存的评测任务。管理员令牌仍只用于接口创建项目，不写入浏览器。
 
 前端检查：
 
@@ -215,7 +215,7 @@ uv run alembic current
 当前 Head：
 
 ```text
-a9d2e4f6b801
+d4f8a1c63b20
 ```
 
 禁止清空现有 PostgreSQL 卷。迁移前必须备份并确认回滚方案。

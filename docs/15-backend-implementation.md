@@ -255,7 +255,7 @@ Celery
 
 - `POST /datasets`
 - `GET /datasets`
-- `POST /datasets/{dataset_id}/versions/import`
+- `POST /datasets/{dataset_id}/versions/import`：JSON、JSONL、CSV，或转让定价用例夹（ZIP / 多文件，含 manifest、case.json 和审计报告 PDF）。预期结果只写入评测上下文。
 - `GET /datasets/{dataset_id}/versions`
 - `POST /datasets/{dataset_id}/versions/{version_id}/publish`
 - `GET /dataset-versions/{version_id}`

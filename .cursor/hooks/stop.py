@@ -14,7 +14,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.handoff_check import evaluate_handoff  # noqa: E402
+from scripts.handoff_check import evaluate_handoff, update_metadata  # noqa: E402
+
+FOLLOWUP = (
+    "EvalHub HANDOFF metadata is stale or incomplete. "
+    "Update HANDOFF.md before delivery. Do not start Phase 5, "
+    "and do not treat this hook as a substitute for the manual quality gate."
+)
+
+
+def stop_action(result: dict) -> str:
+    if result.get("status") == "PASS":
+        return "ok"
+    codes = {item.get("code") for item in result.get("findings", [])}
+    if codes == {"HANDOFF_WORKTREE_STALE"}:
+        return "refresh"
+    return "followup"
 
 
 def main() -> None:
@@ -29,21 +44,15 @@ def main() -> None:
         print("{}")
         return
     result = evaluate_handoff(ROOT)
-    if result.get("status") == "PASS":
+    action = stop_action(result)
+    if action == "refresh":
+        update_metadata(ROOT)
         print("{}")
         return
-    print(
-        json.dumps(
-            {
-                "followup_message": (
-                    "EvalHub HANDOFF metadata is stale or incomplete. "
-                    "Update HANDOFF.md before delivery. Do not start Phase 5, "
-                    "and do not treat this hook as a substitute for the manual quality gate."
-                )
-            },
-            ensure_ascii=False,
-        )
-    )
+    if action == "ok":
+        print("{}")
+        return
+    print(json.dumps({"followup_message": FOLLOWUP}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

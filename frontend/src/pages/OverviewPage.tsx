@@ -1,18 +1,30 @@
-import {
-  ApartmentOutlined,
-  BarChartOutlined,
-  DatabaseOutlined,
-  FileSearchOutlined,
-  ThunderboltOutlined,
-} from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Table, Tag } from "antd";
-import type { ReactNode } from "react";
+import { Button } from "antd";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api/client";
-import { QueryState } from "../components/States";
+import { api, type JsonRecord } from "../api/client";
+import { CapabilityCharts } from "../components/CapabilityCharts";
+import { categoryOf } from "../datasets/catalog";
+import { EVALUATION_FLOWS, flowById, readTaskFlowId } from "../flows/evaluationFlows";
 import { asRecord, text } from "../lib/display";
 import { useSession } from "../session";
+
+const SAMPLE_PREVIEWS = [
+  {
+    title: "可比公司样本",
+    kind: "Agent",
+    lines: ["沪关可比A", "行业分类", "营收 / 利润", "独立性"],
+  },
+  {
+    title: "附件解析样本",
+    kind: "解析",
+    lines: ["营收字段", "利润字段", "资产字段", "改动前后"],
+  },
+  {
+    title: "问答样本",
+    kind: "RAG",
+    lines: ["问题", "检索片段", "回答", "证据"],
+  },
+];
 
 export function OverviewPage() {
   const { session } = useSession();
@@ -23,158 +35,156 @@ export function OverviewPage() {
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
   });
-  const targets = useQuery({
-    queryKey: ["targets", projectId],
-    queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
+  const flow = flowById(EVALUATION_FLOWS, readTaskFlowId());
+  const live = (datasets.data?.data ?? []).slice(0, 3);
+  const liveKey = live.map((row) => text(row.id)).join(",");
+  const details = useQuery({
+    queryKey: ["overview-dataset-preview", projectId, liveKey],
+    enabled: datasets.isSuccess && live.length > 0,
+    queryFn: ({ signal }) => loadPreviews(token, projectId, live, signal),
   });
-  const runs = useQuery({
-    queryKey: ["runs", projectId, 1, ""],
-    queryFn: ({ signal }) => api.listRuns(token, projectId, { page: 1, pageSize: 8 }, signal),
-  });
-  const loading = datasets.isLoading || targets.isLoading || runs.isLoading;
-  const error = datasets.error ?? targets.error ?? runs.error;
-  const rows = runs.data?.data ?? [];
-  const experimentCount = new Set(
-    rows.map((row) => text(asRecord(row.spec)?.experimentName) || text(asRecord(asRecord(row.spec)?.experiment)?.name)),
-  ).size;
+  const previews: PreviewCard[] = datasets.isSuccess && live.length === 0
+    ? SAMPLE_PREVIEWS.map((item) => ({ ...item, key: item.title, sample: true, snippet: "", count: "" }))
+    : (details.data ??
+      live.map((row) => ({
+        key: text(row.id),
+        title: text(row.name) || "未命名数据集",
+        kind: categoryOf(text(row.kind)).label,
+        lines: [],
+        sample: false,
+        snippet: "",
+        count: "",
+      })));
 
   return (
-    <div className="page">
+    <div className="page overview-page">
       <div className="page-heading">
-        <div>
-          <h1>项目评测总览</h1>
-          <p>Evaluation Workspace</p>
+        <div className="overview-title">
+          <h1>项目总览</h1>
+          <p>
+            {session?.category || "未分类"} / {session?.projectName}
+          </p>
         </div>
-        <Button type="primary" onClick={() => navigate("/runs/new")}>
-          + 创建评测
-        </Button>
       </div>
-      <QueryState isLoading={false} error={error}>
-        <div className="overview-grid">
-          <StatCard
-            title="评测数据集"
-            icon={<DatabaseOutlined />}
-            value={datasets.isLoading ? null : datasets.data?.pagination.total}
-            waiting={datasets.isLoading}
-          />
-          <StatCard
-            title="被测系统"
-            icon={<ApartmentOutlined />}
-            value={targets.isLoading ? null : targets.data?.length}
-            waiting={targets.isLoading}
-          />
-          <StatCard
-            title="评测任务"
-            icon={<ThunderboltOutlined />}
-            value={runs.isLoading ? null : runs.data?.pagination.total}
-            waiting={runs.isLoading}
-          />
-          <StatCard
-            title="实验对比"
-            icon={<BarChartOutlined />}
-            value={runs.isLoading ? null : experimentCount}
-            waiting={runs.isLoading}
-            hint={runs.data?.pagination.hasMore ? "仅统计已加载任务" : "按已加载任务的实验名"}
-          />
-        </div>
-        <section className="panel">
-          <h2>评测能力</h2>
-          <Capability
-            icon="RAG"
-            title="RAG Evaluation"
-            detail="检索 · 生成 · 端到端"
-            onClick={() => navigate("/reports")}
-          />
-          <Capability
-            icon="Ag"
-            title="Agent Evaluation"
-            detail="工具 · 终态 · 稳定性"
-            onClick={() => navigate("/traces")}
-          />
-          <Capability
-            icon="Ex"
-            title="Experiment Analysis"
-            detail="对比 · 归因 · 重评分"
-            onClick={() => navigate("/experiments")}
-          />
+      <div className="overview-board">
+        <section className="panel overview-panel">
+          <div className="panel-head">
+            <h2>评估能力</h2>
+            <span className="effect-badge">效果示意，不是本次评分</span>
+            <Button type="link" onClick={() => navigate("/reports")}>
+              报告
+            </Button>
+          </div>
+          <CapabilityCharts />
         </section>
-        <section className="panel">
-          <h2>最近评测任务</h2>
-          {loading ? <p className="muted">等待 API 数据</p> : null}
-          {!loading && rows.length === 0 ? (
-            <div className="empty-block">
-              <div>
-                <FileSearchOutlined />
-                <div>等待接入真实评测任务</div>
-              </div>
+        <div className="overview-lower">
+          <section className="panel overview-panel">
+            <div className="panel-head">
+              <h2>数据集预览</h2>
+              <Button type="link" onClick={() => navigate("/datasets")}>
+                全部
+              </Button>
             </div>
-          ) : null}
-          {rows.length > 0 ? (
-            <Table
-              rowKey={(row) => text(row.id)}
-              dataSource={rows}
-              pagination={false}
-              onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}
-              columns={[
-                { title: "任务名称", render: (_value, row) => text(asRecord(row.spec)?.name) || "未命名任务" },
-                {
-                  title: "类型",
-                  render: (_value, row) => (asRecord(row.spec)?.ragMode ? "RAG" : "Agent / 通用"),
-                },
-                { title: "状态", dataIndex: "status", render: (value) => <Tag>{text(value) || "未知"}</Tag> },
-              ]}
-            />
-          ) : null}
-        </section>
-      </QueryState>
+            {datasets.isLoading ? <p className="muted">正在读取</p> : null}
+            {datasets.error ? <p className="trace-status bad">数据集没有读到</p> : null}
+            <div
+              className="preview-board"
+              style={{ gridTemplateColumns: `repeat(${Math.max(previews.length, 1)}, minmax(0, 1fr))` }}
+            >
+              {previews.map((item) => (
+                <article key={item.key} className="preview-sheet">
+                  <header>
+                    <strong>{item.title}</strong>
+                    <span>{item.sample ? "预览示意" : [item.kind, item.count].filter(Boolean).join(" · ")}</span>
+                  </header>
+                  <div className="preview-page">
+                    <p>{item.snippet || (item.sample ? item.lines[0] : "还没有可预览的条目")}</p>
+                    {item.sample ? (
+                      <div className="preview-tags">
+                        {item.lines.slice(1).map((line) => (
+                          <em key={line}>{line}</em>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="preview-lines" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+          <section className="panel overview-panel">
+            <div className="panel-head">
+              <h2>测评流程</h2>
+              <Button type="link" onClick={() => navigate("/traces")}>
+                完整轨迹
+              </Button>
+            </div>
+            <p className="overview-kicker">{flow.name} · 流程示例，不是模型结果</p>
+            <ol className="process-map">
+              {flow.steps.map((step, index) => (
+                <li key={step.id}>
+                  <span>{index + 1}</span>
+                  <div>
+                    <strong>{step.name}</strong>
+                    <small>{step.summary}</small>
+                  </div>
+                  {step.confirmBefore ? <em className="flow-gate">确认</em> : null}
+                </li>
+              ))}
+            </ol>
+          </section>
+        </div>
+      </div>
     </div>
   );
 }
 
-function StatCard({
-  title,
-  icon,
-  value,
-  waiting,
-  hint,
-}: {
+type PreviewCard = {
+  key: string;
   title: string;
-  icon: ReactNode;
-  value: number | null | undefined;
-  waiting: boolean;
-  hint?: string;
-}) {
-  return (
-    <article className="stat-card">
-      <header>
-        {title}
-        {icon}
-      </header>
-      <b>{waiting || value === null || value === undefined ? "—" : value}</b>
-      <span>{waiting ? "等待 API 数据" : hint ?? "当前项目"}</span>
-    </article>
-  );
-}
+  kind: string;
+  lines: string[];
+  sample: boolean;
+  snippet: string;
+  count: string;
+};
 
-function Capability({
-  icon,
-  title,
-  detail,
-  onClick,
-}: {
-  icon: string;
-  title: string;
-  detail: string;
-  onClick: () => void;
-}) {
-  return (
-    <button className="capability" onClick={onClick}>
-      <i>{icon}</i>
-      <span>
-        <strong>{title}</strong>
-        <small>{detail}</small>
-      </span>
-      <em>›</em>
-    </button>
-  );
+async function loadPreviews(
+  token: string,
+  projectId: string,
+  rows: JsonRecord[],
+  signal: AbortSignal,
+): Promise<PreviewCard[]> {
+  const cards: PreviewCard[] = [];
+  for (const row of rows) {
+    const id = text(row.id);
+    let snippet = "";
+    let count = "";
+    try {
+      const versions = await api.listVersions(token, projectId, "datasets", id, signal);
+      const versionId = text(versions[0]?.id);
+      if (versionId) {
+        const page = await api.listCases(token, projectId, versionId, 1, signal);
+        snippet = text(asRecord(page.data[0]?.targetInput)?.query);
+        count = `${page.pagination.total} 条`;
+      }
+    } catch {
+      snippet = "";
+    }
+    cards.push({
+      key: id,
+      title: text(row.name) || "未命名数据集",
+      kind: categoryOf(text(row.kind)).label,
+      lines: [],
+      sample: false,
+      snippet,
+      count,
+    });
+  }
+  return cards;
 }

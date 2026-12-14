@@ -51,6 +51,7 @@ class StrictModel(BaseModel):
 class Project(StrictModel):
     id: str = Field(default_factory=new_id)
     name: str = Field(min_length=1, max_length=200)
+    category: str = Field(default="未分类", min_length=1, max_length=80)
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -602,6 +603,7 @@ class RunSpec(StrictModel):
     max_attempts: int = Field(default=2, ge=1, le=10)
     evaluator_max_attempts: int = Field(default=1, ge=1, le=10)
     seed: int = 42
+    workflow_id: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     manifest: dict[str, str] = Field(default_factory=dict)
     manifest_sha256: str = ""

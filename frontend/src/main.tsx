@@ -28,9 +28,11 @@ createRoot(root).render(
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: "#2f6fed",
-          borderRadius: 8,
-          colorBgLayout: "#f4f6fb",
+          colorPrimary: "#1c1917",
+          colorLink: "#9a3412",
+          borderRadius: 10,
+          colorBgLayout: "#f3f0e8",
+          colorBorder: "#e6dfd4",
           fontFamily: '"Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif',
         },
       }}

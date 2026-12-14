@@ -22,25 +22,6 @@ def get_session_factory(request: Request) -> sessionmaker[Session]:
     return request.app.state.session_factory
 
 
-def authenticate_project(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-    session_factory: sessionmaker[Session] = Depends(get_session_factory),
-) -> Project:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "UNAUTHORIZED", "message": "Bearer project token required"},
-        )
-    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
-    project = PostgresRepository.project_by_token_hash(session_factory, token_hash)
-    if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "INVALID_TOKEN", "message": "invalid project token"},
-        )
-    return project
-
-
 def require_admin(
     x_admin_token: str = Header(default="", alias="X-Admin-Token"),
     app_settings: Settings = Depends(get_settings),
@@ -52,10 +33,50 @@ def require_admin(
         )
 
 
+def require_operator(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    session_factory: sessionmaker[Session] = Depends(get_session_factory),
+) -> str:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "UNAUTHORIZED", "message": "login required"},
+        )
+    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    username = PostgresRepository.operator_username(session_factory, token_hash)
+    if username is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_TOKEN", "message": "invalid session"},
+        )
+    return username
+
+
 def require_project(
     project_id: str,
-    project: Project = Depends(authenticate_project),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    session_factory: sessionmaker[Session] = Depends(get_session_factory),
 ) -> Project:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "UNAUTHORIZED", "message": "Bearer project token required"},
+        )
+    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    if PostgresRepository.operator_username(session_factory, token_hash) is not None:
+        project = PostgresRepository.project_by_id(session_factory, project_id)
+        if project is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "PROJECT_NOT_FOUND", "message": "project not found"},
+            )
+        return project
+    project = PostgresRepository.project_by_token_hash(session_factory, token_hash)
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_TOKEN", "message": "invalid project token"},
+        )
     if project.id != project_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

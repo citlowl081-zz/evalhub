@@ -116,10 +116,10 @@ uv run alembic current
 当前 Head：
 
 ```text
-a9d2e4f6b801
+d4f8a1c63b20
 ```
 
-当前 public schema 共 30 张表，其中 29 张业务/基础设施表和 1 张 `alembic_version`。
+当前 public schema 共 31 张表，其中 30 张业务/基础设施表和 1 张 `alembic_version`。
 
 ## 5. 首次 API 调用
 

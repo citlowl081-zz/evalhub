@@ -1,8 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Drawer, Form, Input, Select, Space, Table, Upload } from "antd";
-import { useState } from "react";
+import { Alert, AutoComplete, Button, Drawer, Form, Input, Table } from "antd";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import { QueryState, SafeJson, SafeText } from "../components/States";
+import { QueryState, SafeJson } from "../components/States";
+import { casePortrait, portraitSummary } from "../datasets/casePortrait";
+import { DatasetCard } from "../datasets/DatasetCard";
+import { DATASET_CATEGORIES, categoryOf, groupDatasets, kindForCategory, type DatasetListItem } from "../datasets/catalog";
 import { asRecord, errorPresentation, reviewStatusLabel, text } from "../lib/display";
 import { useSession } from "../session";
 
@@ -15,6 +18,8 @@ export function DatasetsPage() {
   const [versionId, setVersionId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [showReference, setShowReference] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [importingId, setImportingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const datasets = useQuery({
@@ -37,6 +42,30 @@ export function DatasetsPage() {
     queryFn: ({ signal }) => api.evaluationView(token, projectId, versionId ?? "", signal),
   });
 
+  const items = useMemo<DatasetListItem[]>(
+    () =>
+      (datasets.data?.data ?? []).map((row) => ({
+        id: text(row.id),
+        name: text(row.name),
+        kind: text(row.kind),
+        description: text(row.description),
+      })),
+    [datasets.data],
+  );
+  const groups = groupDatasets(items.filter((item) => item.id));
+  const tableRows = groups.flatMap((group) => group.datasets);
+  const selected = items.find((item) => item.id === datasetId) ?? null;
+  const importing = items.find((item) => item.id === importingId) ?? null;
+  const portraits = (cases.data?.data ?? []).map((row) => casePortrait(row));
+  const summary = portraitSummary(portraits);
+
+  useEffect(() => {
+    const latest = versions.data?.[0];
+    if (datasetId && !versionId && latest) {
+      setVersionId(text(latest.id));
+    }
+  }, [datasetId, versionId, versions.data]);
+
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ["datasets", projectId] });
     await queryClient.invalidateQueries({ queryKey: ["dataset-versions", projectId] });
@@ -47,165 +76,238 @@ export function DatasetsPage() {
       <div className="page-heading">
         <div>
           <h1>数据集</h1>
-          <p>已发布版本不能在原版本上修改。普通预览不返回黄金答案；参考答案只在评测查看侧打开。</p>
+          <p>
+            {session?.projectName || "当前项目"}的数据集按类别列在表里。点一行查看预览，点「导入」指定这次是 RAG、Agent 还是通用 LLM。JSON、JSONL、CSV 按文件导入；转让定价测试集可以选择整个文件夹，或上传包含用例和审计报告的 ZIP。普通预览不返回参考答案。
+          </p>
         </div>
+        <Button type="primary" onClick={() => setCreating((open) => !open)}>
+          新建数据集
+        </Button>
       </div>
       {message ? <Alert type="success" showIcon message={message} style={{ marginBottom: 12 }} /> : null}
       {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
-      <Space align="start" size={24} style={{ marginBottom: 16 }}>
+      {creating ? (
         <Form
-          layout="vertical"
-          onFinish={async (values: { name: string; kind: string; description?: string }) => {
+          className="dataset-create"
+          layout="inline"
+          onFinish={async (values: { name: string; category: string; description?: string }) => {
+            const category = kindForCategory(values.category || "自定义");
+            if (!category) {
+              setError("请填写数据类别");
+              return;
+            }
             setError(null);
             try {
-              await api.createDataset(token, projectId, values);
-              setMessage(`已创建数据集 ${values.name}`);
+              await api.createDataset(token, projectId, {
+                name: values.name.trim(),
+                kind: category,
+                description: values.description?.trim() || null,
+              });
+              setMessage(`已创建 ${values.name.trim()}`);
+              setCreating(false);
               await refresh();
             } catch (caught) {
               setError(errorPresentation(caught).detail);
             }
           }}
         >
-          <Form.Item name="name" label="名称" rules={[{ required: true }]}>
-            <Input />
+          <Form.Item name="name" rules={[{ required: true, message: "请填写名称" }]}>
+            <Input placeholder="数据集名称" />
           </Form.Item>
-          <Form.Item name="kind" label="类型" initialValue="CANDIDATE">
-            <Select options={["CANDIDATE", "CUSTOM", "GOLDEN"].map((value) => ({ value, label: value }))} />
-          </Form.Item>
-          <Form.Item name="description" label="说明">
-            <Input />
-          </Form.Item>
-          <Button htmlType="submit" type="primary">创建数据集</Button>
-        </Form>
-        <Form
-          layout="vertical"
-          onFinish={async (values: { datasetId: string; caseType: string; publish: boolean; file: { originFileObj: File }[] }) => {
-            const file = values.file?.[0]?.originFileObj;
-            if (!file) {
-              return;
-            }
-            if (file.size > 10 * 1024 * 1024) {
-              setError("文件超过 10MB");
-              return;
-            }
-            const form = new FormData();
-            form.set("file", file);
-            form.set("caseType", values.caseType);
-            form.set("publish", String(values.publish));
-            setError(null);
-            try {
-              const imported = await api.importDataset(token, projectId, values.datasetId, form);
-              setMessage(`已导入版本 ${text(imported.id)}`);
-              setDatasetId(values.datasetId);
-              setVersionId(text(imported.id));
-              await refresh();
-            } catch (caught) {
-              setError(errorPresentation(caught).detail);
-            }
-          }}
-        >
-          <Form.Item name="datasetId" label="导入到" rules={[{ required: true }]}>
-            <Select
-              options={(datasets.data?.data ?? []).map((item) => ({
-                value: text(item.id),
-                label: text(item.name),
-              }))}
+          <Form.Item name="category" initialValue="候选集" rules={[{ required: true, message: "请填写类别" }]}>
+            <AutoComplete
+              placeholder="数据类别"
+              options={DATASET_CATEGORIES.map((item) => ({ value: item.label }))}
+              style={{ width: 160 }}
             />
           </Form.Item>
-          <Form.Item name="caseType" label="样本类型" initialValue="RAG">
-            <Select options={["RAG", "AGENT", "LLM"].map((value) => ({ value, label: value }))} />
+          <Form.Item name="description">
+            <Input placeholder="说明" />
           </Form.Item>
-          <Form.Item name="publish" label="导入后" initialValue={false}>
-            <Select options={[{ value: false, label: "保存为草稿" }, { value: true, label: "发布并冻结" }]} />
-          </Form.Item>
-          <Form.Item name="file" label="JSON / JSONL / CSV" valuePropName="fileList" getValueFromEvent={(event) => event?.fileList ?? []} rules={[{ required: true }]}>
-            <Upload beforeUpload={() => false} maxCount={1} accept=".json,.jsonl,.csv">
-              <Button>选择文件</Button>
-            </Upload>
-          </Form.Item>
-          <Button htmlType="submit">导入新版本</Button>
+          <Button type="primary" htmlType="submit">
+            创建
+          </Button>
         </Form>
-      </Space>
-      <QueryState isLoading={datasets.isLoading} error={datasets.error} empty={(datasets.data?.data.length ?? 0) === 0}>
+      ) : null}
+      <QueryState isLoading={datasets.isLoading} error={datasets.error} empty={tableRows.length === 0}>
+        <div className="dataset-table">
         <Table
-          rowKey={(row) => text(row.id)}
-          dataSource={datasets.data?.data ?? []}
+          rowKey="id"
+          size="small"
           pagination={false}
-          onRow={(row) => ({ onClick: () => { setDatasetId(text(row.id)); setVersionId(null); } })}
+          dataSource={tableRows}
+          rowClassName={(row) => (row.id === datasetId ? "dataset-row-selected" : "")}
+          onRow={(row) => ({
+            onClick: () => {
+              setDatasetId(row.id);
+              setVersionId(null);
+              setPage(1);
+            },
+          })}
           columns={[
-            { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
-            { title: "类型", dataIndex: "kind", render: (value) => text(value) },
-            { title: "说明", dataIndex: "description", render: (value) => <SafeText value={value} /> },
-          ]}
-        />
-      </QueryState>
-      {datasetId ? (
-        <Table
-          style={{ marginTop: 16 }}
-          rowKey={(row) => text(row.id)}
-          loading={versions.isLoading}
-          dataSource={versions.data ?? []}
-          pagination={false}
-          onRow={(row) => ({ onClick: () => { setVersionId(text(row.id)); setPage(1); } })}
-          columns={[
-            { title: "版本", dataIndex: "version" },
-            { title: "状态", dataIndex: "status", render: (value) => text(value) },
-            { title: "创建时间", dataIndex: "createdAt", render: (value) => text(value) },
+            { title: "名称", dataIndex: "name", render: (value: string) => value || "未命名数据集" },
+            { title: "类别", width: 140, render: (_value, row) => categoryOf(row.kind).label },
+            { title: "说明", dataIndex: "description", render: (value: string) => value || "没有说明" },
             {
               title: "操作",
-              render: (_value, row) =>
-                text(row.status) === "PUBLISHED" ? (
-                  "已冻结"
-                ) : (
-                  <Button
-                    size="small"
-                    onClick={async (event) => {
-                      event.stopPropagation();
-                      try {
-                        await api.publishDataset(token, projectId, datasetId, text(row.id));
-                        setMessage("版本已发布，不能再原地修改");
-                        await queryClient.invalidateQueries({ queryKey: ["dataset-versions", projectId, datasetId] });
-                      } catch (caught) {
-                        setError(errorPresentation(caught).detail);
-                      }
-                    }}
-                  >
-                    发布
-                  </Button>
-                ),
+              width: 120,
+              render: (_value, row) => (
+                <Button
+                  size="small"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setImportingId(row.id);
+                  }}
+                >
+                  导入
+                </Button>
+              ),
             },
           ]}
         />
-      ) : null}
-      {versionId ? (
-        <>
-          <Space style={{ margin: "12px 0" }}>
-            <Button onClick={() => setShowReference(true)}>打开评测查看侧</Button>
-          </Space>
-          <QueryState isLoading={cases.isLoading} error={cases.error}>
-            <Table
-              rowKey={(row) => text(row.id)}
-              dataSource={cases.data?.data ?? []}
-              pagination={{
-                current: page,
-                pageSize: 20,
-                total: cases.data?.pagination.total,
-                onChange: setPage,
-                showSizeChanger: false,
-              }}
-              columns={[
-                { title: "Case", dataIndex: "caseKey" },
-                { title: "类型", dataIndex: "caseType" },
-                {
-                  title: "审核",
-                  render: (_value, row) => reviewStatusLabel(asRecord(row.metadata)?.reviewStatus),
-                },
-                { title: "标签", render: (_value, row) => <SafeText value={JSON.stringify(asRecord(row.metadata)?.tags ?? [])} /> },
-                { title: "输入", render: (_value, row) => <SafeText value={text(asRecord(row.targetInput)?.query)} /> },
-              ]}
-            />
-          </QueryState>
-        </>
+        </div>
+      </QueryState>
+      <Drawer
+        title={importing ? `导入 ${importing.name || "未命名数据集"}` : "导入"}
+        open={Boolean(importing)}
+        width={420}
+        destroyOnClose
+        onClose={() => setImportingId(null)}
+      >
+        {importing ? (
+          <DatasetCard
+            item={importing}
+            token={token}
+            projectId={projectId}
+            onImported={(nextVersionId) => {
+              setDatasetId(importing.id);
+              setVersionId(nextVersionId);
+              setPage(1);
+              setImportingId(null);
+              void refresh();
+            }}
+            onNotice={setMessage}
+            onError={(detail) => setError(detail || null)}
+          />
+        ) : null}
+      </Drawer>
+      {selected ? (
+        <section className="panel dataset-preview">
+          <div className="panel-head">
+            <h2>{selected.name} · 预览</h2>
+            <span className="muted">{categoryOf(selected.kind).label}</span>
+          </div>
+          <p className="muted">
+            这里列出输入字段和附件。评测字段只显示名称，数值仍在评测查看侧，不会发给被测系统。导入使用固定规则，不交给模型改写。
+          </p>
+          <div className="version-row">
+            {(versions.data ?? []).map((row) => {
+              const id = text(row.id);
+              const status = text(row.status);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={id === versionId ? "version-chip selected" : "version-chip"}
+                  onClick={() => {
+                    setVersionId(id);
+                    setPage(1);
+                  }}
+                >
+                  <strong>v{text(row.version)}</strong>
+                  <span>{status === "PUBLISHED" ? "已冻结" : status === "DRAFT" ? "草稿" : status || "未声明"}</span>
+                  {text(row.caseCount) ? <span>{text(row.caseCount)} 条</span> : null}
+                  {status === "PUBLISHED" ? null : (
+                    <span
+                      className="version-publish"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void api
+                          .publishDataset(token, projectId, selected.id, id)
+                          .then(async () => {
+                            setMessage("版本已发布，不能再原地修改");
+                            await queryClient.invalidateQueries({
+                              queryKey: ["dataset-versions", projectId, selected.id],
+                            });
+                          })
+                          .catch((caught: unknown) => setError(errorPresentation(caught).detail));
+                      }}
+                    >
+                      发布
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {!versions.isLoading && (versions.data ?? []).length === 0 ? <span className="muted">还没有版本。在表里点「导入」。</span> : null}
+          </div>
+          {versionId ? (
+            <>
+              <div className="case-summary">
+                <span>共 {cases.data?.pagination.total ?? portraits.length} 条</span>
+                <span>{summary.types.join("、") || "类型未声明"}</span>
+                <span>{summary.attachments > 0 ? `${summary.attachments} 份附件` : "本页没有附件"}</span>
+                <span>
+                  {summary.evaluationFields.length > 0
+                    ? `评测字段 ${summary.evaluationFields.join("、")}`
+                    : "本页没有评测字段名"}
+                </span>
+                <Button size="small" onClick={() => setShowReference(true)}>
+                  打开评测查看侧
+                </Button>
+              </div>
+              <QueryState isLoading={cases.isLoading} error={cases.error}>
+                <div className="case-board">
+                  {(cases.data?.data ?? []).map((row) => {
+                    const portrait = casePortrait(row);
+                    return (
+                      <article key={text(row.id) || portrait.caseKey} className="case-sheet">
+                        <header>
+                          <strong>{portrait.caseKey}</strong>
+                          <span>{portrait.caseType}</span>
+                          <span>{reviewStatusLabel(asRecord(row.metadata)?.reviewStatus)}</span>
+                        </header>
+                        {portrait.query ? <p>{portrait.query}</p> : <p className="muted">没有查询文本</p>}
+                        {portrait.fields.length > 0 ? (
+                          <dl>
+                            {portrait.fields.map((field) => (
+                              <div key={field.label}>
+                                <dt>{field.label}</dt>
+                                <dd>{field.value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : null}
+                        {portrait.attachment ? (
+                          <p className="muted">
+                            附件 {portrait.attachment.filename}
+                            {portrait.attachment.attached ? "，已随用例保存" : "，文件还没有放进来"}
+                          </p>
+                        ) : null}
+                        {portrait.evaluationFields.length > 0 ? (
+                          <p className="muted">评测字段 {portrait.evaluationFields.join("、")}</p>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+                <div className="version-row">
+                  <Button size="small" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>
+                    上一页
+                  </Button>
+                  <span className="muted">第 {page} 页</span>
+                  <Button
+                    size="small"
+                    disabled={!cases.data?.pagination.hasMore}
+                    onClick={() => setPage((current) => current + 1)}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </QueryState>
+            </>
+          ) : null}
+        </section>
       ) : null}
       <Drawer title="评测查看侧 · 参考答案与预期终态" open={showReference} width={640} onClose={() => setShowReference(false)}>
         <Alert

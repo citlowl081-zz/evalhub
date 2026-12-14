@@ -53,7 +53,7 @@ def test_alembic_migrates_empty_postgres_database() -> None:
                 "WHERE table_schema='public'"
             )
         )
-    assert revision == "a9d2e4f6b801"
+    assert revision == "d4f8a1c63b20"
     assert table_count and table_count >= 20
     engine.dispose()
 

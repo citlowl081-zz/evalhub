@@ -657,3 +657,47 @@ def test_http_target_host_allowlist_fails_closed_until_global_is_set(
     expanded = create(["evil.example"])
     assert expanded.status_code == 422
     assert "expands" in expanded.text
+
+
+@pytest.mark.postgres
+def test_workbench_login_opens_projects_by_category(client: TestClient) -> None:
+    denied = client.post(
+        "/api/v1/login",
+        json={"username": "admin", "password": "nope"},
+    )
+    assert denied.status_code == 401
+    assert denied.json()["error"]["code"] == "INVALID_LOGIN"
+
+    logged_in = client.post(
+        "/api/v1/login",
+        json={"username": "admin", "password": "admin"},
+    )
+    assert logged_in.status_code == 200, logged_in.text
+    body = logged_in.json()
+    assert body["username"] == "admin"
+    assert "password" not in body
+    token = body["token"]
+    name = f"customs-{time.time_ns()}"
+    created = client.post(
+        "/api/v1/workspace/projects",
+        headers=auth_headers(token),
+        json={"name": name, "category": "海关"},
+    )
+    assert created.status_code == 200, created.text
+    assert "token" not in created.json()
+    project_id = created.json()["id"]
+    listing = client.get("/api/v1/workspace/projects", headers=auth_headers(token))
+    assert listing.status_code == 200
+    match = next(item for item in listing.json()["data"] if item["id"] == project_id)
+    assert match["category"] == "海关"
+    assert match["name"] == name
+    opened = client.get(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=auth_headers(token),
+    )
+    assert opened.status_code == 200, opened.text
+    missing = client.get(
+        "/api/v1/projects/missing-project/datasets",
+        headers=auth_headers(token),
+    )
+    assert missing.status_code == 404

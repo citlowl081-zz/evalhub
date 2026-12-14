@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
-import json
+import hmac
 import secrets
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -16,11 +15,17 @@ from evalhub.application.agent_attribution import attribute_agent_trial
 from evalhub.application.agent_observability import build_agent_trace_view
 from evalhub.application.agent_stability import build_stability_from_records
 from evalhub.application.comparison import compare_runs
+from evalhub.application.dataset_files import parse_dataset_bundle, parse_uploaded_dataset
 from evalhub.application.provenance import (
     execution_class_for_adapter,
     worker_can_execute,
 )
 from evalhub.application.rag_attribution import attribute_rag_trial
+from evalhub.application.trace_records import (
+    matches_trace_query,
+    trace_record_detail,
+    trace_record_summary,
+)
 from evalhub.config import Settings
 from evalhub.domain.models import (
     BenchmarkVersion,
@@ -45,6 +50,7 @@ from evalhub.domain.models import (
     content_hash,
     derive_seed,
     new_id,
+    utc_now,
 )
 from evalhub.judges.openai_compatible import OpenAICompatibleJudgeProvider
 from evalhub.models.gateway import OpenAICompatibleGateway
@@ -70,17 +76,42 @@ class EvalHubService:
         session_factory,
         *,
         name: str,
+        category: str = "未分类",
     ) -> tuple[Project, str]:
         raw_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
         project = PostgresRepository(session_factory, "bootstrap").create_project(
             name=name,
             token_hash=token_hash,
+            category=category,
         )
         repository = PostgresRepository(session_factory, project.id)
         for evaluator in builtin_evaluators(project.id):
             repository.save_evaluator(evaluator)
         return project, raw_token
+
+    def open_workbench(self, *, username: str, password: str) -> str:
+        user_ok = hmac.compare_digest(
+            username.encode(),
+            self.settings.login_username.encode(),
+        )
+        password_ok = hmac.compare_digest(
+            password.encode(),
+            self.settings.login_password.encode(),
+        )
+        if not (user_ok and password_ok):
+            raise PermissionError("invalid username or password")
+        raw_token = secrets.token_urlsafe(32)
+        PostgresRepository.save_operator_session(
+            self.repository.session_factory,
+            token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+            username=self.settings.login_username,
+            expires_at=utc_now() + timedelta(hours=12),
+        )
+        return raw_token
+
+    def list_workspace_projects(self) -> list[Project]:
+        return PostgresRepository.list_projects(self.repository.session_factory)
 
     def ensures_builtin_evaluators(self) -> None:
         for evaluator in builtin_evaluators(self.repository.project_id):
@@ -131,6 +162,21 @@ class EvalHubService:
         publish: bool,
     ) -> DatasetVersion:
         cases = parse_dataset_file(filename, content, case_type)
+        return self.create_dataset_version(
+            dataset_id=dataset_id,
+            cases=cases,
+            publish=publish,
+        )
+
+    def import_dataset_entries(
+        self,
+        *,
+        dataset_id: str,
+        entries: list[tuple[str, bytes]],
+        case_type: CaseType,
+        publish: bool,
+    ) -> DatasetVersion:
+        cases = parse_dataset_bundle(entries, case_type)
         return self.create_dataset_version(
             dataset_id=dataset_id,
             cases=cases,
@@ -467,6 +513,7 @@ class EvalHubService:
         max_attempts: int,
         evaluator_max_attempts: int,
         seed: int,
+        workflow_id: str | None,
         idempotency_key: str,
     ) -> tuple[EvaluationRun, list[Trial]]:
         request_hash = content_hash(
@@ -484,6 +531,7 @@ class EvalHubService:
                 "maxAttempts": max_attempts,
                 "evaluatorMaxAttempts": evaluator_max_attempts,
                 "seed": seed,
+                "workflowId": workflow_id,
             }
         )
         existing = self.repository.get_idempotency(idempotency_key, request_hash)
@@ -560,6 +608,7 @@ class EvalHubService:
             max_attempts=max_attempts,
             evaluator_max_attempts=evaluator_max_attempts,
             seed=seed,
+            workflow_id=workflow_id,
         )
         run = EvaluationRun(id=spec.id, spec=spec)
         trials = [
@@ -954,6 +1003,35 @@ class EvalHubService:
         results = self.repository.list_results(batch.id) if batch is not None else []
         return build_agent_trace_view(execution, results)
 
+    def list_trace_records(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        query: str | None,
+    ) -> dict[str, Any]:
+        items = []
+        for saved in self.repository.list_saved_traces():
+            summary = trace_record_summary(*saved)
+            if matches_trace_query(summary, query or ""):
+                items.append(summary)
+        start = (page - 1) * page_size
+        return {
+            "data": items[start : start + page_size],
+            "pagination": {
+                "page": page,
+                "pageSize": page_size,
+                "hasMore": start + page_size < len(items),
+                "total": len(items),
+            },
+        }
+
+    def get_trace_record(self, trace_id: str) -> dict[str, Any]:
+        saved = self.repository.get_saved_trace(trace_id)
+        if saved is None:
+            raise RepositoryError("trace not found")
+        return trace_record_detail(*saved)
+
     def run_agent_report(self, run_id: str) -> dict[str, Any]:
         summary = self.repository.get_summary(run_id).model_dump(mode="json")
         stability = self.run_agent_stability(run_id)
@@ -1182,56 +1260,4 @@ def parse_dataset_file(
     content: bytes,
     case_type: CaseType,
 ) -> list[TestCase]:
-    if len(content) > 10 * 1024 * 1024:
-        raise ValueError("dataset file exceeds 10MB limit")
-    text = content.decode("utf-8-sig")
-    lowered = filename.lower()
-    if lowered.endswith(".jsonl"):
-        records = [json.loads(line) for line in text.splitlines() if line.strip()]
-    elif lowered.endswith(".json"):
-        parsed = json.loads(text)
-        if isinstance(parsed, list):
-            records = parsed
-        elif isinstance(parsed, dict) and isinstance(parsed.get("cases"), list):
-            records = parsed["cases"]
-        elif isinstance(parsed, dict):
-            records = [parsed]
-        else:
-            raise ValueError("JSON dataset must be an object or an array")
-    elif lowered.endswith(".csv"):
-        records = list(csv.DictReader(io.StringIO(text)))
-    else:
-        raise ValueError("only JSON, JSONL, and CSV are supported")
-    if not records:
-        raise ValueError("dataset file is empty")
-    cases = []
-    for index, record in enumerate(records):
-        if "caseKey" in record:
-            record = record | {"caseType": record.get("caseType", case_type.value)}
-            cases.append(TestCase.model_validate(record))
-            continue
-        cases.append(
-            TestCase(
-                case_key=str(record.get("case_key") or record.get("id") or index),
-                case_type=case_type,
-                target_input={"query": record.get("query") or record.get("input") or ""},
-                evaluation_context={
-                    "expected": {
-                        "answer": record.get("expected") or record.get("expected_answer") or ""
-                    }
-                },
-                metadata=_json_field(record.get("metadata_json")),
-            )
-        )
-    return cases
-
-
-def _json_field(value: Any) -> dict[str, Any]:
-    if not value:
-        return {}
-    if isinstance(value, dict):
-        return value
-    parsed = json.loads(value)
-    if not isinstance(parsed, dict):
-        raise ValueError("metadata must be a JSON object")
-    return parsed
+    return parse_uploaded_dataset(filename, content, case_type)
