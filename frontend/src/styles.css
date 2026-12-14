@@ -266,6 +266,31 @@ body {
   white-space: nowrap;
 }
 
+.golden-path-entry {
+  max-width: 390px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.golden-path-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.golden-path-error {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #fff6f5;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+}
+
 .overview-board {
   flex: 1;
   min-height: 0;
@@ -1763,6 +1788,18 @@ body {
 
   .overview-page .page-heading {
     padding-right: 0;
+    flex-wrap: wrap;
+  }
+
+  .golden-path-entry {
+    width: 100%;
+    max-width: none;
+    align-items: stretch;
+  }
+
+  .golden-path-note,
+  .golden-path-error {
+    text-align: left;
   }
 
   .overview-board,
