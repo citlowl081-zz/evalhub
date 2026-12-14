@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: c9d371845b09dc50d8430f6b5662b16c6dfc323f
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: 1348e12fd9428e13431c3053a8a0b2b433815b28
+worktree_fingerprint: 3c84c4dd8d9b0ed54fe45862245f9bf231cfea5cccbaae727fdab5995133dccf
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T08:21:22.482475+00:00
+last_verified_at: 2026-12-14T08:36:48.569246+00:00
 -->
 
 ## 1. 项目目标
@@ -19,10 +19,11 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
 - Phase 4：`NEEDS FIX`
 - P4-GOLDEN-PATH-01-BE：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-FE：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
 
-当前任务：Phase 4 评测工作台。Phase 3 已做接管复查，并修正 pass@k 分母。
+当前任务：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
 
 验收标准：
 
@@ -61,10 +62,11 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
 - 转让定价测试集可以按文件夹或 ZIP 导入。manifest 指向的 case.json 和审计报告 PDF 会收成用例；预期结果不进入 Target 输入。
 - `agent_demo` Workspace Bootstrap 使用 `create_agent_cases()` 的 6 条匹配脚本 Agent 用例，每 Case 1 Trial，复用 DatasetVersion、TargetVersion、BenchmarkVersion、Run、Worker、Outbox、Report 和 Trace。重复 Bootstrap 复用同名父资产并生成新冻结版本，不覆盖旧版本。
+- 空项目总览新增“运行确定性 Agent 示例”入口。前端调用 `agent_demo` Bootstrap，使用返回的冻结版本 ID 和幂等键创建 Run，成功后跳转 Run 详情；按钮加载期间锁定，失败显示 Bootstrap、Run 或超时错误。
 
 ## 5. 正在进行
 
-P4-GOLDEN-PATH-01-BE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 2026-12-14 模型配置页改成厂商预设。调用仍是现有 OpenAI-compatible Gateway，没有新增协议，也没有把 API Key 写入数据库或浏览器。
@@ -75,7 +77,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 6. 下一步
 
-1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-BE`。
+1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE`。
 2. 复核通过后再处理 F-02 至 F-05。
 3. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
 4. 2026-12-14 已在本机重建 Compose 镜像并启动服务。容器 E2E 尚未运行。
@@ -545,7 +547,44 @@ API 示例响应：
 }
 ```
 
-本轮没有实现前端一键入口，没有处理 F-02 至 F-05，没有调用真实模型。
+2026-12-14 `P4-GOLDEN-PATH-01-FE` 实现完成，分支 `wz`，前端提交
+`1348e12`。空项目总览通过真实 API 创建 `agent_demo` 资产和带幂等键的 Run；
+loading、Bootstrap 失败、Run 创建失败和超时均在页面展示明确状态。未修改
+`src/`、后端测试、迁移或 API Contract。
+
+前端实际执行：
+
+```text
+cd frontend && npm run typecheck passed
+cd frontend && npm test
+  15 files, 37 passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+```
+
+真实浏览器验收使用 Vite 代理 `http://127.0.0.1:58000`：
+
+```text
+projectId:       5a434fcb-1e17-49a1-b919-07975afcea7a
+projectName:     wz-golden-path-browser
+runId:           5dc9d50e-e70a-4868-a71a-e74adb7e2525
+runStatus:       COMPLETED
+totalTrials:     6
+taskSuccessCount: 3
+taskFailureCount: 3
+incompleteCount: 0
+traceTotal:      6
+```
+
+点击“运行确定性 Agent 示例”后成功进入 Run 详情。Agent 报告显示 6 个有效
+Trial、3 通过、3 失败。失败样本 `argument-error` 的 Trace 已打开：
+
+- `create_refund_application` 返回 `REASON_REQUIRED`，Observation 状态为失败。
+- 终态差异显示 `orders.1.status active → cancelled`。
+- 页面明确标记 `DEMO / DETERMINISTIC_TEST_DOUBLE · 非真实模型 · 非公司黄金集`。
+
+验收结束后已停止本轮临时 Vite 进程；Compose 后端服务继续在后台运行。没有处理
+F-02 至 F-05，没有调用真实模型，没有进入 Phase 5。
 
 ## 13. 当前已知问题
 
@@ -575,17 +614,17 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 
 ## 15. 最近 Git 基线
 
-本地 `main` 跟踪 `origin/main`：
+当前开发分支为 `wz`，前端实现提交：
 
 ```text
-a0c1871
-Merge pull request #1 from citlowl081-zz/ljc
+1348e12
+feat(web): add deterministic agent golden-path entry
 ```
 
-远程：`https://github.com/citlowl081-zz/evalhub`。本地 `main` 与 `origin/main`
-一致，原基线为 `a0c1871`。阶段 A 新增治理提交 `a697c7d` 和前端修复提交
-`0078a2f`。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在
-本机，没有提交。没有进入 Phase 5。
+`wz` 从本地 `main` 的 `44187b4` 创建；第一个任务契约提交为 `6b560ac`。本地
+`main` 仍停留在 `44187b4`，比 `origin/main` 多 6 个提交。`wz` 未推送远程。
+`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有
+提交。没有进入 Phase 5。
 
 ## 16. 重要变更文件
 
@@ -635,4 +674,4 @@ uv run python scripts/quality_gate.py --level task
 Phase 4 工作台已经实现。不要自动进入 Phase 5。
 本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
-`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-BE`，状态 `READY_FOR_REVIEW`。
+`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-FE`，状态 `READY_FOR_REVIEW`。

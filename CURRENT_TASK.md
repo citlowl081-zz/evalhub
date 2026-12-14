@@ -4,7 +4,7 @@
 >
 > 阶段：Phase 4 最小闭环
 >
-> 状态：`APPROVED`
+> 状态：`READY_FOR_REVIEW`
 >
 > 目标分支：`wz`
 >

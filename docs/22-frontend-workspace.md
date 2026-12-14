@@ -25,6 +25,7 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 - Target、Benchmark、Model Provider 版本详情，以及 Judge 配置列表。
 - JSON 数组导入。
 - 候选集引导 `workspace/bootstrap`。`rag` / `agent` 样本保持 `UNREVIEWED_*`；`agent_demo` 使用 6 条匹配脚本 Agent Demo，标记为 `DEMO`，确定性 Adapter 标记为 `DETERMINISTIC_TEST_DOUBLE`。
+- 空项目总览提供“运行确定性 Agent 示例”入口。前端依次创建 `agent_demo` 资产和带幂等键的 Run，成功后跳转 Run 详情；loading 时锁定按钮，失败显示明确错误。该入口标记为 `DEMO / DETERMINISTIC_TEST_DOUBLE`，非真实模型结果，也不是公司黄金集。
 - 分页返回 `total`，并去掉 Trial/样本的二次切片。
 
 ## 可信性
@@ -33,16 +34,15 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 
 ## 验证
 
-- 前端：`npm run typecheck`、`npm test`（11）、`npm run lint`、`npm run build`。
-- 后端：非 PostgreSQL/非 E2E 134 passed；PostgreSQL 21 passed。
-- 本机 API `127.0.0.1:58010` 加现有 Docker Worker：一条 RAG Run 和一条 Agent Run 均 `COMPLETED`。
-- 浏览器打开 `http://127.0.0.1:5173/`，完成项目创建和 RAG 未审核候选集载入。
+- 前端：`npm run typecheck`、`npm test`（15 files / 37 tests）、`npm run lint`、`npm run build`。
+- 后端 Golden Path：非 PostgreSQL/非 E2E 155 passed；PostgreSQL 24 passed；容器 E2E 1 passed。
+- 浏览器通过 Vite `127.0.0.1:5173` 代理真实 API `127.0.0.1:58000` 创建空项目并点击确定性 Agent 示例。
+- 验收 Run `5dc9d50e-e70a-4868-a71a-e74adb7e2525` 为 `COMPLETED`，6 Trial、3 任务成功、3 任务失败、0 incomplete、6 Trace。
 
 ## 限制
 
 - Compose `web` 和 API 镜像本轮没有重建，`58000` 上的旧 API 没有 Phase 4 路由。
 - 容器 E2E 与 Mock Judge E2E 没有重跑。
 - 真实 Chat/Judge/Embedding/Reranker 仍未配置。
-- 本轮只交付 `agent_demo` Bootstrap API，不在前端增加一键入口。
 - Python Function 和 Offline Adapter 不能从页面提交给 Worker 执行。
 - 实验样本差异只加载每个 Run 的第一页 Trial。
