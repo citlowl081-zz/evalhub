@@ -27,6 +27,7 @@ from evalhub.application.trace_records import (
     trace_record_summary,
 )
 from evalhub.config import Settings
+from evalhub.demos.agent import create_agent_cases
 from evalhub.domain.models import (
     BenchmarkVersion,
     Capability,
@@ -1148,23 +1149,45 @@ class EvalHubService:
         self.ensures_builtin_evaluators()
         spec = _BOOTSTRAP_SPECS.get(kind)
         if spec is None:
-            raise ValueError("bootstrap kind must be rag or agent")
-        path = _candidate_dataset_path(spec["filename"])
-        if not path.is_file():
-            raise ValueError(f"candidate dataset is not available: {spec['filename']}")
-        dataset_id = self.create_dataset(
+            raise ValueError(f"unknown workspace bootstrap kind: {kind}")
+        dataset_id = next(
+            (
+                item["id"]
+                for item in self.repository.list_datasets()
+                if item["name"] == spec["dataset_name"]
+            ),
+            None,
+        ) or self.create_dataset(
             name=spec["dataset_name"],
             kind=spec["dataset_kind"],
             description=spec["description"],
         )
-        dataset = self.import_dataset(
-            dataset_id=dataset_id,
-            filename=path.name,
-            content=path.read_bytes(),
-            case_type=spec["case_type"],
-            publish=True,
-        )
-        target_id = self.create_target(name=spec["target_name"], target_type=spec["target_type"])
+        case_factory = spec.get("case_factory")
+        if case_factory is not None:
+            dataset = self.create_dataset_version(
+                dataset_id=dataset_id,
+                cases=case_factory(),
+                publish=True,
+            )
+        else:
+            path = _candidate_dataset_path(spec["filename"])
+            if not path.is_file():
+                raise ValueError(f"candidate dataset is not available: {spec['filename']}")
+            dataset = self.import_dataset(
+                dataset_id=dataset_id,
+                filename=path.name,
+                content=path.read_bytes(),
+                case_type=spec["case_type"],
+                publish=True,
+            )
+        target_id = next(
+            (
+                item["id"]
+                for item in self.repository.list_targets()
+                if item["name"] == spec["target_name"]
+            ),
+            None,
+        ) or self.create_target(name=spec["target_name"], target_type=spec["target_type"])
         target = self.create_target_version(
             target_id=target_id,
             adapter_name=spec["adapter_name"],
@@ -1172,7 +1195,14 @@ class EvalHubService:
             capabilities=set(spec["capabilities"]),
             publish=True,
         )
-        benchmark_id = self.create_benchmark(
+        benchmark_id = next(
+            (
+                item["id"]
+                for item in self.repository.list_benchmarks()
+                if item["name"] == spec["benchmark_name"]
+            ),
+            None,
+        ) or self.create_benchmark(
             name=spec["benchmark_name"],
             benchmark_type=spec["benchmark_type"],
             description=spec["description"],
@@ -1199,11 +1229,7 @@ class EvalHubService:
             "benchmarkId": benchmark_id,
             "benchmarkVersionId": benchmark.id,
             "trialsPerCase": spec["trials_per_case"],
-            "note": (
-                "Candidate rows are unreviewed synthetic or seed data. "
-                "They are not a company golden set, and this adapter is a "
-                "deterministic test double."
-            ),
+            "note": spec["note"],
         }
 
 
@@ -1224,6 +1250,11 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "trials_per_case": 1,
         "rag_mode": RagEvaluationMode.RETRIEVAL_ONLY,
         "review_status": "UNREVIEWED_CANDIDATE",
+        "note": (
+            "Candidate rows are unreviewed synthetic or seed data. "
+            "They are not a company golden set, and this adapter is a "
+            "deterministic test double."
+        ),
     },
     "agent": {
         "filename": "agent_candidate.jsonl",
@@ -1247,6 +1278,46 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "trials_per_case": 2,
         "rag_mode": None,
         "review_status": "UNREVIEWED_SYNTHETIC",
+        "note": (
+            "Candidate rows are unreviewed synthetic or seed data. "
+            "They are not a company golden set, and this adapter is a "
+            "deterministic test double."
+        ),
+    },
+    "agent_demo": {
+        "case_factory": create_agent_cases,
+        "dataset_name": "Agent 确定性 Golden Path Demo",
+        "dataset_kind": "DEMO",
+        "description": "DEMO deterministic agent scenarios. Not a company golden set.",
+        "case_type": CaseType.AGENT,
+        "target_name": "脚本 Agent 确定性 Demo",
+        "target_type": "AGENT",
+        "adapter_name": "scripted-agent",
+        "capabilities": ["TOOLS", "TRACE"],
+        "benchmark_name": "Agent Golden Path Demo Benchmark",
+        "benchmark_type": "AGENT",
+        "evaluators": [
+            "task_completion",
+            "environment_state",
+            "tool_selection",
+            "tool_argument_correctness",
+            "critical_rule_compliance",
+            "mandatory_goal_coverage",
+            "forbidden_action",
+            "tool_execution_success_rate",
+            "invalid_tool_call_rate",
+            "redundant_tool_call_count",
+            "step_count",
+            "step_efficiency",
+            "recovery_success_rate",
+        ],
+        "trials_per_case": 1,
+        "rag_mode": None,
+        "review_status": "DEMO",
+        "note": (
+            "Deterministic Agent demo with six matching scenarios. "
+            "It is not a company golden set or a real model result."
+        ),
     },
 }
 

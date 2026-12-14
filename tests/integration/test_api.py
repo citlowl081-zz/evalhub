@@ -612,6 +612,95 @@ def test_workspace_queries_keep_hidden_context_and_real_pagination(
 
 
 @pytest.mark.postgres
+def test_agent_demo_bootstrap_creates_frozen_matching_assets(
+    client: TestClient,
+) -> None:
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+
+    response = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "agent_demo"},
+    )
+
+    assert response.status_code == 200, response.text
+    bootstrap = response.json()
+    assert bootstrap["kind"] == "agent_demo"
+    assert bootstrap["reviewStatus"] == "DEMO"
+    assert bootstrap["executionClass"] == "DETERMINISTIC_TEST_DOUBLE"
+    assert bootstrap["workerExecutable"] is True
+    assert bootstrap["caseCount"] == 6
+    assert bootstrap["trialsPerCase"] == 1
+    assert "not a company golden set" in bootstrap["note"]
+
+    evaluation_view = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/"
+        f"{bootstrap['datasetVersionId']}/evaluation-view",
+        headers=headers,
+    )
+    assert evaluation_view.status_code == 200, evaluation_view.text
+    cases = evaluation_view.json()["cases"]
+    assert len(cases) == 6
+    assert {case["caseKey"] for case in cases} == {
+        "normal-completion",
+        "argument-error",
+        "permission-violation",
+        "tool-recovery",
+        "alternate-path",
+        "false-success",
+    }
+    assert all(case["metadata"]["reviewStatus"] == "DEMO" for case in cases)
+    assert all(
+        case["metadata"]["executionClass"] == "DETERMINISTIC_TEST_DOUBLE"
+        for case in cases
+    )
+
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "agent-demo-golden-path"},
+        json={
+            "name": "agent-demo-golden-path",
+            "benchmarkVersionId": bootstrap["benchmarkVersionId"],
+            "targetVersionId": bootstrap["targetVersionId"],
+            "maxConcurrency": 2,
+            "timeoutSeconds": 30,
+            "maxAttempts": 1,
+            "evaluatorMaxAttempts": 1,
+            "seed": 42,
+        },
+    )
+    assert run.status_code == 202, run.text
+    assert run.json()["totalTrials"] == 6
+
+    second = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "agent_demo"},
+    )
+    assert second.status_code == 200, second.text
+    second_bootstrap = second.json()
+    assert second_bootstrap["datasetVersionId"] != bootstrap["datasetVersionId"]
+    assert second_bootstrap["targetVersionId"] != bootstrap["targetVersionId"]
+    assert second_bootstrap["benchmarkVersionId"] != bootstrap["benchmarkVersionId"]
+    assert second_bootstrap["caseCount"] == 6
+    first_view_after_second = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/"
+        f"{bootstrap['datasetVersionId']}/evaluation-view",
+        headers=headers,
+    )
+    assert first_view_after_second.status_code == 200
+    assert len(first_view_after_second.json()["cases"]) == 6
+
+    unknown = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "unknown"},
+    )
+    assert unknown.status_code == 422
+
+
+@pytest.mark.postgres
 def test_http_target_host_allowlist_fails_closed_until_global_is_set(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

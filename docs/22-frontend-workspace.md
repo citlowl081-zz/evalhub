@@ -24,7 +24,7 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 - 数据集评测查看侧 `evaluation-view`。普通样本列表仍然不返回 `evaluationContext`。
 - Target、Benchmark、Model Provider 版本详情，以及 Judge 配置列表。
 - JSON 数组导入。
-- 候选集引导 `workspace/bootstrap`。样本保持 `UNREVIEWED_*`，确定性 Adapter 标记为 `DETERMINISTIC_TEST_DOUBLE`。
+- 候选集引导 `workspace/bootstrap`。`rag` / `agent` 样本保持 `UNREVIEWED_*`；`agent_demo` 使用 6 条匹配脚本 Agent Demo，标记为 `DEMO`，确定性 Adapter 标记为 `DETERMINISTIC_TEST_DOUBLE`。
 - 分页返回 `total`，并去掉 Trial/样本的二次切片。
 
 ## 可信性
@@ -43,5 +43,6 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 - Compose `web` 和 API 镜像本轮没有重建，`58000` 上的旧 API 没有 Phase 4 路由。
 - 容器 E2E 与 Mock Judge E2E 没有重跑。
 - 真实 Chat/Judge/Embedding/Reranker 仍未配置。
+- 本轮只交付 `agent_demo` Bootstrap API，不在前端增加一键入口。
 - Python Function 和 Offline Adapter 不能从页面提交给 Worker 执行。
 - 实验样本差异只加载每个 Run 的第一页 Trial。

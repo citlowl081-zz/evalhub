@@ -392,3 +392,15 @@
 - 回归测试：`frontend/src/pages/RunCreatePage.test.tsx`。
 - 防复发规则：级联表单必须表达 loading/error/empty 和依赖先后关系；依赖变化必须清理下游值；未提交字段不能依赖只初始化一次的 hidden initialValue。
 - 当前状态：已解决。
+
+## LL-034 重复 Bootstrap 直接创建同名父资产触发唯一约束
+
+- 发生阶段：Phase 4 Agent Golden Path Bootstrap。
+- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，直接插入同名 Dataset 触发 `datasets_project_id_name_key` 唯一约束。
+- 触发条件：同一项目重复执行 Workspace Bootstrap。
+- 根本原因：Bootstrap 只考虑了“每次创建新资产”，没有区分父资产名称唯一与冻结版本可追加。
+- 修复措施：Bootstrap 先按名称复用 Dataset/Target/Benchmark 父资产，再创建新的 DatasetVersion/TargetVersion/BenchmarkVersion；旧冻结版本保持不变。
+- 涉及文件：`src/evalhub/services/evalhub.py`。
+- 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
+- 防复发规则：可重复触发的资产引导必须明确父资产复用规则；重复操作只能追加新版本或返回既有冻结快照，不得覆盖旧版本或触发父表唯一约束。
+- 当前状态：已解决。

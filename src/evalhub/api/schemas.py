@@ -148,7 +148,7 @@ class RagCompatibilityRequest(StrictModel):
 
 
 class WorkspaceBootstrapRequest(StrictModel):
-    kind: Literal["rag", "agent"]
+    kind: Literal["rag", "agent", "agent_demo"]
 
 
 class AgentCompatibilityRequest(StrictModel):

@@ -4,7 +4,7 @@
 >
 > 阶段：Phase 4 整改
 >
-> 状态：`APPROVED`
+> 状态：`READY_FOR_REVIEW`
 >
 > 当前代码基线：`a0c1871c39efb0ef2d74c423aab10711dcb4377e`
 >

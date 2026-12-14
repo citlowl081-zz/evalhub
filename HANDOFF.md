@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 1aae42a28e0d7d0a548e81e2017ba7051315f73c
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: 0305b95813e4249384d0b7c440efd86242478323
+worktree_fingerprint: c9402e9340a2262737ce9ed9aa609d209c2cc4af4d2f4a4652f4980c1eecab5a
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T08:16:44.465707+00:00
+last_verified_at: 2026-12-14T08:21:05.854271+00:00
 -->
 
 ## 1. 项目目标
@@ -18,7 +18,7 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Phase 2：`IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
 - Phase 4：`NEEDS FIX`
-- P4-FIX-01 / KI-018：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-BE：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
 
@@ -60,10 +60,11 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 评测资产增加 Trace 记录。列表和详情读取已经保存的执行轨迹，按时间、输入、输出、观测和时间轴展示。未采集的 Token 保持为空。没有并入 Langfuse Runner 或上游。
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
 - 转让定价测试集可以按文件夹或 ZIP 导入。manifest 指向的 case.json 和审计报告 PDF 会收成用例；预期结果不进入 Target 输入。
+- `agent_demo` Workspace Bootstrap 使用 `create_agent_cases()` 的 6 条匹配脚本 Agent 用例，每 Case 1 Trial，复用 DatasetVersion、TargetVersion、BenchmarkVersion、Run、Worker、Outbox、Report 和 Trace。重复 Bootstrap 复用同名父资产并生成新冻结版本，不覆盖旧版本。
 
 ## 5. 正在进行
 
-P4-FIX-01（F-01 / KI-018）实现完成，状态 `READY_FOR_REVIEW`。尚未经过 Codex 复核。
+P4-GOLDEN-PATH-01-BE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 2026-12-14 模型配置页改成厂商预设。调用仍是现有 OpenAI-compatible Gateway，没有新增协议，也没有把 API Key 写入数据库或浏览器。
@@ -74,7 +75,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 6. 下一步
 
-1. 等待 Codex 复核 F-01。通过前不得把 KI-018 写成已通过审查。
+1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-BE`。
 2. 复核通过后再处理 F-02 至 F-05。
 3. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
 4. 2026-12-14 已在本机重建 Compose 镜像并启动服务。容器 E2E 尚未运行。
@@ -100,7 +101,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 - Python：`uv sync --group ragas --group deepeval` 已完成，虚拟环境在 `.venv`。`uv run evalhub --help` 可执行。
 - 前端：`frontend` 下 `npm ci` 已完成。
-- API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`。
+- API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`；2026-12-14 已用当前源码重建 API/Worker/Dispatcher/Recovery 镜像。
 - OpenAPI：`http://127.0.0.1:58000/docs`
 - 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200。模型页源码已去掉向量和重排。Vite `http://127.0.0.1:5173/models` 只剩被测和评分。这次没有重建 Compose web，58080 仍是去掉这两栏之前的包。
 - Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
@@ -489,6 +490,63 @@ Task Gate 首次因 `HANDOFF_WORKTREE_STALE` 失败，其余 Ruff、安全、架
 非 PostgreSQL/非 E2E 测试全部通过；刷新 Handoff 指纹后重跑为 PASS。未推送远程。
 阶段 A 完成后开始 `P4-GOLDEN-PATH-01-BE`；本轮不修改前端。
 
+2026-12-14 `P4-GOLDEN-PATH-01-BE` 实现完成。新增 `agent_demo` Bootstrap Spec，
+通过受控 `case_factory` 调用 `create_agent_cases()`，不复用不匹配的 40 条 Agent
+候选集。Bootstrap 返回 6 条用例、`trialsPerCase=1`、
+`reviewStatus=DEMO`、`executionClass=DETERMINISTIC_TEST_DOUBLE`。重复 Bootstrap
+复用同名 Dataset/Target/Benchmark 父资产并创建新版本，不覆盖已冻结版本。
+
+真实 Compose API -> PostgreSQL -> Outbox -> Dispatcher -> Redis/Celery -> Worker
+Golden Path 实际结果：
+
+```text
+6 completed Trials
+taskSuccessCount=3
+taskFailureCount=3
+incompleteCount=0
+Trace total=6
+argument-error Trace: ERROR Observation + non-empty environment diff
+```
+
+实际执行：
+
+```text
+uv run pytest -q tests/unit/test_workspace_bootstrap.py
+  2 passed
+uv run pytest -q -m 'not postgres and not e2e'
+  155 passed, 28 deselected, 1 warning
+uv run pytest -q -m postgres
+  24 passed, 159 deselected
+EVALHUB_E2E_BASE_URL=http://127.0.0.1:58000 \
+  uv run pytest -q -m e2e tests/e2e/test_agent_golden_path_e2e.py
+  1 passed
+uv run ruff check .                              passed
+uv run python scripts/architecture_check.py      PASS
+uv run python scripts/security_check.py          PASS
+```
+
+API 示例响应：
+
+```json
+{
+  "kind": "agent_demo",
+  "reviewStatus": "DEMO",
+  "executionClass": "DETERMINISTIC_TEST_DOUBLE",
+  "workerExecutable": true,
+  "caseCount": 6,
+  "datasetId": "5d1405ab-d34d-408b-9ce4-f207cdd23016",
+  "datasetVersionId": "2103084a-16c8-4376-b594-4e72ee0ad546",
+  "targetId": "8622cf68-c13b-49f3-a3c2-07be2f1b1596",
+  "targetVersionId": "867f8156-2b15-4eb8-a6a7-9d80fce798d2",
+  "benchmarkId": "4b73e0dc-fb0e-4cb9-accf-b0459165ac92",
+  "benchmarkVersionId": "9b7bea10-c698-421c-80e5-7bd1ffed11b8",
+  "trialsPerCase": 1,
+  "note": "Deterministic Agent demo with six matching scenarios. It is not a company golden set or a real model result."
+}
+```
+
+本轮没有实现前端一键入口，没有处理 F-02 至 F-05，没有调用真实模型。
+
 ## 13. 当前已知问题
 
 - 公司真实 Chat/Judge/Embedding/Reranker 凭据缺失。
@@ -577,4 +635,4 @@ uv run python scripts/quality_gate.py --level task
 Phase 4 工作台已经实现。不要自动进入 Phase 5。
 本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
-`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务仍是等待 F-01 复核。
+`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-BE`，状态 `READY_FOR_REVIEW`。
