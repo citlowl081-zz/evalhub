@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 0305b95813e4249384d0b7c440efd86242478323
-worktree_fingerprint: c9402e9340a2262737ce9ed9aa609d209c2cc4af4d2f4a4652f4980c1eecab5a
+git_head: c9d371845b09dc50d8430f6b5662b16c6dfc323f
+worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T08:21:05.854271+00:00
+last_verified_at: 2026-12-14T08:21:22.482475+00:00
 -->
 
 ## 1. 项目目标
