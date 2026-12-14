@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 58a620663d870e265b5d6c81f2056bf63cbee603
-worktree_fingerprint: 593bdbed64244124cd07cb6246982a65ceb31955757a4183edf5a6f6de372f7d
+git_head: 7ea1f4fa57d25672ae6e0e50a2888f88d646acd1
+worktree_fingerprint: 8305b23efb28b6411c5e5c3e401daccc3b9fbfbf95f12460f1f79731fb9faa50
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T06:53:30.519862+00:00
+last_verified_at: 2026-12-14T07:13:13.154080+00:00
 -->
 
 ## 1. 项目目标
@@ -96,7 +96,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 8. 环境与服务状态
 
-2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`，HEAD 是 `58a620663d870e265b5d6c81f2056bf63cbee603`。下面的运行状态仍不是 Quality Gate 结果。
+2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`。工作台提交是 `7ea1f4f`。下面的运行状态仍不是 Quality Gate 结果。
 
 - Python：`uv sync --group ragas --group deepeval` 已完成，虚拟环境在 `.venv`。`uv run evalhub --help` 可执行。
 - 前端：`frontend` 下 `npm ci` 已完成。
@@ -440,20 +440,18 @@ EVALHUB_REAL_MODEL_API_KEY
 
 Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻塞非依赖任务。
 
-真实模型验收仍然 BLOCKED。2026-12-14 已把本目录接到 `https://github.com/citlowl081-zz/evalhub` 的 `main`，没有新提交，也没有推送。
+真实模型验收仍然 BLOCKED。2026-12-14 工作台已提交为 `7ea1f4f`，并推到 `https://github.com/citlowl081-zz/evalhub` 的 `main`。
 
 ## 15. 最近 Git 基线
 
 本地 `main` 跟踪 `origin/main`：
 
 ```text
-58a620663d870e265b5d6c81f2056bf63cbee603
-fix(security): fail closed when global host allowlist is empty
+7ea1f4f
+feat: publish the phase 4 evaluation workbench
 ```
 
-远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 执行了 `git init`、`git fetch`，并把 HEAD 指到已有的 `origin/main`。没有新提交，没有推送。
-
-工作区相对这个提交仍有未提交改动，包括模型配置悬浮框和评分提示词、数据集分类卡片与文件夹导入、轨迹记录摘要、登录与项目分类，以及对应的后端、迁移和前端。没有新提交，没有推送。`compose.override.yaml` 和 `python3.cmd` 只留在本机，不要提交。本次只刷新交接元数据，没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
+远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 已把登录、数据集导入、轨迹记录和模型配置提交并推到 `main`。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有提交。没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
 
 ## 16. 重要变更文件
 
@@ -501,6 +499,6 @@ uv run python scripts/quality_gate.py --level task
 
 不得把 Mock Judge、脚本 Agent 或 deterministic fixture 表述为真实模型结果。
 Phase 4 工作台已经实现。不要自动进入 Phase 5。
-本地 `main` 跟踪 `origin/main`，HEAD 是 `58a620663d870e265b5d6c81f2056bf63cbee603`。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml` 和 `python3.cmd`。
+本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
 `langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务仍是等待 F-01 复核。
