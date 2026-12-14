@@ -6,6 +6,7 @@ import {
   DatabaseOutlined,
   ExperimentOutlined,
   FileSearchOutlined,
+  FormOutlined,
   NodeIndexOutlined,
   PlayCircleOutlined,
   SettingOutlined,
@@ -37,6 +38,7 @@ const groups: { label: string; items: { key: string; icon: ReactNode; label: str
       { key: "/benchmarks", icon: <ClusterOutlined />, label: "Benchmark" },
       { key: "/evaluators", icon: <ExperimentOutlined />, label: "评测指标" },
       { key: "/models", icon: <SettingOutlined />, label: "模型配置" },
+      { key: "/standards", icon: <FormOutlined />, label: "评测标准" },
     ],
   },
   {

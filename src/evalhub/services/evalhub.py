@@ -21,6 +21,7 @@ from evalhub.application.provenance import (
     worker_can_execute,
 )
 from evalhub.application.rag_attribution import attribute_rag_trial
+from evalhub.application.scoring_standards import require_scoring_case_type
 from evalhub.application.trace_records import (
     matches_trace_query,
     trace_record_detail,
@@ -32,6 +33,7 @@ from evalhub.domain.models import (
     Capability,
     CaseType,
     DatasetVersion,
+    EvaluationContext,
     EvaluationRun,
     ExperimentSpec,
     JudgeConfigVersion,
@@ -44,6 +46,7 @@ from evalhub.domain.models import (
     Project,
     RagEvaluationMode,
     RunSpec,
+    TargetInput,
     TargetVersion,
     TestCase,
     Trial,
@@ -167,6 +170,42 @@ class EvalHubService:
             cases=cases,
             publish=publish,
         )
+
+    def add_dataset_case(
+        self,
+        *,
+        dataset_id: str,
+        case_key: str,
+        case_type: CaseType,
+        query: str,
+        fields: dict[str, str],
+    ) -> dict[str, Any]:
+        if not any(item["id"] == dataset_id for item in self.repository.list_datasets()):
+            raise RepositoryError("dataset not found")
+        versions = self.repository.list_versions("dataset", dataset_id)
+        case = TestCase(
+            case_key=case_key,
+            case_type=case_type,
+            target_input=TargetInput(query=query.strip(), options=dict(fields)),
+            evaluation_context=EvaluationContext(expected={}),
+            metadata={"sourceFormat": "manual"},
+        )
+        if not versions:
+            dataset = self.create_dataset_version(
+                dataset_id=dataset_id,
+                cases=[case],
+                publish=False,
+            )
+            return {
+                "id": dataset.cases[0].id,
+                "versionId": dataset.id,
+                "caseKey": case.case_key,
+                "caseCount": len(dataset.cases),
+            }
+        latest = versions[0]
+        if latest.get("status") != "DRAFT":
+            raise RepositoryError("已发布的版本不能直接添加数据，请先解冻")
+        return self.repository.add_draft_case(str(latest["id"]), case)
 
     def import_dataset_entries(
         self,
@@ -308,10 +347,17 @@ class EvalHubService:
         *,
         name: str,
         purpose: str,
+        case_type: str | None = None,
     ) -> str:
+        provider_purpose = ModelProviderPurpose(purpose)
+        if case_type is not None:
+            case_type = require_scoring_case_type(case_type)
+            if provider_purpose != ModelProviderPurpose.JUDGE:
+                raise ValueError("只有评分模型区分 RAG、LLM 和 Agent")
         return self.repository.create_model_provider(
             name=name,
-            purpose=ModelProviderPurpose(purpose),
+            purpose=provider_purpose,
+            case_type=case_type,
         )
 
     def create_model_provider_version(

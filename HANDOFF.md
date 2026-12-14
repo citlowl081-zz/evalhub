@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: ecd75e5dfe2a3cad23bd3c7eae18836f8de99906
-worktree_fingerprint: 8305b23efb28b6411c5e5c3e401daccc3b9fbfbf95f12460f1f79731fb9faa50
-db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T07:14:01.275508+00:00
+git_head: f9213556e28564ab0b39463b970d3ac302c0ba9e
+worktree_fingerprint: ccaf0801e4c2049b054ffd674b79237ce73eecb2ffb0fe0b54d02284a05a789e
+db_head: c8e1a4b72d09
+last_verified_at: 2026-12-14T08:13:31.699365+00:00
 -->
 
 ## 1. 项目目标
@@ -51,12 +51,12 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 工作台导航、总览和 Trace Explorer 已按参考布局调整；示例轨迹与真实执行分开标记。
 - 轨迹页改为任务、回复、步骤、时间轴和终态差异。未选择真实执行时，轨迹按测评任务所选流程展开。
 - 测评流程目前有两套，都来自海关测评 demo：可比分析七步、附件解析对比。任务可以改选流程，轨迹跟着变。没有评分。
-- 本地工作台改为用户名和密码登录。默认账号 admin，密码 admin。登录后按分类选择项目，项目内的会话记录来自已保存的评测任务。这不是企业 SSO。
+- 本地工作台改为用户名和密码登录。默认账号 admin，密码 admin。登录后直接进入默认项目，有名为「海关」的项目时优先进入它，右上角下拉框再切换。这不是企业 SSO。
 - 工作台外壳改成深色侧栏和浅色内容区。登录、项目分类、会话和轨迹沿用同一套颜色。窄屏导航改成一行横滑，不再占满首屏。
 - 进入项目后的首页是项目总览。标题和右上角项目下拉在同一行。上半是评估能力效果图，标明不是本次评分。左下是数据集预览，有条目时显示输入问题。右下是当前测评流程的全部步骤。完整轨迹在 Trace 分析。创建评测在左侧工作台。原先的「会话记录」就是已保存的评测任务，已从导航去掉，列表仍在「评测任务」。
 - 模型配置页只按被测、评分两张管理表展示，没配过的表也会留着。向量和重排不再作为工作台分类。添加时在悬浮框里选择 OpenAI、Claude、智谱 GLM、通义 Qwen，并填写环境变量名、最大输出和温度。评分模型可以选择综合符合度、答案正确性、回答完整性或自定义提示词。提示词占位符只有 input、expected、output，返回字段是 score 和 reason。上下文窗口只显示为目录参考。明文密钥仍然拒绝。网关协议没有改。
 - 创建评测先按智能体输入输出建任务。输入可以是一个问题、多轮消息或业务字段；评分可以看最终回复、工具与终态或结构化字段。样本对不上时不提交。示例流程默认不套用。Runner 没有改。
-- 数据集页改为管理表，列有名称、类别和说明。点一行看预览，点导入再选择 RAG、Agent 或通用 LLM 和文件格式。普通预览仍不返回参考答案。
+- 数据集页上方是数据集表，并显示项目合计条数。点开后，下方管理目录、解冻、添加和删除，右侧预览选中的一条。已发布版本可以解冻后再加数据；被评测基准引用时不能解冻或删除。普通预览仍不返回参考答案。
 - 评测资产增加 Trace 记录。列表和详情读取已经保存的执行轨迹，按时间、输入、输出、观测和时间轴展示。未采集的 Token 保持为空。没有并入 Langfuse Runner 或上游。
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
 - 转让定价测试集可以按文件夹或 ZIP 导入。manifest 指向的 case.json 和审计报告 PDF 会收成用例；预期结果不进入 Target 输入。
@@ -102,9 +102,9 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 - 前端：`frontend` 下 `npm ci` 已完成。
 - API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`。
 - OpenAPI：`http://127.0.0.1:58000/docs`
-- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200。模型页源码已去掉向量和重排。Vite `http://127.0.0.1:5173/models` 只剩被测和评分。这次没有重建 Compose web，58080 仍是去掉这两栏之前的包。
+- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200，当前包是 `index-75qDaG2V.js`。模型配置只有 RAG、LLM、Agent 三类打分模型，评测标准单独成页。Vite `http://127.0.0.1:5173` 仍是同一套源码。
 - Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
-- PostgreSQL：`127.0.0.1:55432`，库内 Alembic 版本 `d4f8a1c63b20`。
+- PostgreSQL：`127.0.0.1:55432`，库内 Alembic 版本 `c8e1a4b72d09`。
 - Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 只改宿主机端口。
 - 本机另有 `python3.cmd`，供 Windows 上的项目 Hook 调用 `python3`。它不是产品代码。
 - 未开启私网放行，未设置 Mock Judge Secret，未启动本地 Mock OpenAI。
@@ -113,10 +113,10 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 ## 9. 数据库迁移版本
 
 ```text
-d4f8a1c63b20
+c8e1a4b72d09
 ```
 
-`d4f8a1c63b20` 为项目增加分类，并增加本地登录会话表。Phase 3 的评测负载仍使用既有 JSONB。
+`c8e1a4b72d09` 给评分模型增加类别和正在使用标记，并增加项目级评测标准表。`d4f8a1c63b20` 为项目增加分类和本地登录会话。Phase 3 的评测负载仍使用既有 JSONB。
 
 ## 10. 启动命令
 
@@ -303,6 +303,8 @@ cd frontend && npm run lint                             passed
 
 2026-12-14 管理表。数据集和模型配置从卡片改成表。数据集表可以点行预览、点导入打开抽屉。模型按被测、评分两张表排列，Qwen3.6-35B 在被测表。在 Vite `http://127.0.0.1:5173/datasets` 和 `/models` 上看过。`cd frontend && npx tsc -b --pretty false` 与 `npm run lint` passed。没有 Quality Gate，没有进入 Phase 5。
 
+2026-12-14 登录后不再停留在项目选择页。有名为「海关」的项目时直接进入它，否则进入列表里的第一个。切换仍用右上角下拉框。`cd frontend && npm test -- src/projects/groupProjects.test.ts` 为 2 passed，`npm run lint` passed。打包页 `http://127.0.0.1:58080/` 登录后打开的是项目总览，项目是「海关 / 海关」。没有 Quality Gate，没有进入 Phase 5。
+
 2026-12-14 数据集页。列表按数据类别分组，类别可以沿用黄金集、候选集，也可以自己写。悬停卡片选择 RAG、Agent 或通用 LLM，并填写要接收的文件格式。JSON、JSONL、CSV 会导入；其他格式会标明暂不能解析。普通预览只显示输入，参考答案仍在评测查看侧。核对时在项目「海关」创建了「候选问答」和「报关问答」，并为前者导入了一条草稿样本。实际执行：
 
 ```text
@@ -415,6 +417,35 @@ cd frontend && npm run lint                             passed
 ```
 
 在 Vite `http://127.0.0.1:5173/models` 上看过：页面只有被测、评分两栏，项目「海关」的 Qwen3.6-35B 在被测栏。添加框的用途只有这两项；选被测模型时不出现评分提示词。没有重建 Compose web，没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 数据集管理。点开数据集后，下方管理目录、解冻、添加和删除，右侧预览选中的一条。已发布版本可以解冻后再加数据；被评测基准引用时拒绝解冻和删除。列表显示每一集的条数，页头显示项目合计。普通预览不返回参考答案。实际执行：
+
+```text
+uv run ruff check 相关 Python 文件                         passed
+uv run pytest -q tests/unit/test_dataset_files.py
+                                                         7 passed
+uv run pytest -q tests/integration/test_api.py::test_dataset_unfreeze_adds_cases_and_reports_the_total
+                                                         1 passed
+cd frontend && npm test -- src/datasets/catalog.test.ts
+                                                         3 passed
+cd frontend && npx eslint src/pages/DatasetsPage.tsx     passed
+docker compose up -d --build api                         exit 0
+```
+
+在 Vite `http://127.0.0.1:5173/datasets` 上看过：海关项目合计 6 条。报关问答这一版 5 条，版本上有「解冻」。点 ny-terminal 后右侧是该公司字段和审计报告文件名，没有金额。再点 hy-brake-hose，预览换成宁波海岳。随后 `docker compose up -d --build --no-deps web` 退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-Civl7vHp.js`，包内有「管理数据」「解冻」「目前共」，没有「向量模型」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 打分模型与评测标准分开。模型配置不再放被测模型，只留 RAG、LLM、Agent 三类打分模型。可以查看、修改、删除，并指定正在使用的一条，使用中的带标签。提示词和给分标准改到项目自己的「评测标准」。海关项目的 Agent 打分模型是 Qwen3.6-27B，当前为使用中；「海关可比分析」写在评测标准里，不写在模型上。实际执行：
+
+```text
+uv run pytest -q tests/unit/test_scoring_standards.py tests/unit/test_judge_errors.py tests/integration/test_api.py::test_scoring_models_can_be_selected_and_standards_stay_separate
+                                                         9 passed
+cd frontend && npm test -- src/models/scoringLanes.test.ts src/models/scorePrompts.test.ts src/models/vendors.test.ts
+                                                         10 passed
+cd frontend && npm run typecheck                        passed
+docker compose up -d --build api worker web             exit 0
+```
+
+库内 Alembic 版本是 `c8e1a4b72d09`。打包页是 `index-75qDaG2V.js`，含「评测标准」和「使用中」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
 ## 13. 当前已知问题
 

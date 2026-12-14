@@ -13,6 +13,24 @@ export const TASK_TYPES = [
   { value: "LLM", label: "通用 LLM" },
 ] as const;
 
+export type DatasetLane = (typeof TASK_TYPES)[number]["value"];
+
+export const DATASET_LANES: { kind: DatasetLane; label: string; summary: string }[] = [
+  { kind: "RAG", label: "RAG", summary: "检索增强的问答数据。" },
+  { kind: "AGENT", label: "Agent", summary: "需要工具或终态的任务数据。" },
+  { kind: "LLM", label: "通用 LLM", summary: "直接问答，不依赖检索或工具。" },
+];
+
+export function datasetLane(kind: string): DatasetLane | null {
+  const trimmed = kind.trim();
+  const upper = trimmed.toUpperCase();
+  if (upper === "RAG" || upper === "AGENT" || upper === "LLM") {
+    return upper;
+  }
+  const byLabel = DATASET_LANES.find((item) => item.label === trimmed);
+  return byLabel?.kind ?? null;
+}
+
 export const PARSEABLE_FORMATS = ["json", "jsonl", "csv", "zip"] as const;
 
 export type DatasetListItem = {
@@ -20,6 +38,7 @@ export type DatasetListItem = {
   name: string;
   kind: string;
   description: string;
+  caseCount: number;
 };
 
 export type DatasetGroup = {
@@ -29,6 +48,10 @@ export type DatasetGroup = {
 };
 
 export function categoryOf(kind: string): { key: string; label: string } {
+  const lane = datasetLane(kind);
+  if (lane) {
+    return { key: lane, label: DATASET_LANES.find((item) => item.kind === lane)?.label ?? lane };
+  }
   const trimmed = kind.trim();
   const preset = DATASET_CATEGORIES.find(
     (item) => item.kind === trimmed.toUpperCase() || item.label === trimmed,

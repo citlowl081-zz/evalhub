@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -30,6 +32,58 @@ from evalhub.judges.openai_compatible import (
 from evalhub.protocols.core import EvaluationRuntime
 from evalhub.services.evalhub import EvalHubService
 from evalhub.worker.factory import _create_judge_provider, evaluator_from_version
+
+
+@pytest.mark.asyncio
+async def test_judge_forwards_provider_request_params_and_keeps_local_keys() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"score": 1, "reason": "ok"}'}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+        )
+
+    provider = OpenAICompatibleJudgeProvider(
+        base_url="https://judge.example/v1",
+        secret_ref="env://JUDGE_KEY",
+        secret_resolver=EnvironmentSecretResolver({"env://JUDGE_KEY": "test-token"}),
+        default_generation_params={
+            "timeout_seconds": 120,
+            "max_tokens": 2048,
+            "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+    response = await provider.invoke(
+        JudgeRequest(
+            prompt="score",
+            response_schema={
+                "type": "object",
+                "required": ["score", "reason"],
+                "properties": {
+                    "score": {"type": "number"},
+                    "reason": {"type": "string"},
+                },
+            },
+            model="Qwen3.6-27B",
+        ),
+        EvaluationRuntime(),
+    )
+
+    assert response.status == "PARSED"
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["max_tokens"] == 2048
+    assert "timeout_seconds" not in body
+    await provider._client.aclose()
 
 
 @pytest.mark.asyncio

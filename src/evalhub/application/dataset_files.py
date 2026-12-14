@@ -150,6 +150,7 @@ def transfer_case(
     *,
     require_attachment: bool,
     declared_report: str = "",
+    source_path: str = "",
 ) -> TestCase:
     raw_input = record.get("input")
     expected = record.get("expected")
@@ -183,6 +184,8 @@ def transfer_case(
     if blob is not None:
         tags.append("含审计报告")
     metadata: dict[str, Any] = {"sourceFormat": "transfer-pricing-case"}
+    if source_path:
+        metadata["sourcePath"] = source_path
     if scenario:
         metadata["scenario"] = scenario
     if fictional:
@@ -229,6 +232,7 @@ def _cases_from_manifest(
                 directory,
                 require_attachment=True,
                 declared_report=_join(base, report) if report else "",
+                source_path=case_path,
             )
         )
     return cases
@@ -251,6 +255,7 @@ def _case_from_file(
         indexed,
         directory,
         require_attachment=require_attachment,
+        source_path=key,
     )
 
 
@@ -340,6 +345,43 @@ def evaluation_field_names(context: Any) -> list[str]:
     return ["expected"]
 
 
+def build_dataset_structure(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    folders: dict[str, list[dict[str, Any]]] = {}
+    order: list[str] = []
+    for case in cases:
+        folder = _structure_folder(case)
+        if folder not in folders:
+            folders[folder] = []
+            order.append(folder)
+        folders[folder].append(_structure_case(case))
+    return [{"name": name, "path": name, "cases": folders[name]} for name in order]
+
+
+def apply_case_edit(
+    case: TestCase,
+    *,
+    query: str | None,
+    fields: dict[str, Any],
+) -> TestCase:
+    target = case.target_input.model_dump(mode="json")
+    if query is not None:
+        cleaned = query.strip()
+        if not cleaned and not target.get("messages"):
+            raise ValueError("查询文本不能为空")
+        target["query"] = cleaned
+    options = dict(target.get("options") or {})
+    for key, value in fields.items():
+        if key in {"auditReport", "contentBase64", "expected", "evaluationContext"}:
+            raise ValueError("附件和评测字段不能在结构里修改")
+        previous = options.get(key)
+        if isinstance(previous, (dict, list)):
+            raise ValueError(f"{key} 不是可直接修改的文本字段")
+        options[key] = _coerce_edited_value(previous, value)
+    if options or "options" in target:
+        target["options"] = options
+    return case.model_copy(update={"target_input": TargetInput.model_validate(target)})
+
+
 def present_target_input(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
@@ -355,6 +397,76 @@ def present_target_input(value: Any) -> Any:
         next_options["auditReport"] = next_report
     presented["options"] = next_options
     return presented
+
+
+def _structure_folder(case: dict[str, Any]) -> str:
+    metadata = case.get("metadata") if isinstance(case.get("metadata"), dict) else {}
+    source = str(metadata.get("sourcePath") or "").replace("\\", "/")
+    if "/" in source:
+        return source.rsplit("/", 1)[0]
+    return str(case.get("caseKey") or "未分组")
+
+
+def _structure_case(case: dict[str, Any]) -> dict[str, Any]:
+    presented = present_target_input(case.get("targetInput"))
+    target = presented if isinstance(presented, dict) else {}
+    options = target.get("options") if isinstance(target.get("options"), dict) else {}
+    report = options.get("auditReport") if isinstance(options.get("auditReport"), dict) else None
+    metadata = case.get("metadata") if isinstance(case.get("metadata"), dict) else {}
+    fields = []
+    for key, value in options.items():
+        if key == "auditReport":
+            continue
+        fields.append(
+            {
+                "name": key,
+                "value": _structure_value(value),
+                "editable": not isinstance(value, (dict, list)),
+            }
+        )
+    names = case.get("evaluationFieldNames")
+    return {
+        "id": case.get("id"),
+        "caseKey": case.get("caseKey"),
+        "caseType": case.get("caseType"),
+        "path": str(metadata.get("sourcePath") or case.get("caseKey") or ""),
+        "query": target.get("query") or "",
+        "fields": fields,
+        "attachment": (
+            {
+                "filename": str(report.get("filename") or "未命名文件"),
+                "attached": report.get("attached") is True or bool(report.get("sha256")),
+            }
+            if report
+            else None
+        ),
+        "evaluationFieldNames": [str(item) for item in names] if isinstance(names, list) else [],
+    }
+
+
+def _structure_value(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, (str, int, float, bool)):
+        return str(value)
+    if isinstance(value, list):
+        return "、".join(_structure_value(item) for item in value)
+    if isinstance(value, dict):
+        return f"{len(value)} 个字段"
+    return ""
+
+
+def _coerce_edited_value(previous: Any, value: Any) -> Any:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if isinstance(previous, bool):
+        return text.lower() in {"1", "true", "yes", "是"}
+    if isinstance(previous, int) and not isinstance(previous, bool) and text.lstrip("-").isdigit():
+        return int(text)
+    if isinstance(previous, float):
+        return float(text)
+    return text
 
 
 def _json_field(value: Any) -> dict[str, Any]:
