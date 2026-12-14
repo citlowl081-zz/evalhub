@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { PlayCircleOutlined } from "@ant-design/icons";
 import { Button } from "antd";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { CapabilityCharts } from "../components/CapabilityCharts";
@@ -36,11 +36,26 @@ export function OverviewPage() {
   const [goldenPathBusy, setGoldenPathBusy] = useState(false);
   const [goldenPathError, setGoldenPathError] = useState<string | null>(null);
   const goldenPathLock = useRef(false);
+  const activeProjectId = useRef(projectId);
+  const mounted = useRef(true);
   const pendingGoldenPath = useRef<{
     benchmarkVersionId: string;
     targetVersionId: string;
     idempotencyKey: string;
   } | null>(null);
+  activeProjectId.current = projectId;
+  useEffect(() => {
+    goldenPathLock.current = false;
+    pendingGoldenPath.current = null;
+    setGoldenPathBusy(false);
+    setGoldenPathError(null);
+  }, [projectId]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -92,6 +107,9 @@ export function OverviewPage() {
                 if (goldenPathLock.current) {
                   return;
                 }
+                const requestProjectId = projectId;
+                const currentProject = () =>
+                  mounted.current && activeProjectId.current === requestProjectId;
                 goldenPathLock.current = true;
                 setGoldenPathBusy(true);
                 setGoldenPathError(null);
@@ -111,6 +129,9 @@ export function OverviewPage() {
                     };
                     pendingGoldenPath.current = pending;
                   }
+                  if (!currentProject()) {
+                    return;
+                  }
                   const created = await api.createRun(
                     token,
                     projectId,
@@ -126,9 +147,15 @@ export function OverviewPage() {
                     },
                     pending.idempotencyKey,
                   );
+                  if (!currentProject()) {
+                    return;
+                  }
                   pendingGoldenPath.current = null;
-                  navigate(`/runs/${text(created.id)}`);
+                  navigate(`/runs/${text(created.id)}?tab=agent`);
                 } catch (caught) {
+                  if (!currentProject()) {
+                    return;
+                  }
                   const presentation = errorPresentation(caught);
                   setGoldenPathError(
                     presentation.title === "请求失败"
@@ -136,8 +163,10 @@ export function OverviewPage() {
                       : `${presentation.title}：${presentation.detail}`,
                   );
                 } finally {
-                  goldenPathLock.current = false;
-                  setGoldenPathBusy(false);
+                  if (currentProject()) {
+                    goldenPathLock.current = false;
+                    setGoldenPathBusy(false);
+                  }
                 }
               }}
             >

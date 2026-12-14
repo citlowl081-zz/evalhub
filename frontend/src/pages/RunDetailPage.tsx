@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Descriptions, Select, Space, Table, Tabs, Tag } from "antd";
 import { useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { MetricBars } from "../components/MetricBars";
 import { QueryState, SafeJson, SafeText } from "../components/States";
@@ -19,6 +19,7 @@ import { useSession } from "../session";
 
 export function RunDetailPage() {
   const { runId = "" } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { session } = useSession();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
@@ -27,7 +28,14 @@ export function RunDetailPage() {
     queryFn: ({ signal }) => api.progress(token, projectId, runId, signal),
     refetchInterval: (query) => (isActiveRun(query.state.data?.status) ? 3000 : false),
   });
-  const active = isActiveRun(progress.data?.status);
+  const status = text(progress.data?.status);
+  const active = isActiveRun(status);
+  const reportsReady = status === "COMPLETED" || status === "COMPLETED_WITH_ERRORS";
+  const requestedTab = searchParams.get("tab") ?? "rag";
+  const activeTab = DETAIL_TABS.has(requestedTab) ? requestedTab : "rag";
+  const reportWaitingMessage = active
+    ? "报告将在运行完成后生成"
+    : "运行未完成，报告尚未生成";
 
   return (
     <div className="page">
@@ -57,9 +65,15 @@ export function RunDetailPage() {
         </Descriptions>
       </QueryState>
       <Tabs
+        activeKey={activeTab}
+        onChange={(key) => {
+          const next = new URLSearchParams(searchParams);
+          next.set("tab", key);
+          setSearchParams(next, { replace: true });
+        }}
         items={[
-          { key: "rag", label: "RAG 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="rag" /> },
-          { key: "agent", label: "Agent 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="agent" /> },
+          { key: "rag", label: "RAG 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="rag" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
+          { key: "agent", label: "Agent 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="agent" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
           { key: "trials", label: "样本", children: <TrialsPanel projectId={projectId} token={token} runId={runId} /> },
           { key: "trace", label: "Trace", children: <TracePanel projectId={projectId} token={token} runId={runId} /> },
           { key: "stability", label: "稳定性", children: <StabilityPanel projectId={projectId} token={token} runId={runId} /> },
@@ -71,12 +85,29 @@ export function RunDetailPage() {
   );
 }
 
-function ReportPanel({ projectId, token, runId, kind }: PanelProps & { kind: "rag" | "agent" }) {
+const DETAIL_TABS = new Set(["rag", "agent", "trials", "trace", "stability", "failures", "rescore"]);
+
+function ReportPanel({
+  projectId,
+  token,
+  runId,
+  kind,
+  ready,
+  waitingMessage,
+}: PanelProps & {
+  kind: "rag" | "agent";
+  ready: boolean;
+  waitingMessage: string;
+}) {
   const report = useQuery({
     queryKey: ["report", projectId, runId, kind],
+    enabled: ready,
     queryFn: ({ signal }) =>
       kind === "rag" ? api.report(token, projectId, runId, signal) : api.agentReport(token, projectId, runId, signal),
   });
+  if (!ready) {
+    return <Alert type="info" showIcon message={waitingMessage} />;
+  }
   const metrics = asRecord(report.data?.metrics) ?? {};
   const items = Object.entries(metrics).map(([name, value]) => ({
     name,

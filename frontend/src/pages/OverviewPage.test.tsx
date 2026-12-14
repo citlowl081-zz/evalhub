@@ -1,18 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type Page } from "../api/client";
 import { OverviewPage } from "./OverviewPage";
 
+const sessionState = vi.hoisted(() => ({
+  current: {
+    token: "token",
+    projectId: "project-1",
+    projectName: "空项目",
+    category: "测试",
+  },
+}));
+
 vi.mock("../session", () => ({
   useSession: () => ({
-    session: {
-      token: "token",
-      projectId: "project-1",
-      projectName: "空项目",
-      category: "测试",
-    },
+    session: sessionState.current,
   }),
 }));
 
@@ -32,7 +37,7 @@ function emptyPage(): Page<Record<string, unknown>> {
   };
 }
 
-function renderPage() {
+function renderPage(strict = false) {
   const client = new QueryClient({
     defaultOptions: {
       queries: {
@@ -40,16 +45,17 @@ function renderPage() {
       },
     },
   });
-  return render(
+  const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/"]}>
         <Routes>
           <Route path="/" element={<OverviewPage />} />
-          <Route path="/runs/:runId" element={<div>Run 详情已打开</div>} />
+          <Route path="/runs/:runId" element={<RunDetailProbe />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  return { client, ...render(strict ? <StrictMode>{tree}</StrictMode> : tree) };
 }
 
 function mockEmptyProject() {
@@ -57,7 +63,21 @@ function mockEmptyProject() {
   vi.spyOn(api, "listRuns").mockResolvedValue(emptyPage());
 }
 
+function RunDetailProbe() {
+  const location = useLocation();
+  return <div>Run 详情已打开 {location.search}</div>;
+}
+
 describe("overview golden path", () => {
+  beforeEach(() => {
+    sessionState.current = {
+      token: "token",
+      projectId: "project-1",
+      projectName: "空项目",
+      category: "测试",
+    };
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -89,7 +109,7 @@ describe("overview golden path", () => {
       await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
     );
 
-    expect(await screen.findByText("Run 详情已打开")).toBeTruthy();
+    expect(await screen.findByText(/Run 详情已打开 \?tab=agent/)).toBeTruthy();
     expect(bootstrap).toHaveBeenCalledWith("token", "project-1", "agent_demo");
     expect(createRun).toHaveBeenCalledWith(
       "token",
@@ -106,6 +126,23 @@ describe("overview golden path", () => {
       }),
       expect.any(String),
     );
+  });
+
+  it("keeps the mounted guard active after StrictMode effect replay", async () => {
+    mockEmptyProject();
+    vi.spyOn(api, "bootstrap").mockResolvedValue({
+      benchmarkVersionId: "benchmark-version-1",
+      targetVersionId: "target-version-1",
+    });
+    const createRun = vi.spyOn(api, "createRun").mockResolvedValue({ id: "run-1" });
+
+    renderPage(true);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
+    );
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledOnce());
+    expect(await screen.findByText(/Run 详情已打开 \?tab=agent/)).toBeTruthy();
   });
 
   it("shows Bootstrap errors without navigating", async () => {
@@ -165,6 +202,85 @@ describe("overview golden path", () => {
       benchmarkVersionId: "benchmark-version-1",
       targetVersionId: "target-version-1",
     });
-    await waitFor(() => expect(screen.getByText("Run 详情已打开")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Run 详情已打开 \?tab=agent/)).toBeTruthy());
+  });
+
+  it("does not create a Run or navigate when the project changes during Bootstrap", async () => {
+    mockEmptyProject();
+    let resolveBootstrap: ((value: Record<string, unknown>) => void) | undefined;
+    vi.spyOn(api, "bootstrap").mockReturnValue(
+      new Promise((resolve) => {
+        resolveBootstrap = resolve;
+      }),
+    );
+    const createRun = vi.spyOn(api, "createRun");
+    const view = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
+    );
+    sessionState.current = {
+      ...sessionState.current,
+      projectId: "project-2",
+      projectName: "另一个项目",
+    };
+    view.rerender(
+      <QueryClientProvider client={view.client}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/runs/:runId" element={<RunDetailProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    resolveBootstrap?.({
+      benchmarkVersionId: "benchmark-version-1",
+      targetVersionId: "target-version-1",
+    });
+
+    await waitFor(() => expect(screen.queryByText(/Run 详情已打开/)).toBeNull());
+    expect(createRun).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when the project changes while Run creation is pending", async () => {
+    mockEmptyProject();
+    vi.spyOn(api, "bootstrap").mockResolvedValue({
+      benchmarkVersionId: "benchmark-version-1",
+      targetVersionId: "target-version-1",
+    });
+    let resolveCreateRun: ((value: Record<string, unknown>) => void) | undefined;
+    const createRun = vi.spyOn(api, "createRun").mockReturnValue(
+      new Promise((resolve) => {
+        resolveCreateRun = resolve;
+      }),
+    );
+    const view = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
+    );
+    await waitFor(() => expect(createRun).toHaveBeenCalledOnce());
+
+    sessionState.current = {
+      ...sessionState.current,
+      projectId: "project-2",
+      projectName: "另一个项目",
+    };
+    view.rerender(
+      <QueryClientProvider client={view.client}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/runs/:runId" element={<RunDetailProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    resolveCreateRun?.({ id: "run-1" });
+
+    await waitFor(() => expect(screen.queryByText(/Run 详情已打开/)).toBeNull());
   });
 });
