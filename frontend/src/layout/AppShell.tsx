@@ -151,7 +151,7 @@ export function AppShell() {
             创建项目
           </Button>
         </header>
-        <Outlet />
+        <Outlet key={session?.projectId ?? "no-project"} />
       </div>
       <Modal
         title="创建项目"

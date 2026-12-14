@@ -71,15 +71,51 @@ export function RunCreatePage() {
         <Button onClick={() => { keyRef.current = idempotencyKey(); setPreview(null); }}>更换幂等键</Button>
       </div>
       {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
+      {benchmarks.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="Benchmark 读取失败"
+          description="请确认当前项目和 API 状态，刷新页面后重试。"
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
+      {targets.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="被测系统读取失败"
+          description="请确认当前项目和 API 状态，刷新页面后重试。"
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
+      {benchmarks.isSuccess && (benchmarks.data?.length ?? 0) === 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="当前项目还没有 Benchmark"
+          description="创建评测前需要先建立 Benchmark 和冻结版本。"
+          action={<Button size="small" onClick={() => navigate("/benchmarks")}>去创建</Button>}
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
+      {targets.isSuccess && (targets.data?.length ?? 0) === 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="当前项目还没有被测系统"
+          description="创建评测前需要先登记 Target 和可用版本。"
+          action={<Button size="small" onClick={() => navigate("/targets")}>去创建</Button>}
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
       <Form
         form={form}
         layout="vertical"
-        style={{ maxWidth: 760 }}
+        className="run-create-form"
         onFinish={async (values: {
           name: string;
-          targetId: string;
           targetVersionId: string;
-          benchmarkId: string;
           benchmarkVersionId: string;
           ragMode?: string;
           maxConcurrency: number;
@@ -158,7 +194,16 @@ export function RunCreatePage() {
         }}
       >
         <Form.Item name="name" label="任务名称" rules={[{ required: true, message: "请填写任务名称" }]}><Input placeholder="例如 可比分析智能体" /></Form.Item>
-        <VersionPicker label="Benchmark" parentName="benchmarkId" versionName="benchmarkVersionId" kind="benchmarks" parents={benchmarks.data ?? []} token={token} projectId={projectId} />
+        <VersionPicker
+          label="Benchmark"
+          versionName="benchmarkVersionId"
+          kind="benchmarks"
+          parents={benchmarks.data ?? []}
+          isLoading={benchmarks.isLoading}
+          loadError={benchmarks.error}
+          token={token}
+          projectId={projectId}
+        />
         <section className="contract-board">
           <h2>智能体接口</h2>
           <p className="muted">输入会进入被测系统。评分字段只留在评测侧，创建页不显示预期值。</p>
@@ -199,7 +244,16 @@ export function RunCreatePage() {
           {blockers.map((item) => <Alert key={item} type="warning" showIcon message={item} style={{ marginTop: 8 }} />)}
           {notes.map((item) => <Alert key={item} type="info" showIcon message={item} style={{ marginTop: 8 }} />)}
         </section>
-        <VersionPicker label="被测系统" parentName="targetId" versionName="targetVersionId" kind="targets" parents={targets.data ?? []} token={token} projectId={projectId} />
+        <VersionPicker
+          label="被测系统"
+          versionName="targetVersionId"
+          kind="targets"
+          parents={targets.data ?? []}
+          isLoading={targets.isLoading}
+          loadError={targets.error}
+          token={token}
+          projectId={projectId}
+        />
         {inputShape === "query" ? (
           <Form.Item name="ragMode" label="RAG 模式">
             <Select
@@ -238,7 +292,11 @@ export function RunCreatePage() {
           </div>
         ) : null}
         <Form.Item name="experimentAllowedChanges" label="允许变化的实验因素" initialValue={["target_version_id"]}>
-          <Select mode="multiple" options={[{ value: "target_version_id", label: "target_version_id" }, { value: "rag_mode", label: "rag_mode" }]} />
+          <Select
+            mode="multiple"
+            placeholder="请选择允许变化的实验因素"
+            options={[{ value: "target_version_id", label: "target_version_id" }, { value: "rag_mode", label: "rag_mode" }]}
+          />
         </Form.Item>
         <Form.Item name="maxConcurrency" label="最大并发" initialValue={2}><InputNumber min={1} max={8} /></Form.Item>
         <Form.Item name="timeoutSeconds" label="单次超时（秒）" initialValue={60}><InputNumber min={1} max={600} /></Form.Item>
@@ -257,39 +315,83 @@ function SpaceNote() {
 
 function VersionPicker({
   label,
-  parentName,
   versionName,
   kind,
   parents,
+  isLoading,
+  loadError,
   token,
   projectId,
 }: {
   label: string;
-  parentName: string;
   versionName: string;
-  kind: string;
+  kind: "benchmarks" | "targets";
   parents: { id?: unknown; name?: unknown }[];
+  isLoading: boolean;
+  loadError: unknown;
   token: string;
   projectId: string;
 }) {
   const [parentId, setParentId] = useState("");
+  const form = Form.useFormInstance();
   const versions = useQuery({
     queryKey: [kind, projectId, parentId],
     enabled: Boolean(parentId),
     queryFn: ({ signal }) => api.listVersions(token, projectId, kind, parentId, signal),
   });
+  const parentPlaceholder = isLoading
+    ? `正在读取 ${label}`
+    : loadError
+      ? `${label} 读取失败`
+      : parents.length === 0
+        ? `没有可选的${label}`
+        : `请选择 ${label}`;
+  const versionPlaceholder = !parentId
+    ? `请先选择 ${label}`
+    : versions.isLoading
+      ? "正在读取版本"
+      : versions.isError
+        ? "版本读取失败"
+        : (versions.data?.length ?? 0) === 0
+          ? `该${label}还没有版本`
+          : "请选择版本";
   return (
     <>
       <Form.Item label={label}>
         <Select
+          aria-label={label}
+          showSearch
+          optionFilterProp="label"
+          loading={isLoading}
+          disabled={!isLoading && Boolean(loadError)}
+          placeholder={parentPlaceholder}
           value={parentId || undefined}
-          onChange={(value) => setParentId(value)}
+          onChange={(value) => {
+            setParentId(value);
+            form.setFieldValue(versionName, undefined);
+          }}
           options={parents.map((item) => ({ value: text(item.id), label: text(item.name) }))}
+          notFoundContent={isLoading ? "正在读取…" : loadError ? "读取失败" : `当前项目还没有${label}`}
         />
       </Form.Item>
-      <Form.Item name={parentName} hidden initialValue={parentId}><Input /></Form.Item>
-      <Form.Item name={versionName} label={`${label}版本`} rules={[{ required: true }]}>
-        <Select options={(versions.data ?? []).map((item) => ({ value: text(item.id), label: `v${text(item.version)} · ${text(item.status)} · ${text(item.id)}` }))} />
+      <Form.Item
+        name={versionName}
+        label={`${label}版本`}
+        rules={[{ required: true, message: `请选择${label}版本` }]}
+      >
+        <Select
+          aria-label={`${label}版本`}
+          showSearch
+          optionFilterProp="label"
+          loading={versions.isLoading}
+          disabled={!parentId || versions.isLoading || versions.isError}
+          placeholder={versionPlaceholder}
+          notFoundContent={versionPlaceholder}
+          options={(versions.data ?? []).map((item) => ({
+            value: text(item.id),
+            label: `v${text(item.version)} · ${text(item.status)} · ${text(item.id)}`,
+          }))}
+        />
       </Form.Item>
     </>
   );
