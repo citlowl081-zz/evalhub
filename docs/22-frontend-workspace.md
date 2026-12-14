@@ -26,6 +26,7 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 - JSON 数组导入。
 - 候选集引导 `workspace/bootstrap`。`rag` / `agent` 样本保持 `UNREVIEWED_*`；`agent_demo` 使用 6 条匹配脚本 Agent Demo，标记为 `DEMO`，确定性 Adapter 标记为 `DETERMINISTIC_TEST_DOUBLE`。
 - 空项目总览提供“运行确定性 Agent 示例”入口。前端依次创建 `agent_demo` 资产和带幂等键的 Run，成功后跳转 Run 详情；loading 时锁定按钮，失败显示明确错误。该入口标记为 `DEMO / DETERMINISTIC_TEST_DOUBLE`，非真实模型结果，也不是公司黄金集。
+- Run 详情在 `QUEUED` / `RUNNING` 时不请求最终报告，显示“报告将在运行完成后生成”；Run 完成后自动启用报告请求。Golden Path 使用通用 URL 参数 `?tab=agent` 打开 Agent 报告，不依赖 Demo 名称或 caseKey 判断。
 - 分页返回 `total`，并去掉 Trial/样本的二次切片。
 
 ## 可信性
@@ -34,14 +35,13 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 
 ## 验证
 
-- 前端：`npm run typecheck`、`npm test`（15 files / 37 tests）、`npm run lint`、`npm run build`。
+- 前端：`npm run typecheck`、`npm test`（16 files / 42 tests）、`npm run lint`、`npm run build`。
 - 后端 Golden Path：非 PostgreSQL/非 E2E 155 passed；PostgreSQL 24 passed；容器 E2E 1 passed。
-- 浏览器通过 Vite `127.0.0.1:5173` 代理真实 API `127.0.0.1:58000` 创建空项目并点击确定性 Agent 示例。
-- 验收 Run `5dc9d50e-e70a-4868-a71a-e74adb7e2525` 为 `COMPLETED`，6 Trial、3 任务成功、3 任务失败、0 incomplete、6 Trace。
+- 后台真实 API/Worker 验收 Run `c6bf510b-5d6e-4869-a9c5-d9c66f9f605f` 为 `COMPLETED`，6 Trial、3 任务成功、3 任务失败、0 incomplete、6 Trace。
 
 ## 限制
 
-- Compose `web` 和 API 镜像本轮没有重建，`58000` 上的旧 API 没有 Phase 4 路由。
+- Compose API/Worker/Dispatcher/Recovery 已用当前后端源码重建；`58000` API 已包含 Phase 4 和 `agent_demo` Bootstrap 路由，不再使用“旧 API 缺少 Phase 4 路由”的描述。
 - 容器 E2E 与 Mock Judge E2E 没有重跑。
 - 真实 Chat/Judge/Embedding/Reranker 仍未配置。
 - Python Function 和 Offline Adapter 不能从页面提交给 Worker 执行。

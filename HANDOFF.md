@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 1348e12fd9428e13431c3053a8a0b2b433815b28
-worktree_fingerprint: 3c84c4dd8d9b0ed54fe45862245f9bf231cfea5cccbaae727fdab5995133dccf
+git_head: 657d7dd055e42bb4bbc9d1f9106ee489be08ea61
+worktree_fingerprint: 997374719487f2b4a0947116abad07f9fc90c7de81e2fb7f236d03d31275567b
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T08:36:48.569246+00:00
+last_verified_at: 2026-12-14T08:57:53.799421+00:00
 -->
 
 ## 1. 项目目标
@@ -18,12 +18,17 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Phase 2：`IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
 - Phase 4：`NEEDS FIX`
-- P4-GOLDEN-PATH-01-BE：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-BE：`APPROVED`（技术负责人复核通过）
 - P4-GOLDEN-PATH-01-FE：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-FIX-01：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
 
-当前任务：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
+当前任务契约：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
+
+本轮 follow-up：`P4-GOLDEN-PATH-01-FIX-01`，修正运行中报告请求时序、Agent
+报告入口参数和项目切换竞态。只修改前端与相关文档，不修改后端协议、Runner、
+Domain、Repository 或 API Route。
 
 验收标准：
 
@@ -67,7 +72,12 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 ## 5. 正在进行
 
 P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
-F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
+
+P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情只在
+`COMPLETED` / `COMPLETED_WITH_ERRORS` 后请求报告，`QUEUED` / `RUNNING` 显示
+“报告将在运行完成后生成”；Golden Path 通过通用 `?tab=agent` 参数首次打开 Agent
+报告。Overview 的 Bootstrap 和 Run 创建返回后都会检查组件与项目是否仍有效，避免
+旧流程导航。F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 2026-12-14 模型配置页改成厂商预设。调用仍是现有 OpenAI-compatible Gateway，没有新增协议，也没有把 API Key 写入数据库或浏览器。
 
@@ -77,7 +87,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 6. 下一步
 
-1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE`。
+1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
 2. 复核通过后再处理 F-02 至 F-05。
 3. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
 4. 2026-12-14 已在本机重建 Compose 镜像并启动服务。容器 E2E 尚未运行。
@@ -105,13 +115,13 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 - 前端：`frontend` 下 `npm ci` 已完成。
 - API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`；2026-12-14 已用当前源码重建 API/Worker/Dispatcher/Recovery 镜像。
 - OpenAPI：`http://127.0.0.1:58000/docs`
-- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200。模型页源码已去掉向量和重排。Vite `http://127.0.0.1:5173/models` 只剩被测和评分。这次没有重建 Compose web，58080 仍是去掉这两栏之前的包。
-- Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
+- 工作台：临时 Vite 已停止，Compose `web` 当前未启动。用户要求后台开发，本轮没有打开浏览器；浏览器 UI 验收状态为 `NOT_VERIFIED`。
+- Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy。
 - PostgreSQL：`127.0.0.1:55432`，库内 Alembic 版本 `d4f8a1c63b20`。
-- Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 只改宿主机端口。
+- Redis：容器内 `6379`。当前宿主机端口是 `127.0.0.1:56379`。本地未纳入版本库的 `compose.override.yaml` 只改宿主机端口。
 - 本机另有 `python3.cmd`，供 Windows 上的项目 Hook 调用 `python3`。它不是产品代码。
 - 未开启私网放行，未设置 Mock Judge Secret，未启动本地 Mock OpenAI。
-- 本轮没有运行 Quality Gate、容器 E2E 或真实模型验收。Hook 不能代替手工 Quality Gate。
+- 本轮 `P4-GOLDEN-PATH-01-FIX-01` Task Gate 为 PASS，6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED。容器 E2E 与真实模型验收没有重跑。
 
 ## 9. 数据库迁移版本
 
@@ -586,6 +596,47 @@ Trial、3 通过、3 失败。失败样本 `argument-error` 的 Trace 已打开�
 验收结束后已停止本轮临时 Vite 进程；Compose 后端服务继续在后台运行。没有处理
 F-02 至 F-05，没有调用真实模型，没有进入 Phase 5。
 
+2026-12-14 `P4-GOLDEN-PATH-01-FIX-01` 实现完成，前端提交 `657d7dd`。后端、
+迁移、API Contract 和 Worker 未修改。实际执行：
+
+```text
+cd frontend && npm run typecheck passed
+cd frontend && npm test
+  16 files, 42 passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+uv run python scripts/quality_gate.py --level task \
+  --task-id P4-GOLDEN-PATH-01-FIX-01
+  PASS, 6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED
+  task_tests: 155 passed, 28 deselected, 1 warning
+```
+
+后台只读复核使用当前 Compose API、PostgreSQL 和 Worker：
+
+```text
+projectId:        031d0b0a-a867-425d-880e-7c235cd98595
+projectName:      wz-fix01-browser
+runId:            c6bf510b-5d6e-4869-a9c5-d9c66f9f605f
+runStatus:        COMPLETED
+totalTrials:      6
+taskSuccessCount: 3
+taskFailureCount: 3
+incompleteCount: 0
+traceTotal:       6
+dbHead:           d4f8a1c63b20
+```
+
+失败样本 `argument-error` 的 ExecutionResult 仍有
+`create_refund_application -> ERROR -> REASON_REQUIRED` Observation，终态差异为
+`orders.1.status active -> cancelled`。
+
+`RunDetailPage.test.tsx` 覆盖 QUEUED 不请求报告、COMPLETED 后自动请求，以及
+`?tab=agent` 首次打开 Agent 报告。`OverviewPage.test.tsx` 覆盖 Bootstrap 与
+Run 创建期间的切换项目竞态，并补了 `StrictMode` effect 重放回归。真实浏览器 UI
+验收状态为 `NOT_VERIFIED`：用户要求后台开发、不要影响当前电脑使用，因此本轮没有
+打开或操作浏览器。上述 Run 证据来自真实 API/Worker 与数据库只读复核，不是浏览器
+首屏 404 的实测替代。
+
 ## 13. 当前已知问题
 
 - 公司真实 Chat/Judge/Embedding/Reranker 凭据缺失。
@@ -614,11 +665,18 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 
 ## 15. 最近 Git 基线
 
-当前开发分支为 `wz`，前端实现提交：
+当前开发分支为 `wz`，Golden Path 前端实现提交：
 
 ```text
 1348e12
 feat(web): add deterministic agent golden-path entry
+```
+
+`P4-GOLDEN-PATH-01-FIX-01` 前端修复提交：
+
+```text
+657d7dd
+fix(web): gate reports until run completion
 ```
 
 `wz` 从本地 `main` 的 `44187b4` 创建；第一个任务契约提交为 `6b560ac`。本地
@@ -674,4 +732,4 @@ uv run python scripts/quality_gate.py --level task
 Phase 4 工作台已经实现。不要自动进入 Phase 5。
 本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
-`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-FE`，状态 `READY_FOR_REVIEW`。
+`langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-FE`，状态 `READY_FOR_REVIEW`；随后修复任务 `P4-GOLDEN-PATH-01-FIX-01` 同样为 `READY_FOR_REVIEW`。
