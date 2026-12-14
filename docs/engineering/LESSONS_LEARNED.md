@@ -356,3 +356,39 @@
 - 回归测试：`test_workspace_queries_keep_hidden_context_and_real_pagination`。
 - 防复发规则：一个列表响应只能有一处分页，并返回 total。
 - 当前状态：已解决。
+
+## LL-031 旧 Vite 代理到退役 API 导致登录 404
+
+- 发生阶段：Phase 4 工作台本地联调。
+- 问题描述：登录页对 `admin / admin` 返回 `Not Found`，但 Compose API 同一账号可以正常登录。
+- 触发条件：`5173` 上残留的 Vite 进程带有 `VITE_PROXY_TARGET=http://127.0.0.1:58010`，而 `58010` 是缺少登录路由的旧开发 API。
+- 根本原因：开发服务器生命周期长于其代理目标；页面源码和 API 进程不是同一轮启动，错误被前端统一显示成登录失败。
+- 修复措施：停止旧 Vite，确认 `58000` 的 `/api/v1/login` 成功，再用 `VITE_PROXY_TARGET=http://127.0.0.1:58000` 重启 `5173`。
+- 涉及文件：本地运行状态；前端登录逻辑无需修改。
+- 验证方式：`curl http://127.0.0.1:5173/api/v1/login` 返回管理员 token；浏览器实际登录并打开项目总览。
+- 防复发规则：重启前端前先核对 Vite 进程的实际 `VITE_PROXY_TARGET`，代理目标必须与当前 Compose API 端口一致。
+- 当前状态：已解决。
+
+## LL-032 数据依赖选择器缺少空状态且跨项目残留旧选择
+
+- 发生阶段：Phase 4 实验对比页。
+- 问题描述：当前项目没有评测任务时，两个 Run 下拉框为空但页面仍展示选择提示和大块空白；切换 Run 或项目后，旧批次的本地选择仍可能保留。
+- 触发条件：空项目打开实验对比，或选中 Run/Batch 后切换 Run 或右上角项目。
+- 根本原因：只处理了比较结果查询，没有处理 Run 列表的 loading/error/empty；依赖选择没有在输入变化时清空；页面本地状态未按项目隔离。
+- 修复措施：增加 Run 列表空状态和创建入口；左右 Run 互斥；Run 变化时清空对应 Batch；项目变化时按 `projectId` 重新挂载 Outlet。
+- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`、`frontend/src/styles.css`。
+- 回归测试：`frontend/src/pages/ExperimentsPage.test.tsx`。
+- 防复发规则：由远端数据驱动的控件必须显式建模 loading/error/empty；上游选择变化时清空依赖状态；项目切换必须隔离页面本地状态。
+- 当前状态：已解决。
+
+## LL-033 创建评测依赖下拉把未选状态显示成空白
+
+- 发生阶段：Phase 4 创建评测页。
+- 问题描述：Benchmark、Benchmark 版本、被测系统和被测系统版本在没有选择时都显示为空框；用户无法判断是尚未选择、正在加载、读取失败，还是项目没有数据。
+- 触发条件：首次进入创建评测页，或切换 Benchmark/Target 父项。
+- 根本原因：依赖选择组件没有 placeholder、loading/error/empty 状态；版本框在父项未选时仍可用；父项变化后没有清空旧版本值，隐藏 parent 字段还使用了不会更新的 initialValue。
+- 修复措施：补明确 placeholder 和 not-found 文案；父项未选时禁用版本框；父项变化时清空版本字段；读取失败和项目缺少资产时显示带跳转入口的 Alert；移除无效 hidden parent 字段。
+- 涉及文件：`frontend/src/pages/RunCreatePage.tsx`、`frontend/src/styles.css`。
+- 回归测试：`frontend/src/pages/RunCreatePage.test.tsx`。
+- 防复发规则：级联表单必须表达 loading/error/empty 和依赖先后关系；依赖变化必须清理下游值；未提交字段不能依赖只初始化一次的 hidden initialValue。
+- 当前状态：已解决。

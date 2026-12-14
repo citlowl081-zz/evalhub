@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: ecd75e5dfe2a3cad23bd3c7eae18836f8de99906
-worktree_fingerprint: 8305b23efb28b6411c5e5c3e401daccc3b9fbfbf95f12460f1f79731fb9faa50
+git_head: 0078a2f6fc27457e358711fa98a35d37d52c9194
+worktree_fingerprint: 78c1803dda85d15eb9e216886c22357413b77ae5b55779747b154a957804a1d1
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T07:14:01.275508+00:00
+last_verified_at: 2026-12-14T08:16:38.900561+00:00
 -->
 
 ## 1. 项目目标
@@ -416,6 +416,79 @@ cd frontend && npm run lint                             passed
 
 在 Vite `http://127.0.0.1:5173/models` 上看过：页面只有被测、评分两栏，项目「海关」的 Qwen3.6-35B 在被测栏。添加框的用途只有这两项；选被测模型时不出现评分提示词。没有重建 Compose web，没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
+2026-12-14 登录 404 与浅色工作台风格。浏览器登录页显示 `Not Found`。根因是旧
+Vite 进程仍把 `/api` 代理到退役开发 API `127.0.0.1:58010`，该进程没有
+`/api/v1/login`；Compose API `127.0.0.1:58000` 的同一账号请求成功。已停止旧
+Vite，并以 `VITE_PROXY_TARGET=http://127.0.0.1:58000` 重启 `5173`。界面只改
+Ant Design 主题 token 和 CSS，切换为浅灰画布、白色卡片、浅色侧栏和蓝色强调；
+路由、接口、登录规则、业务数据与页面结构未改。浏览器实际完成 `admin / admin`
+登录并进入项目总览。Chrome 对 `admin/admin` 弹出弱密码/泄露提示属于浏览器本地
+凭据检查，不是应用登录失败。实际执行：
+
+```text
+curl -X POST http://127.0.0.1:5173/api/v1/login
+  admin token returned
+cd frontend && npm test          12 files, 30 passed
+cd frontend && npm run typecheck passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+```
+
+2026-12-14 实验对比空状态与选择状态。当前项目没有 Run 时，页面只显示两个不可用
+下拉框和大块空白；切换左右 Run 时旧批次的 `leftBatchId` / `rightBatchId` 未清空。
+已补 Run 查询的 loading/error/empty 状态，无 Run 时显示「当前项目还没有评测任务」
+和「创建评测」入口；左右下拉互相排除已选 Run，切换 Run 时清空对应批次；Run 名称
+优先读取 `spec.experiment.name`，回退到 `spec.name` 和短 ID。项目切换时以
+`projectId` 重新挂载 Outlet，避免上一项目的页面本地选择残留。实际执行：
+
+```text
+cd frontend && npm test
+  13 files, 31 passed
+cd frontend && npm run typecheck passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+```
+
+浏览器在 `http://127.0.0.1:5173/experiments` 核对：项目「工作台联调」没有 Run，
+页面显示明确空状态和创建入口，不再展示不可用下拉框或空白表格。
+
+2026-12-14 创建评测依赖选择。创建页把未选父项、未选版本和没有可选数据都显示成
+空白下拉框；Benchmark 或 Target 读取失败也没有页面反馈；切换父项后旧版本值可能
+残留，隐藏的 parent Form Item 也没有随选择更新。已改为：
+
+- 父项下拉显示「请选择 / 正在读取 / 没有可选」。
+- 版本下拉在父项未选时禁用，并显示「请先选择 Benchmark / 被测系统」。
+- 父项变化时清空对应 Version 值；移除无效的 hidden parent 字段。
+- Benchmark/Target 查询失败或项目缺少资产时显示带跳转入口的提示。
+- 表单桌面宽度调整为 920px，占位提示使用明确颜色。
+
+当前项目「工作台联调」实际有 1 个 Benchmark、1 个 Target；API 数据正常。浏览器
+可访问性树已确认 Benchmark 展开后能读取「RAG 候选集 Benchmark」，版本框在未选
+父项时处于 disabled。实际执行：
+
+```text
+cd frontend && npm test          14 files, 32 passed
+cd frontend && npm run typecheck passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+```
+
+2026-12-14 阶段 A 工作区冻结。治理与计划提交为 `a697c7d`，前端修复提交为
+`0078a2f`。冻结前实际执行：
+
+```text
+cd frontend && npm run typecheck passed
+cd frontend && npm test          14 files, 32 passed
+cd frontend && npm run lint      passed
+cd frontend && npm run build     passed, existing bundle-size warning
+uv run python scripts/quality_gate.py --level task
+  PASS, 6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED
+```
+
+Task Gate 首次因 `HANDOFF_WORKTREE_STALE` 失败，其余 Ruff、安全、架构和 153 项
+非 PostgreSQL/非 E2E 测试全部通过；刷新 Handoff 指纹后重跑为 PASS。未推送远程。
+阶段 A 完成后开始 `P4-GOLDEN-PATH-01-BE`；本轮不修改前端。
+
 ## 13. 当前已知问题
 
 - 公司真实 Chat/Judge/Embedding/Reranker 凭据缺失。
@@ -447,11 +520,14 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 本地 `main` 跟踪 `origin/main`：
 
 ```text
-7ea1f4f
-feat: publish the phase 4 evaluation workbench
+a0c1871
+Merge pull request #1 from citlowl081-zz/ljc
 ```
 
-远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 已把登录、数据集导入、轨迹记录和模型配置提交到本地 `main`，比 `origin/main` 超前。推送被项目 Hook 拦住，还没有到 GitHub。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有提交。没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
+远程：`https://github.com/citlowl081-zz/evalhub`。本地 `main` 与 `origin/main`
+一致，原基线为 `a0c1871`。阶段 A 新增治理提交 `a697c7d` 和前端修复提交
+`0078a2f`。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在
+本机，没有提交。没有进入 Phase 5。
 
 ## 16. 重要变更文件
 
