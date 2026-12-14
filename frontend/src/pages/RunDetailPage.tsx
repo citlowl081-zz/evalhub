@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Descriptions, Select, Space, Table, Tabs, Tag } from "antd";
 import { useMemo, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { MetricBars } from "../components/MetricBars";
 import { QueryState, SafeJson, SafeText } from "../components/States";
@@ -29,6 +29,14 @@ export function RunDetailPage() {
     refetchInterval: (query) => (isActiveRun(query.state.data?.status) ? 3000 : false),
   });
   const status = text(progress.data?.status);
+  const run = useQuery({
+    queryKey: ["run", projectId, runId],
+    queryFn: ({signal}) => api.getRun(token, projectId, runId, signal),
+  });
+  const cancel = useMutation({
+    mutationFn: () => api.cancelRun(token, projectId, runId),
+    onSuccess: () => progress.refetch(),
+  });
   const active = isActiveRun(status);
   const reportsReady = status === "COMPLETED" || status === "COMPLETED_WITH_ERRORS";
   const requestedTab = searchParams.get("tab") ?? "rag";
@@ -42,16 +50,20 @@ export function RunDetailPage() {
       <div className="page-heading">
         <div>
           <h1>评测任务 {runId}</h1>
+          <strong>{text(asRecord(run.data?.spec)?.name)}</strong>
           <p>报告、Trace 和重新评分都读取真实接口。缺失指标保持为空，不会显示成 0 分。</p>
         </div>
         <Button
           danger
-          disabled={!active}
-          onClick={() => api.cancelRun(token, projectId, runId)}
+          disabled={!active || cancel.isPending || cancel.isSuccess}
+          loading={cancel.isPending}
+          onClick={() => cancel.mutate()}
         >
           取消未完成任务
         </Button>
       </div>
+      {cancel.isError && <Alert type="error" message={errorPresentation(cancel.error).detail} />}
+      {cancel.isSuccess && <Alert type="success" message="取消请求已提交" />}
       <QueryState isLoading={progress.isLoading} error={progress.error}>
         <Descriptions size="small" bordered column={4} style={{ marginBottom: 12 }}>
           <Descriptions.Item label="状态">{text(progress.data?.status)}</Descriptions.Item>
@@ -131,7 +143,7 @@ function ReportPanel({
         dataSource={Object.entries(metrics).map(([name, value]) => ({ name, ...(asRecord(value) ?? {}) }))}
         columns={[
           { title: "指标", dataIndex: "name" },
-          { title: "数值", dataIndex: "value", render: (value) => formatMetric(value) },
+          { title: "数值", dataIndex: "value", render: (value) => value == null ? "无分数" : formatMetric(value) },
           { title: "有效", dataIndex: "validCount" },
           { title: "通过", dataIndex: "passedCount" },
           { title: "失败", dataIndex: "failedCount" },
@@ -158,6 +170,20 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
     enabled: Boolean(executionId),
     queryFn: ({ signal }) => api.getExecution(token, projectId, executionId, signal),
   });
+  const batches = useQuery({
+    queryKey: ["batches", projectId, executionId],
+    enabled: Boolean(executionId),
+    queryFn: ({signal}) => api.listBatches(token, projectId, executionId, signal),
+  });
+  const main = batches.data?.find(b => b.kind === "MAIN");
+  const batch = useQuery({
+    queryKey: ["batch", projectId, main?.id], enabled: !!main?.id,
+    queryFn: ({signal}) => api.getBatch(token, projectId, text(main?.id), signal),
+  });
+  const retrieval = asRecord(execution.data?.retrieval);
+  const traceId = text(asRecord(execution.data?.trace)?.traceId);
+  const results: JsonRecord[] = Array.isArray(batch.data?.results) ? batch.data.results : [];
+  const attempts: JsonRecord[] = Array.isArray(batch.data?.attempts) ? batch.data.attempts : [];
   return (
     <QueryState isLoading={trials.isLoading} error={trials.error}>
       <Table
@@ -173,18 +199,37 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
           onChange: setPage,
         }}
         columns={[
-          { title: "样本", dataIndex: "caseKey" },
+          { title: "样本", dataIndex: "caseKey", render: (key,row) => <Button type="link" onClick={()=>setTrial(row)}>{text(key)}</Button> },
           { title: "次序", dataIndex: "trialIndex" },
           { title: "状态", dataIndex: "status", render: (value) => <Tag>{text(value)}</Tag> },
           { title: "错误", render: (_value, row) => text(asRecord(row.error)?.code) || "—" },
         ]}
       />
+      {trial && !executionId && <Alert type="info" message={text(asRecord(trial.error)?.message)||"尚无执行结果"}/>}
+      <QueryState isLoading={execution.isLoading || batches.isLoading || batch.isLoading} error={execution.error || batches.error || batch.error}>
       {execution.data ? (
         <Space direction="vertical" style={{ width: "100%", marginTop: 12 }}>
-          <Alert type="info" showIcon message={`执行状态 ${text(execution.data.status)}`} description="检索证据来自 ExecutionResult。没有检索字段时不展示虚构的检索指标。" />
-          <SafeJson value={{ output: execution.data.output, retrieval: execution.data.retrieval, error: execution.data.error }} />
+          <h3>{text(trial?.caseKey)} · {text(execution.data.status)} {traceId && <Link to={`/trace-records/${encodeURIComponent(traceId)}`}>查看 Trace</Link>}</h3>
+          <p>输入：{text(asRecord(execution.data.targetInput)?.query)||text(trial?.caseKey)}</p>
+          <p>回答：{text(asRecord(execution.data.output)?.answer)||"未采集"}</p>
+          {!!execution.data.error && <Alert type="error" message={text(asRecord(execution.data.error)?.message)}/>}
+          {!main && <Alert type="info" message="暂无 MAIN 评分批次"/>}
+          <Table size="small" rowKey="id" pagination={false} dataSource={results} scroll={{x:760}} columns={[
+            {title:"指标",render:(_,row)=>text(asRecord(row.score)?.metricKey)||text(asRecord(row.score)?.metricName)},
+            {title:"状态",dataIndex:"status",render:value=><Tag>{text(value)}</Tag>},
+            {title:"数值",render:(_,row)=>{const value=asRecord(asRecord(row.score)?.value);return text(value?.numeric??value?.boolean??value?.categorical)||"无分数"}},
+            {title:"阈值",render:(_,row)=>text(asRecord(row.score)?.threshold)||"未设置"},
+            {title:"原因与证据",render:(_,row)=>{const score=asRecord(row.score);return <>{text(asRecord(row.error)?.message)||text(score?.reason)||"未采集"}<details><summary>评分证据</summary>{Object.entries(asRecord(score?.evidence)??{}).map(([k,v])=><div key={k}>{k}: {text(v)||JSON.stringify(v)}</div>)}版本：{text(row.evaluatorVersionId)}</details></>}},
+          ]}/>
+          <strong>检索结果</strong>
+          {Array.isArray(retrieval?.items)?retrieval.items.length?retrieval.items.map(item=><div key={item.rank}>#{item.rank} · {item.chunkId} · {item.content}</div>):"检索为空":"未采集"}
+          <strong>实际生成上下文</strong>
+          {Array.isArray(retrieval?.actualGenerationContexts)?retrieval.actualGenerationContexts.join(" / ")||"已采集为空":"未采集"}
+          <details><summary>评分尝试（{attempts.length}）</summary>{attempts.map(a=><p key={text(a.id)}>{text(a.evaluatorVersionId)} · #{text(a.attemptNo)} · {text(a.status)} {text(asRecord(a.error)?.message)}</p>)}</details>
+          <details><summary>原始记录</summary><SafeJson value={{execution:execution.data,batch:batch.data}}/></details>
         </Space>
       ) : null}
+      </QueryState>
     </QueryState>
   );
 }
@@ -335,6 +380,7 @@ function RescorePanel({ projectId, token, runId }: PanelProps) {
   const keyRef = useRef(idempotencyKey());
   const [executionId, setExecutionId] = useState("");
   const [evaluatorIds, setEvaluatorIds] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const trials = useQuery({
@@ -376,8 +422,10 @@ function RescorePanel({ projectId, token, runId }: PanelProps) {
       />
       <Button
         type="primary"
-        disabled={!executionId || evaluatorIds.length === 0}
+        disabled={submitting || !executionId || evaluatorIds.length === 0}
+        loading={submitting}
         onClick={async () => {
+          setSubmitting(true);
           setError(null);
           try {
             const result = await api.rescore(token, projectId, runId, {
@@ -386,8 +434,11 @@ function RescorePanel({ projectId, token, runId }: PanelProps) {
             }, keyRef.current);
             setNotice(`已提交重新评分事件 ${text(result.eventId)}。刷新批次可看到新的 RESCORE 批次。`);
             await queryClient.invalidateQueries({ queryKey: ["batches", projectId, executionId] });
+            keyRef.current = idempotencyKey();
           } catch (caught) {
             setError(errorPresentation(caught).detail);
+          } finally {
+            setSubmitting(false);
           }
         }}
       >

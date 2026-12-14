@@ -7,6 +7,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATS = {"chat": 0, "embedding": 0}
 
 
+def mock_content(prompt: str, model: str) -> str:
+    """Fixture responses for the pinned native Ragas prompts, never metric scores."""
+    if model == "mock-ragas-invalid" and "context was useful" in prompt:
+        return "invalid JSON"
+    statement = {"statement": "Mock claim", "reason": "Mock evidence"}
+    if "context was useful" in prompt:
+        return json.dumps({"reason": "Mock context", "verdict": 1})
+    if "classify if the statement" in prompt:
+        return json.dumps({"classifications": [{**statement, "attributed": 1}]})
+    if "analyze the complexity" in prompt:
+        return json.dumps({"statements": [statement["statement"]]})
+    if "judge the faithfulness" in prompt:
+        return json.dumps({"statements": [{**statement, "verdict": 1}]})
+    return json.dumps({"score": 1.0, "reason": "mock judge"})
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/stats":
@@ -25,8 +41,8 @@ class Handler(BaseHTTPRequestHandler):
                     "choices": [
                         {
                             "message": {
-                                "content": json.dumps(
-                                    {"score": 1.0, "reason": "mock judge"}
+                                "content": mock_content(
+                                    payload["messages"][-1]["content"], payload.get("model", "")
                                 )
                             }
                         }

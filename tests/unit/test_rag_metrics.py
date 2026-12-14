@@ -104,6 +104,7 @@ async def test_retrieval_metric_formulas_and_boundaries() -> None:
     ndcg = await NDCGAtKEvaluator(top_k=3).evaluate(case, execution, EvaluationRuntime())
 
     assert recall.score.value.numeric == pytest.approx(1.0)
+    assert recall.score.reason and "2" in recall.score.reason
     assert precision.score.value.numeric == pytest.approx(2 / 3)
     assert mrr.score.value.numeric == pytest.approx(1.0)
     assert ndcg.score.value.numeric == pytest.approx(0.9639404333)

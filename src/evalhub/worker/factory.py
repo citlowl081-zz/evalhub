@@ -727,15 +727,19 @@ def _create_ragas_runtime(
         embedding_provider = repository.get_model_provider_version(embedding_id)
         if embedding_provider.purpose != ModelProviderPurpose.EMBEDDING:
             raise ValueError("embedding provider purpose must be EMBEDDING")
-    return build_ragas_runtime(
-        judge_provider=platform_judge,
-        judge_model=judge_config.model,
-        judge_timeout_seconds=judge_provider.timeout_seconds,
-        embedding_provider=embedding_provider,
-        secret_resolver=secret_resolver,
-        global_allowed_hosts=app_settings.allowed_model_hosts,
-        allow_private_networks=app_settings.allow_private_targets,
-    )
+    try:
+        return build_ragas_runtime(
+            judge_provider=platform_judge,
+            judge_model=judge_config.model,
+            judge_timeout_seconds=judge_provider.timeout_seconds,
+            embedding_provider=embedding_provider,
+            secret_resolver=secret_resolver,
+            global_allowed_hosts=app_settings.allowed_model_hosts,
+            allow_private_networks=app_settings.allow_private_targets,
+        )
+    except ImportError:
+        # Only Ragas evaluators should report an unavailable optional runtime.
+        return None
 
 
 def _create_judge_provider(

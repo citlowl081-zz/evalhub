@@ -159,20 +159,21 @@ async def test_ragas_context_metric_requires_actual_generation_contexts() -> Non
 
 
 @pytest.mark.asyncio
-async def test_ragas_judge_errors_preserve_judge_semantics() -> None:
+@pytest.mark.parametrize("code", ["JUDGE_INVALID_JSON", "JUDGE_TIMEOUT", "JUDGE_SCHEMA_ERROR"])
+async def test_ragas_judge_errors_preserve_judge_semantics(code) -> None:
     case, execution, version = sample()
     adapter = RagasEvaluatorAdapter(
         version=version,
         runtime=RagasRuntime(llm=object()),
         metric_factory=lambda: FakeMetric(
-            RagasJudgeError("JUDGE_INVALID_JSON", "invalid judge output")
+            RagasJudgeError(code, "invalid judge output")
         ),
     )
 
     result = await adapter.evaluate(case, execution, EvaluationRuntime())
 
     assert result.status.value == "JUDGE_ERROR"
-    assert result.error.code == "JUDGE_INVALID_JSON"
+    assert result.error.code == code
     assert result.score.value.numeric is None
 
 

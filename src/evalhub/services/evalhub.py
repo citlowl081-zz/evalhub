@@ -27,6 +27,7 @@ from evalhub.application.trace_records import (
     trace_record_summary,
 )
 from evalhub.config import Settings
+from evalhub.demos.advanced_rag import create_advanced_cases
 from evalhub.demos.agent import create_agent_cases
 from evalhub.domain.models import (
     BenchmarkVersion,
@@ -272,13 +273,27 @@ class EvalHubService:
         publish: bool,
     ) -> BenchmarkVersion:
         self.ensures_builtin_evaluators()
-        self.repository.get_dataset(dataset_version_id)
+        dataset = self.repository.get_dataset(dataset_version_id)
+        parent = next(
+            (row for row in self.repository.list_benchmarks() if row["id"] == benchmark_id), None
+        )
+        if not parent:
+            raise ValueError("unknown benchmark")
+        kind = parent["benchmarkType"]
+        types = {case.case_type.value for case in dataset.cases}
+        if kind in {"RAG", "AGENT"} and types != {kind}:
+            raise ValueError(f"{kind} benchmark incompatible with dataset caseType {sorted(types)}")
         if len(evaluator_names) != len(set(evaluator_names)):
             raise ValueError("evaluatorNames must not contain duplicates")
         available = {row["name"]: row for row in self.repository.list_evaluator_versions()}
         missing = sorted(set(evaluator_names) - available.keys())
         if missing:
             raise ValueError(f"unknown evaluators: {missing}")
+        for name in evaluator_names:
+            if not types.intersection(available[name]["appliesTo"]):
+                raise ValueError(f"{name} incompatible with dataset caseType {sorted(types)}")
+            if name.startswith("ragas_") and rag_mode is None:
+                raise ValueError("Ragas requires a RAG mode")
         if rag_mode:
             incompatible = [
                 name
@@ -299,7 +314,7 @@ class EvalHubService:
         )
         self.repository.save_benchmark(
             benchmark,
-            benchmark_type="MIXED",
+            benchmark_type=kind,
             status="PUBLISHED" if publish else "DRAFT",
         )
         return benchmark
@@ -558,6 +573,10 @@ class EvalHubService:
         if selected_mode != benchmark.rag_mode and "rag_mode" not in allowed_changes:
             raise ValueError("changing Benchmark rag_mode requires rag_mode in allowed changes")
         selected_evaluators = list(evaluator_version_ids or benchmark.evaluator_version_ids)
+        if evaluator_version_ids == [] or not set(selected_evaluators).issubset(
+            benchmark.evaluator_version_ids
+        ):
+            raise ValueError("select at least one evaluator frozen by this BenchmarkVersion")
         if len(selected_evaluators) != len(set(selected_evaluators)):
             raise ValueError("evaluatorVersionIds must not contain duplicates")
         compatibility = self.rag_compatibility(
@@ -647,8 +666,7 @@ class EvalHubService:
         judge_ids = judge_config_version_ids or []
         if len(judge_ids) > 1:
             raise ValueError("a Run currently supports at most one JudgeConfig")
-        for judge_id in judge_ids:
-            self.repository.get_judge_config(judge_id)
+        judge = self.repository.get_judge_config(judge_ids[0]) if judge_ids else None
         provided_fields = {"case.evaluationContext.expected"}
         if Capability.RETRIEVAL in target.capabilities:
             provided_fields.add("execution.retrieval.items")
@@ -665,6 +683,8 @@ class EvalHubService:
         for evaluator_id in selected_ids:
             evaluator = self.repository.get_evaluator(evaluator_id)
             unavailable_reasons = []
+            if evaluator.name.startswith("ragas_") and judge and not judge.provider_version_id:
+                unavailable_reasons.append("Ragas requires a JudgeConfig with a provider version")
             if mode and evaluator.supported_modes and mode not in evaluator.supported_modes:
                 unavailable_reasons.append(f"unsupported mode {mode.value}")
             if (
@@ -1216,10 +1236,33 @@ class EvalHubService:
             rag_mode=spec["rag_mode"],
             publish=True,
         )
+        extra = {}
+        if spec.get("optional_evaluators"):
+            extended = self.create_benchmark_version(
+                benchmark_id=benchmark_id,
+                dataset_version_id=dataset.id,
+                evaluator_names=spec["evaluators"] + spec["optional_evaluators"],
+                trials_per_case=spec["trials_per_case"],
+                threshold_policy={},
+                rag_mode=spec["rag_mode"],
+                publish=True,
+            )
+            extra = {
+                "ragasBenchmarkVersionId": extended.id,
+                "ragMode": spec["rag_mode"].value,
+                "targetName": spec["target_name"],
+                "datasetName": spec["dataset_name"],
+                "benchmarkName": spec["benchmark_name"],
+                "baselineIds": benchmark.evaluator_version_ids,
+                "availableIds": extended.evaluator_version_ids,
+            }
         return {
+            **extra,
             "kind": kind,
             "reviewStatus": spec["review_status"],
-            "executionClass": execution_class_for_adapter(spec["adapter_name"]),
+            "executionClass": execution_class_for_adapter(
+                spec["adapter_name"], target.adapter_config
+            ),
             "workerExecutable": worker_can_execute(spec["adapter_name"]),
             "caseCount": len(dataset.cases),
             "datasetId": dataset_id,
@@ -1234,6 +1277,28 @@ class EvalHubService:
 
 
 _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
+    "rag_demo": {
+        "case_factory": create_advanced_cases,
+        "dataset_name": "RAG 快速评测示例集",
+        "dataset_kind": "DEMO",
+        "description": "内置语料检索与抽取式回答",
+        "target_name": "advanced-rag · BM25",
+        "target_type": "RAG",
+        "adapter_name": "advanced-rag",
+        "capabilities": ["RETRIEVAL", "TRACE"],
+        "benchmark_name": "RAG 快速评测",
+        "benchmark_type": "RAG",
+        "evaluators": ["recall_at_k", "precision_at_k", "mrr", "ndcg_at_k"],
+        "optional_evaluators": [
+            "ragas_context_precision",
+            "ragas_context_recall",
+            "ragas_faithfulness",
+        ],
+        "trials_per_case": 1,
+        "rag_mode": RagEvaluationMode.END_TO_END,
+        "review_status": "DEMO",
+        "note": "确定性测试替身，非公司黄金集，非真实模型结果。",
+    },
     "rag": {
         "filename": "rag_golden_candidate.jsonl",
         "dataset_name": "RAG 未审核候选集",

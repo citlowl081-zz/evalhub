@@ -416,7 +416,7 @@ def get_target_version(
         raise HTTPException(status_code=404, detail="target version not found") from exc
     adapter_name = str(payload["adapterName"])
     payload["adapterConfig"] = sanitize_value(payload["adapterConfig"])
-    payload["executionClass"] = execution_class_for_adapter(adapter_name)
+    payload["executionClass"] = execution_class_for_adapter(adapter_name, payload["adapterConfig"])
     payload["workerExecutable"] = worker_can_execute(adapter_name)
     return payload
 

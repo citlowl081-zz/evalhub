@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Form, Input, InputNumber, Segmented, Select } from "antd";
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -20,6 +20,7 @@ import { errorPresentation, idempotencyKey, text } from "../lib/display";
 import { useSession } from "../session";
 
 export function RunCreatePage() {
+  const client = useQueryClient();
   const { session } = useSession();
   const navigate = useNavigate();
   const token = session?.token ?? "";
@@ -130,11 +131,16 @@ export function RunCreatePage() {
             const dataset = await api.getDatasetVersion(token, projectId, text(benchmark.datasetVersionId));
             const caseCount = Number(dataset.caseCount ?? 0);
             const trialsPerCase = Number(benchmark.trialsPerCase ?? 1);
-            const spec = {
-              name: values.name,
+            const selection = {
               benchmarkVersionId: values.benchmarkVersionId,
               targetVersionId: values.targetVersionId,
-              ragMode: values.ragMode || null,
+              evaluatorVersionIds: benchmark.evaluatorVersionIds,
+              judgeConfigVersionIds: [],
+              ragMode: inputShape === "query" ? values.ragMode || benchmark.ragMode || null : null,
+            };
+            const spec = {
+              name: values.name,
+              ...selection,
               maxConcurrency: values.maxConcurrency,
               timeoutSeconds: values.timeoutSeconds,
               maxAttempts: 2,
@@ -161,11 +167,7 @@ export function RunCreatePage() {
               return;
             }
             const mode = inputShape === "query" && (values.ragMode || benchmark.ragMode) ? "rag" : "agent";
-            const compatibility = await api.checkCompatibility(token, projectId, mode, {
-              benchmarkVersionId: values.benchmarkVersionId,
-              targetVersionId: values.targetVersionId,
-              ragMode: inputShape === "query" ? values.ragMode || benchmark.ragMode || null : null,
-            });
+            const compatibility = await api.checkCompatibility(token, projectId, mode, selection);
             if (Array.isArray(compatibility.incompatibleMetrics) && compatibility.incompatibleMetrics.length > 0) {
               setPreview({ spec, compatibility });
               setError("指标与 Target 能力不兼容，任务没有提交。");
@@ -173,9 +175,7 @@ export function RunCreatePage() {
             }
             const created = await api.createRun(token, projectId, {
               name: values.name,
-              benchmarkVersionId: values.benchmarkVersionId,
-              targetVersionId: values.targetVersionId,
-              ragMode: inputShape === "query" ? values.ragMode || null : null,
+              ...selection,
               maxConcurrency: values.maxConcurrency,
               timeoutSeconds: values.timeoutSeconds,
               maxAttempts: 2,
@@ -185,6 +185,7 @@ export function RunCreatePage() {
               experimentAllowedChanges: values.experimentAllowedChanges,
               workflowId: demoFlow?.id ?? null,
             }, keyRef.current);
+            await client.invalidateQueries({predicate:q=>q.queryKey[1]===projectId && String(q.queryKey[0]).includes("runs")});
             navigate(`/runs/${text(created.id)}`);
           } catch (caught) {
             setError(errorPresentation(caught).detail);
@@ -304,7 +305,7 @@ export function RunCreatePage() {
       </Form>
       <SpaceNote />
       {preview ? <SafeJson value={preview} /> : null}
-      <BootstrapActions token={token} projectId={projectId} onError={setError} onNotice={(value) => setPreview(value)} />
+      <BootstrapActions token={token} projectId={projectId} onError={setError} />
     </div>
   );
 }
@@ -332,8 +333,8 @@ function VersionPicker({
   token: string;
   projectId: string;
 }) {
-  const [parentId, setParentId] = useState("");
   const form = Form.useFormInstance();
+  const parentId = Form.useWatch(kind, form) || "";
   const versions = useQuery({
     queryKey: [kind, projectId, parentId],
     enabled: Boolean(parentId),
@@ -357,7 +358,7 @@ function VersionPicker({
           : "请选择版本";
   return (
     <>
-      <Form.Item label={label}>
+      <Form.Item label={label} name={kind}>
         <Select
           aria-label={label}
           showSearch
@@ -365,9 +366,7 @@ function VersionPicker({
           loading={isLoading}
           disabled={!isLoading && Boolean(loadError)}
           placeholder={parentPlaceholder}
-          value={parentId || undefined}
-          onChange={(value) => {
-            setParentId(value);
+          onChange={() => {
             form.setFieldValue(versionName, undefined);
           }}
           options={parents.map((item) => ({ value: text(item.id), label: text(item.name) }))}
@@ -401,36 +400,37 @@ function BootstrapActions({
   token,
   projectId,
   onError,
-  onNotice,
 }: {
   token: string;
   projectId: string;
   onError: (value: string) => void;
-  onNotice: (value: unknown) => void;
 }) {
+  const client = useQueryClient();
+  const [busy,setBusy] = useState("");
+  const [notice,setNotice] = useState("");
+  async function load(kind:"rag"|"agent") {
+    if (busy) return;
+    setBusy(kind);
+    setNotice("");
+    onError("");
+    try {
+      const result = await api.bootstrap(token, projectId, kind);
+      await client.invalidateQueries({predicate:q=>q.queryKey[1]===projectId});
+      setNotice(`已载入 ${text(result.caseCount)} 条未审核样本，Benchmark 和 Target 列表已刷新。`);
+    } catch(caught) {
+      onError(errorPresentation(caught).detail);
+    } finally {setBusy("");}
+  }
   return (
     <div style={{ marginTop: 16 }}>
       <p>候选集按钮会导入仓库中的未审核样本，并登记确定性测试替身。它不会把这些样本标成公司黄金集。</p>
-      <Button
-        onClick={async () => {
-          try {
-            onNotice(await api.bootstrap(token, projectId, "rag"));
-          } catch (caught) {
-            onError(errorPresentation(caught).detail);
-          }
-        }}
-      >
+      {notice && <Alert type="success" message={notice}/>}
+      <Button disabled={!!busy} loading={busy==="rag"} onClick={()=>load("rag")}>
         载入 RAG 未审核候选集
       </Button>
       <Button
         style={{ marginLeft: 8 }}
-        onClick={async () => {
-          try {
-            onNotice(await api.bootstrap(token, projectId, "agent"));
-          } catch (caught) {
-            onError(errorPresentation(caught).detail);
-          }
-        }}
+        disabled={!!busy} loading={busy==="agent"} onClick={()=>load("agent")}
       >
         载入 Agent 未审核合成候选集
       </Button>

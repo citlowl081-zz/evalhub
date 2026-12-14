@@ -3,7 +3,7 @@ import { Alert, Button, Form, Input, InputNumber, Modal, Segmented, Select, Tabl
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { SafeJson } from "../components/States";
-import { errorPresentation, text } from "../lib/display";
+import { asRecord, errorPresentation, text } from "../lib/display";
 import {
   SCORE_PROMPTS,
   SCORE_RESPONSE_SCHEMA,
@@ -27,6 +27,7 @@ import {
 import { useSession } from "../session";
 
 export function ModelsPage() {
+  const [saving, setSaving] = useState(false);
   const { session } = useSession();
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
@@ -161,6 +162,8 @@ export function ModelsPage() {
                 return;
               }
             }
+            if (saving) return;
+            setSaving(true);
             setError(null);
             try {
               const provider = await api.createModelProvider(token, projectId, {
@@ -210,7 +213,7 @@ export function ModelsPage() {
               await queryClient.invalidateQueries({ queryKey: ["judges", projectId] });
             } catch (caught) {
               setError(errorPresentation(caught).detail);
-            }
+            } finally { setSaving(false); }
           }}
         >
           <div className="model-form-grid">
@@ -307,7 +310,7 @@ export function ModelsPage() {
               <InputNumber min={1} max={600} style={{ width: "100%" }} />
             </Form.Item>
           </div>
-          <Button type="primary" htmlType="submit">
+          <Button type="primary" htmlType="submit" loading={saving} disabled={saving}>
             保存配置
           </Button>
         </Form>
@@ -389,6 +392,7 @@ export function ModelsPage() {
                           <Button
                             size="small"
                             loading={testingId === row.providerVersionId}
+                            disabled={!!testingId}
                             onClick={async () => {
                               setTestingId(row.providerVersionId);
                               setError(null);
@@ -407,13 +411,17 @@ export function ModelsPage() {
                         {row.judgeIds.map((judgeId) => (
                           <Button
                             key={judgeId}
+                            disabled={!!testingId}
+                            loading={testingId === judgeId}
                             size="small"
                             onClick={async () => {
+                              setTestingId(judgeId);
+                              setError(null);
                               try {
                                 setDetail(await api.testJudge(token, projectId, judgeId));
                               } catch (caught) {
                                 setError(errorPresentation(caught).detail);
-                              }
+                              } finally { setTestingId(null); }
                             }}
                           >
                             测试评分
@@ -430,7 +438,8 @@ export function ModelsPage() {
       </div>
       {detail ? (
         <div className="model-test-result">
-          <SafeJson value={detail} />
+          <Alert type={asRecord(detail)?.status === "PASSED" ? "success" : "warning"} message={`连接测试：${text(asRecord(detail)?.status)} ${text(asRecord(detail)?.message)}`} />
+          <details><summary>测试详情</summary><SafeJson value={detail} /></details>
         </div>
       ) : null}
     </div>

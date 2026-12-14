@@ -261,7 +261,7 @@ export const api = {
       token,
       body,
     }),
-  bootstrap: (token: string, projectId: string, kind: "rag" | "agent" | "agent_demo") =>
+  bootstrap: (token: string, projectId: string, kind: "rag" | "rag_demo" | "agent" | "agent_demo") =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, "/workspace/bootstrap"), {
       token,
       body: { kind },

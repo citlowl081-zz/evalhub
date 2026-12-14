@@ -9,6 +9,7 @@ import { ModelsPage } from "./pages/ModelsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { RagQuickRunPage } from "./pages/RagQuickRunPage";
 import { RunCreatePage } from "./pages/RunCreatePage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
@@ -63,6 +64,7 @@ export function App() {
         <Route path="benchmarks" element={<BenchmarksPage />} />
         <Route path="evaluators" element={<EvaluatorsPage />} />
         <Route path="models" element={<ModelsPage />} />
+        <Route path="runs/new/rag" element={<RagQuickRunPage />} />
         <Route path="runs/new" element={<RunCreatePage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />

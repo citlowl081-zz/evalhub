@@ -23,8 +23,10 @@ LIBRARY_ONLY_ADAPTERS = frozenset(
 WORKER_EXECUTABLE_ADAPTERS = DETERMINISTIC_ADAPTERS | EXTERNAL_ADAPTERS
 
 
-def execution_class_for_adapter(adapter_name: str) -> str:
+def execution_class_for_adapter(adapter_name: str, config: dict | None = None) -> str:
     """Classify a frozen adapter without inferring that a model name is real."""
+    if adapter_name == "advanced-rag" and config == {}:
+        return "DETERMINISTIC_TEST_DOUBLE"
     if adapter_name in DETERMINISTIC_ADAPTERS:
         return "DETERMINISTIC_TEST_DOUBLE"
     if adapter_name in EXTERNAL_ADAPTERS:

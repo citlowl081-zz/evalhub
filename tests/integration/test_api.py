@@ -790,3 +790,43 @@ def test_workbench_login_opens_projects_by_category(client: TestClient) -> None:
         headers=auth_headers(token),
     )
     assert missing.status_code == 404
+
+
+@pytest.mark.postgres
+def test_rag_quick_assets_and_compatibility(client):
+    project, token = create_project(client)
+    base = f"/api/v1/projects/{project}"
+    headers = auth_headers(token)
+
+    def prepare(kind):
+        response = client.post(base + "/workspace/bootstrap", headers=headers, json={"kind": kind})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = prepare("rag_demo")
+    second = prepare("rag_demo")
+    assert first["executionClass"] == "DETERMINISTIC_TEST_DOUBLE"
+    assert first["caseCount"] == 8 and first["workerExecutable"]
+    assert first["benchmarkVersionId"] != second["benchmarkVersionId"]
+    for key, count in [("benchmarkVersionId", 4), ("ragasBenchmarkVersionId", 7)]:
+        version = client.get(base + "/benchmark-versions/" + first[key], headers=headers).json()
+        assert version["datasetVersionId"] == first["datasetVersionId"]
+        assert len(version["evaluatorVersionIds"]) == count
+        result = client.post(
+            base + "/rag/compatibility-checks",
+            headers=headers,
+            json={"benchmarkVersionId": first[key], "targetVersionId": first["targetVersionId"]},
+        ).json()
+        assert len(result["incompatibleMetrics"]) == count - 4
+        assert all(
+            "LLM metric requires a judge config" in m["reasons"]
+            for m in result["incompatibleMetrics"]
+        )
+    agent = prepare("agent_demo")
+    for asset, metric in [(first, "task_completion"), (agent, "mrr")]:
+        response = client.post(
+            base + "/benchmarks/" + asset["benchmarkId"] + "/versions",
+            headers=headers,
+            json={"datasetVersionId": asset["datasetVersionId"], "evaluatorNames": [metric]},
+        )
+        assert response.status_code in (400, 422) and "caseType" in response.text

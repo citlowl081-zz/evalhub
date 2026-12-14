@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
@@ -64,5 +64,10 @@ describe("run create page", () => {
     expect(screen.getByText("请先选择 Benchmark")).toBeTruthy();
     expect(await screen.findByRole("combobox", { name: "被测系统" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "被测系统版本" })).toBeTruthy();
+    vi.spyOn(api,"bootstrap").mockResolvedValue({caseCount:40});
+    fireEvent.click(screen.getByText("载入 RAG 未审核候选集"));
+    await waitFor(()=>expect(api.listBenchmarks).toHaveBeenCalledTimes(2));
+    expect(api.listTargets).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(/已载入 40/)).toBeTruthy();
   });
 });

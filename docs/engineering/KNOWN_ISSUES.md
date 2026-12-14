@@ -27,3 +27,4 @@
 | KI-021 | Medium | Phase Gate 覆盖不足 | 前端或镜像过期时 Gate 仍可 PASS | 整改增加前端、Web 和运行路由检查 | Phase 4 整改 F-04 | 是 |
 | KI-022 | Medium | Trace Explorer 层级失真 | 多层 Span 被压成一层 | 整改按父 Span 构建真实树 | Phase 4 整改 F-05 | 否 |
 | KI-023 | Low | 窄屏工作台导航 | 665px 视口导航占据首屏大部分高度 | 整改为折叠菜单或抽屉 | Phase 4 整改 | 否 |
+| KI-024 | Medium | 旧 `rag` 候选集与固定 BM25 语料不匹配 | 无法把全零结果解释为模型质量 | 保留未审核入口，主路径改为匹配语料的 `rag_demo`；候选集仍需业务审核与匹配 Target | Phase 4 | 否 |

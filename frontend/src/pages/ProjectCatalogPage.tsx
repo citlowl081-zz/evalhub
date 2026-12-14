@@ -54,6 +54,7 @@ export function ProjectCatalogPage() {
           className="catalog-create"
           layout="inline"
           onFinish={async (values: { name: string; category: string }) => {
+            if (busy) return;
             setBusy(true);
             setError(null);
             try {
@@ -80,7 +81,7 @@ export function ProjectCatalogPage() {
           <Form.Item name="category" initialValue="海关">
             <Input placeholder="分类" />
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={busy}>
+          <Button type="primary" htmlType="submit" loading={busy} disabled={busy}>
             创建项目
           </Button>
         </Form>

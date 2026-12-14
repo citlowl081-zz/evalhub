@@ -87,6 +87,7 @@ describe("overview golden path", () => {
     mockEmptyProject();
 
     renderPage();
+    expect(await screen.findByRole("button", { name: "RAG 快速评测" })).toBeTruthy();
 
     expect(
       await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),

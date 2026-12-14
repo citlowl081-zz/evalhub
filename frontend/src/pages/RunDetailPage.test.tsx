@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
@@ -95,8 +95,23 @@ function renderPage(initialEntry = "/runs/run-1") {
 }
 
 describe("run detail reports", () => {
+  it("reads MAIN scores and keeps unavailable values distinct from zero", async () => {
+    const states = ["PASSED", "FAILED", "NOT_APPLICABLE", "DATA_MISSING", "EVALUATOR_ERROR", "JUDGE_ERROR"];
+    vi.spyOn(api, "progress").mockResolvedValue(progress("COMPLETED"));
+    vi.spyOn(api, "listTrials").mockResolvedValue({data:[{id:"t",caseKey:"example",executionResultId:"x"}],pagination:{total:1,page:1,pageSize:20,hasMore:false}});
+    vi.spyOn(api, "getExecution").mockResolvedValue({output:{answer:"退款"}});
+    vi.spyOn(api,"listBatches").mockResolvedValue([{kind:"RESCORE",id:"other"},{kind:"MAIN",id:"main"}]);
+    const batch=vi.spyOn(api,"getBatch").mockResolvedValue({results:states.map((status,i)=>({id:status,status,score:{metricKey:`metric-${i}`,value:{numeric:i<2?i:null}}}))});
+    renderPage("/runs/run-1?tab=trials");
+    fireEvent.click(await screen.findByText("example"));
+    await screen.findByText("JUDGE_ERROR");
+    expect(batch.mock.calls[0][2]).toBe("main");
+    for(const state of states)expect(screen.getByText(state)).toBeTruthy();
+    expect(screen.getAllByText("无分数")).toHaveLength(4);
+  });
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(api,"getRun").mockResolvedValue({spec:{name:"DEMO"}});
   });
 
   afterEach(() => {

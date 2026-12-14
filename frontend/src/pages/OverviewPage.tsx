@@ -95,10 +95,11 @@ export function OverviewPage() {
             {session?.category || "未分类"} / {session?.projectName}
           </p>
         </div>
+        <Button type="primary" size="large" onClick={() => navigate("/runs/new/rag")}>RAG 快速评测</Button>
         {showGoldenPath ? (
           <div className="golden-path-entry" aria-busy={goldenPathBusy}>
             <Button
-              type="primary"
+              type="default"
               size="large"
               icon={<PlayCircleOutlined />}
               loading={goldenPathBusy}

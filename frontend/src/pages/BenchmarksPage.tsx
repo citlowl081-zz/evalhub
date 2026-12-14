@@ -15,6 +15,7 @@ export function BenchmarksPage() {
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown>(null);
   const [form] = Form.useForm();
+  const [busy,setBusy] = useState("");
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -52,6 +53,8 @@ export function BenchmarksPage() {
           ragMode?: string;
           targetVersionId?: string;
         }) => {
+          if (busy) return;
+          setBusy("create");
           setError(null);
           try {
             const benchmark = await api.createBenchmark(token, projectId, {
@@ -71,7 +74,7 @@ export function BenchmarksPage() {
             await queryClient.invalidateQueries({ queryKey: ["benchmarks", projectId] });
           } catch (caught) {
             setError(errorPresentation(caught).detail);
-          }
+          } finally {setBusy("");}
         }}
       >
         <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
@@ -98,8 +101,9 @@ export function BenchmarksPage() {
           <Input placeholder="可选，填写已发布 TargetVersion ID" />
         </Form.Item>
         <Space>
-          <Button type="primary" htmlType="submit">创建并冻结</Button>
+          <Button disabled={!!busy} loading={busy==="create"} type="primary" htmlType="submit">创建并冻结</Button>
           <Button
+            disabled={!!busy} loading={busy==="check"}
             htmlType="button"
             onClick={async () => {
               const values = form.getFieldsValue() as {
@@ -115,6 +119,8 @@ export function BenchmarksPage() {
                 setError("兼容性检查需要数据集版本、指标和 TargetVersion");
                 return;
               }
+              setBusy("check");
+              setError(null);
               try {
                 const benchmark = await api.createBenchmark(token, projectId, {
                   name: `${values.name ?? "benchmark"}-check`,
@@ -135,10 +141,11 @@ export function BenchmarksPage() {
                   ragMode: values.ragMode || null,
                 });
                 setPreview(result);
+                await queryClient.invalidateQueries({queryKey:["benchmarks",projectId]});
                 setNotice("兼容性检查已返回。这次检查会留下一个未发布的 Benchmark 草稿。");
               } catch (caught) {
                 setError(errorPresentation(caught).detail);
-              }
+              } finally {setBusy("");}
             }}
           >
             先检查兼容性

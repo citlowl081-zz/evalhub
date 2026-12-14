@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 54a7271cdde0418f5d7aff250abd1b57d1a307b6
-worktree_fingerprint: 29476f7e796e528dcd8620220fe3b4dd2d78e3f910bc27df9a70d2042085b98d
+git_head: c5e5c06b10634a7187f2e4d4f76731021dd8d991
+worktree_fingerprint: 05fa7b5d8caf5c9087c423fb495d48ecbf487789f205746b06d8ca1401151090
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T09:02:45.608385+00:00
+last_verified_at: 2026-12-14T09:40:35.850672+00:00
 -->
 
 ## 1. 项目目标
@@ -24,7 +24,25 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 
 ## 3. 当前任务与验收标准
 
-当前任务契约：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
+当前任务：2026-12-14 用户批准的 RAG 最小闭环，分支 `codex/rag-minimal-loop`，基线 `main/c5e5c06`。仅本任务 CONDITIONAL PASS，待技术负责人独立审查；不更新 Phase 4 审查结论。`CURRENT_TASK.md` 仍记录上轮 Agent 任务。
+
+SOURCE_VERIFIED：`rag_demo` 冻结 8 条匹配语料、无外部 Provider 的 advanced-rag、四项基线及七项扩展两个 BenchmarkVersion。共用 Runner，未改历史数据或迁移。数据库 Head `d4f8a1c63b20`。Docker Compose 直接构建遇到中文路径 gRPC header 错误，使用临时 ASCII 路径复制 Dockerfile 所需构建输入并执行 docker build；API/Worker 使用新镜像，Vite 5173 代理 58000。
+
+TEST_VERIFIED：Playwright 新建项目、准备资产、提交、等待报告、打开通过和失败样本与 Trace。下列计数按 PostgreSQL scores 行统计，FAILED 为有效数值；每次 8 Trial、8 Trace，Target 执行失败、NOT_APPLICABLE、DATA_MISSING、EVALUATOR_ERROR 均为 0。
+
+| Run ID | 类型及状态 | 有效 | PASSED | FAILED | JUDGE_ERROR |
+|---|---|---:|---:|---:|---:|
+| `d25c5d06-02dc-483e-a82d-3c69eeb4b33f` | 确定性 COMPLETED | 32 | 28 | 4 | 0 |
+| `bc4359d8-1529-4a77-9120-2ec8a239539a` | MOCK_VERIFIED COMPLETED | 56 | 52 | 4 | 0 |
+| `51af17ac-f7e9-4e4c-b1a4-344f620ce956` | MOCK_VERIFIED 非法 JSON，COMPLETED_WITH_ERRORS，8 Trial INCOMPLETE | 48 | 44 | 4 | 8 |
+
+基线 DatasetVersion `28360e4a-14f2-4b91-943b-47b3de58f7ca`、TargetVersion `a2c1a9a1-f7a4-4cc1-b96a-1c8436a5fe8e`、BenchmarkVersion `a22b5185-63c9-4ff7-b571-24c37729aa96`。Recall@3/MRR/NDCG@3 均 0.875，Precision@3 约 0.292。refund-1 命中 refund#1；account-2 未命中，4 个真实零分。示例 Trace `105a7419-c15f-4bf8-8356-c18587e45f7a`。
+
+MOCK_VERIFIED：3 个原生 Ragas 经平台 JudgeProvider 执行，正常 24 个有效结果。非法 JSON 仅影响 Context Precision，8 个 numeric_value 均 NULL，基线 32 个有效结果保留。临时私网与 Mock 环境仅供测试，结束后恢复。真实模型 BLOCKED，未调用收费模型。旧候选集限制见 KI-024。
+
+TEST_VERIFIED：`npm run typecheck`、`npm test`（47）、`npm run lint`、`npm run build` 通过，Vite 大包警告。`uv run pytest -q -m 'not postgres and not e2e'` 161 通过、`-m postgres` 25 通过、`-m ragas tests/unit/test_ragas_native.py` 9 通过、`-m deepeval tests/unit/test_deepeval_adapter.py` 2 通过。单独运行 E2E Phase 1B、Phase 2、Worker Judge 共 3 通过；可选组计数不累加。`uv run ruff check .`、architecture_check、security_check、`uv lock --check`、`uv build` 通过。任务门禁命令 `uv run python scripts/quality_gate.py --level task`，结果见本地 quality-gate 报告。
+
+以下为上一轮交接：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
 
 本轮 follow-up：`P4-GOLDEN-PATH-01-FIX-01`，修正运行中报告请求时序、Agent
 报告入口参数和项目切换竞态。只修改前端与相关文档，不修改后端协议、Runner、

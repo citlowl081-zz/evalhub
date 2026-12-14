@@ -8,13 +8,19 @@ from typing import Protocol
 from evalhub.adapters.python import PythonFunctionAdapter
 from evalhub.demos.rag import DemoChunk, DeterministicBM25Retriever
 from evalhub.domain.models import (
+    CaseType,
+    EvaluationContext,
+    EvidenceLocator,
     ExecutionStatus,
     RagEvaluationMode,
+    RagExpected,
+    RelevantEvidence,
     RetrievalItem,
     RetrievalObservation,
     Span,
     TargetInput,
     TargetObservation,
+    TestCase,
     Trace,
     Usage,
 )
@@ -141,6 +147,40 @@ class AdvancedRagConfig:
     top_k: int = 5
     final_context_k: int = 3
     rrf_k: int = 60
+
+
+def create_advanced_cases() -> list[TestCase]:
+    questions = {
+        "refund#1": "签收后多少天内需要提交退款申请？",
+        "returns#2": "哪些商品不支持无理由退货？",
+        "shipping#1": "普通快递几个工作日送达？",
+        "warranty#1": "保修期内产品有质量问题怎么办？",
+        "payment#1": "支持哪些银行卡和移动支付方式？",
+        "invoice#1": "订单完成后多久能申请电子发票？",
+        "privacy#1": "账号注销后个人资料何时删除？",
+        "account#2": "登录时收不到短信怎么办？",
+    }
+    chunks = {chunk.chunk_id: chunk for chunk in corpus_chunks()}
+    cases = []
+    for key, question in questions.items():
+        chunk = chunks[key]
+        locator = EvidenceLocator(
+            document_id=chunk.document_id,
+            document_version=chunk.document_version,
+            chunk_id=key,
+            quote=chunk.text,
+        )
+        expected = RagExpected(answer=chunk.text, evidence=[RelevantEvidence(locator=locator)])
+        cases.append(
+            TestCase(
+                case_key=key.replace("#", "-"),
+                case_type=CaseType.RAG,
+                target_input=TargetInput(query=question),
+                evaluation_context=EvaluationContext(expected=expected),
+                metadata={"reviewStatus": "DEMO", "executionClass": "DETERMINISTIC_TEST_DOUBLE"},
+            )
+        )
+    return cases
 
 
 def corpus_chunks() -> list[DemoChunk]:

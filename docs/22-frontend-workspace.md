@@ -46,3 +46,14 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 - 真实 Chat/Judge/Embedding/Reranker 仍未配置。
 - Python Function 和 Offline Adapter 不能从页面提交给 Worker 执行。
 - 实验样本差异只加载每个 Run 的第一页 Trial。
+
+## RAG 快速评测（Phase 4）
+
+项目总览 → RAG 快速评测 → 准备评测资产 → 开始评测。页面路由为 `/runs/new/rag`。
+`rag_demo` 复用父资产，每次准备追加冻结版本。8 个 DEMO 问题与 `advanced-rag` 内置语料匹配；空配置只执行 BM25 和抽取式回答，不连接外部模型。原 `rag` 的 40 条未审核候选集不属于此基线。
+
+基线版本包含 Recall@3、Precision@3、MRR 和 NDCG@3。扩展版本共用 DatasetVersion，增加三个可选 Ragas 指标。选择绑定 ProviderVersion 的 JudgeConfig 并主动测试通过后才可勾选；测试连接也会调用配置的 Judge。提交前按所选版本和指标执行兼容性检查。相同配置超时重试沿用幂等键。
+
+报告读取终态数据；在“样本”选择一行，按 ExecutionResult 查 MAIN 批次，可查看分数、阈值、原因、检索证据、评分尝试和 Trace。未采集不等于空检索，错误无数值。重新评分产生独立批次。
+
+Mock 复验：启动 `uv run python scripts/mock_openai_server.py --port 59090`。仅在隔离测试环境临时允许 `host.docker.internal` 和私网，配置 JUDGE Provider `http://host.docker.internal:59090/v1`、`env://EVALHUB_MOCK_JUDGE_KEY`、版本 `allow_private_networks=true`，Judge 的名称注明 Mock。模型 `mock-ragas` 为正常结构化响应，`mock-ragas-invalid` 仅对 Context Precision 返回非法 JSON。结束后恢复 API 和 Worker 原配置并停止 Mock。Mock 不代表真实模型质量。

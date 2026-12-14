@@ -404,3 +404,9 @@
 - 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
 - 防复发规则：可重复触发的资产引导必须明确父资产复用规则；重复操作只能追加新版本或返回既有冻结快照，不得覆盖旧版本或触发父表唯一约束。
 - 当前状态：已解决。
+
+## LL-035 RAG 示例必须同时验证语料、证据版本和评分输入
+
+- 原因：独立维护的候选集和固定 BM25 语料不共享证据，只有执行成功不足以证明评测有效。
+- 修复：从同一语料构造定位信息与参考答案，仅把问题传给 Target；基线与可选 Ragas 分开冻结。
+- 回归：`test_rag_demo_matches_advanced_corpus`、`test_rag_quick_assets_and_compatibility` 和 `test_mock_judge_matches_native_prompts`。真实 Worker 验证 8 条中 7 条命中，错误注入未污染确定性指标。

@@ -10,6 +10,7 @@ import { asRecord, errorPresentation, reviewStatusLabel, text } from "../lib/dis
 import { useSession } from "../session";
 
 export function DatasetsPage() {
+  const [saving, setSaving] = useState(false);
   const { session } = useSession();
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
@@ -96,6 +97,8 @@ export function DatasetsPage() {
               setError("请填写数据类别");
               return;
             }
+            if (saving) return;
+            setSaving(true);
             setError(null);
             try {
               await api.createDataset(token, projectId, {
@@ -108,7 +111,7 @@ export function DatasetsPage() {
               await refresh();
             } catch (caught) {
               setError(errorPresentation(caught).detail);
-            }
+            } finally { setSaving(false); }
           }}
         >
           <Form.Item name="name" rules={[{ required: true, message: "请填写名称" }]}>
@@ -124,7 +127,7 @@ export function DatasetsPage() {
           <Form.Item name="description">
             <Input placeholder="说明" />
           </Form.Item>
-          <Button type="primary" htmlType="submit">
+          <Button type="primary" htmlType="submit" loading={saving} disabled={saving}>
             创建
           </Button>
         </Form>

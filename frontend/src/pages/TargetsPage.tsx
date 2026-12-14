@@ -15,6 +15,7 @@ const ADAPTERS = [
 ];
 
 export function TargetsPage() {
+  const [busy,setBusy] = useState("");
   const { session } = useSession();
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
@@ -62,6 +63,8 @@ export function TargetsPage() {
           if (values.adapterName === "advanced-rag") {
             adapterConfig.retrieval_strategy = "bm25";
           }
+          if (busy) return;
+          setBusy("create");
           try {
             const target = await api.createTarget(token, projectId, {
               name: values.name,
@@ -77,7 +80,7 @@ export function TargetsPage() {
             await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
           } catch (caught) {
             setError(errorPresentation(caught).detail);
-          }
+          } finally {setBusy("");}
         }}
       >
         <Form.Item name="name" rules={[{ required: true }]}><Input placeholder="名称" /></Form.Item>
@@ -91,7 +94,7 @@ export function TargetsPage() {
         <Form.Item name="mode" initialValue="TEST">
           <Select style={{ width: 120 }} options={["MOCK", "TEST", "SANDBOX"].map((value) => ({ value, label: value }))} />
         </Form.Item>
-        <Button type="primary" htmlType="submit">登记版本</Button>
+        <Button disabled={!!busy} loading={busy==="create"} type="primary" htmlType="submit">登记版本</Button>
       </Form>
       <QueryState isLoading={targets.isLoading} error={targets.error} empty={(targets.data?.length ?? 0) === 0}>
         <Table
@@ -115,13 +118,16 @@ export function TargetsPage() {
           />
           <SafeJson value={detail.data} />
           <Button
+            loading={busy==="test"} disabled={!!busy}
             onClick={async () => {
+              setBusy("test");
+              setError(null);
               try {
                 const result = await api.testTarget(token, projectId, text(detail.data?.targetId), text(detail.data?.id));
                 setNotice(`连接测试：${text(result.status)} ${text(result.message)}`);
               } catch (caught) {
                 setError(errorPresentation(caught).detail);
-              }
+              } finally {setBusy("");}
             }}
           >
             连接测试

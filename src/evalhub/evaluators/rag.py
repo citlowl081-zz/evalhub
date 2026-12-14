@@ -91,6 +91,10 @@ class _RetrievalMetric:
             metric_key=self.metric_key,
             value=value,
             threshold=self.threshold,
+            reason=(
+                f"Top {self.top_k} 返回 {len(ranked)} 条，"
+                f"命中 {self._matched_evidence_count(ranked, expected)} 条标准证据"
+            ),
             evidence={
                 "top_k": self.top_k,
                 "level": self.level,
