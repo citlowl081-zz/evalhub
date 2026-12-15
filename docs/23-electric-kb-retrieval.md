@@ -76,3 +76,32 @@ uv run python scripts/electric_kb.py replay --project <EvalHub项目UUID> --snap
 ### 本地 Chrome 单文档导出
 
 在已登录的 Chrome 同一用户配置中打开 `http://127.0.0.1:7001/application/knowledge/eval-export.html`（电气前端 Vite 开发入口，非部署页面）。搜索已获准的文件，选一份并确认授权，下载 JSON。仅处理启用、未保护、已上传且解析完成的文档；业务批准仍须人工核对。页面复用应用文档 API，不导出身份信息，不自动上传。下载后按上文 `prepare --kb ... --export ...` 制题；需要真实检索时另行配置普通评测账号。请将含原文的下载文件保存在获准位置。
+## 数据集直建检索（开发中）
+
+被测系统 → 接入知识库 → 使用 Worker 可达的已授权 POST /retrieve、知识库 ID 和 SecretRef。请求 query、kb_id、top_k=3，不请求摘录。检查平台和版本双层私网授权。只返回独立检索 data.items 和 data.trace，不代表精排或实际送模上下文。登记不代表联通，GET 405 也不代表 POST 不可用。创建测评时显式选择「知识库仅检索 · Top 3」，默认仍走项目评分。
+
+选择独立项目、已审核的 RAG 数据集版本及具备 RETRIEVAL 能力的 Target。直建检索使用 Recall、Precision、MRR、NDCG，取前 3 条，不自动附加 Judge。此处不是业务严格 Hit@3，不能替代审批。分页不完整时重新加载；缺少标准证据先修订并冻结新版本。无有效观测时不公布命中率。
+
+### 2026-12-15 工作台单题核对
+
+在电气项目打开 `/targets`，保存知识库后在列表下输入问题。项目内 `POST /api/v1/projects/{project_id}/target-versions/{version_id}/retrieval-preview` 仅接受 `query` 作为业务输入，使用 API 进程的授权和访问策略，不写成绩。Worker 也须独立配置相同授权和可达地址。无摘录时按来源、版本和切片核对。
+
+在 `/runs` 创建测评，选择已审核数据集和对应的库，选择「知识库仅检索 · Top 3」。报告的 `knowledgeReview` 取自冻结标准和保存的实际观测；按排名截取前三，复用 chunk 评分匹配规则。每题一次时按题计数，多次运行按 Trial 计数。命中率分母为有标准和有效检索观测的样本。点击题目查看证据及已有 Trace。离线回放不触发在线检索。此诊断不是审批成绩。
+
+### 电气连接器（取代手填接入表单）
+
+平台管理员仅绑定已批准的独立电气项目 EVALHUB_ELECTRIC_PROJECT_ID；Compose 中 EVALHUB_ELECTRIC_BASE 默认 http://host.docker.internal:58120。须在获准范围内将 host.docker.internal 纳入既有 EVALHUB_ALLOWED_TARGET_HOSTS，且 EVALHUB_ALLOW_PRIVATE_TARGETS 与 EVALHUB_ELECTRIC_PRIVATE 都为 true。由管理员在 API、Worker 环境注入普通用户的 ELECTRIC_KB_EVAL_TOKEN，更新服务后进入被测系统 → 连接电气知识库。项目内 POST electric-knowledge：空对象取目录，kb、query 试检索，kb、save=true 保存。只评独立 RAGFlow 检索；聊天增强模式另有问题改写、融合、重排和上下文选择。本轮不主动请求摘录。
+
+### 诊断报告
+
+在电气项目打开测评流水线 → WPS-14 → RAG 报告，按首次命中查看指定来源，点只看未命中展开证据。有效分母不含未采集和错误。报告结论按实际有效样本计算，未设业务批准门槛，不发布达标结论。已知副本另在本机复核，不与冻结指标混用。
+
+电气检索报告与 Trace 分析按项目和 runId 关联，轨迹详情仅用同 traceId 的报告样本补充展示，未采集的原始输入输出保持缺失。相同摘录副本只作诊断提示。
+
+可选 metadata.scenario 用于报告分组，同一切片多题按问题与证据联合匹配；筛选只影响问题列表，不改变全局指标。
+
+检索步骤缺失字段由同轨迹报告补充展示，非原始报文。报告按未命中原因归类；回答类指标不适用。
+
+### 2026-12-15 检索修订
+
+自动检索要求非空 query。knowledgeReview 返回 topK、questionCount、trialCount；rows 以 caseKey、trialId、executionResultId 关联。按 1 起连续名次截取，重复 rank 拒收，断档标记采集不完整。文档和版本须一致；切片 ID 同时存在时只比 ID，否则只接受标准 quote 经空白和大小写规范化后在正文中出现。不可判断返回 DATA_MISSING。按定位键取最高正相关等级，重复召回不再贡献增益。正常空列表保留零分，Precision 分母为 K。副本需人工核验。历史冻结评分待复核，须另建评分批次，禁止重调目标或覆盖旧分。

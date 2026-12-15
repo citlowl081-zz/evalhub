@@ -5,6 +5,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
 import { datasetLane } from "../datasets/catalog";
+import { allCases, retrievalProblem } from "../lib/allCases";
 import {
   INPUT_SHAPES,
   OUTPUT_SHAPES,
@@ -106,10 +107,10 @@ export function RunCreateForm({
   const cases = useQuery({
     queryKey: ["contract-cases", projectId, datasetVersionId],
     enabled: Boolean(datasetVersionId),
-    queryFn: ({ signal }) => api.listCases(token, projectId, datasetVersionId, 1, signal),
+    queryFn: ({ signal }) => allCases(page => api.listCases(token, projectId, datasetVersionId, page, signal)),
   });
   const samples = useMemo(
-    () => (cases.data?.data ?? []).map((row) => contractFromCase(row as JsonRecord)),
+    () => (cases.data ?? []).map((row) => contractFromCase(row as JsonRecord)),
     [cases.data],
   );
   const contract = { input: inputShape, output: outputShape };
@@ -127,7 +128,20 @@ export function RunCreateForm({
   );
   const scoringStandard = (standards.data ?? []).find((row) => text(row.caseType) === lane);
 
+  const [retrievalVersion, setRetrievalVersion] = useState("");
+  const canRetrieve = !benchmarkVersionId && cases.data?.every(row => row.caseType === "RAG");
+  const retrieval = canRetrieve && (retrievalVersion === datasetVersionId || (session?.category==='电气' && !retrievalVersion));
+  const issue = retrieval ? retrievalProblem(cases.data ?? []) : "";
+
   async function submit(values: RunFormValues) {
+    if (issue) {
+      setError(issue);
+      return;
+    }
+    if (!cases.isSuccess || cases.isFetching || (!values.benchmarkVersionId && values.datasetVersionId !== datasetVersionId)) {
+      setError('请先完成全部用例检查');
+      return;
+    }
     setBusy(true);
     setError(null);
     const common = {
@@ -150,7 +164,11 @@ export function RunCreateForm({
         const created = await api.createRun(
           token,
           projectId,
-          { ...common, datasetVersionId: values.datasetVersionId },
+          {
+            ...common,
+            datasetVersionId: values.datasetVersionId,
+            ...(retrieval ? { ragMode: "RETRIEVAL_ONLY" } : {}),
+          },
           keyRef.current,
         );
         onCreated(text(created.id));
@@ -209,7 +227,7 @@ export function RunCreateForm({
       {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
       <Form form={form} layout="vertical" onFinish={submit} requiredMark={false}>
         <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
-          <Input placeholder="例如 海关智能体 第一轮" />
+          <Input placeholder={session?.category === "电气" ? "例如 质量管理检索评测" : "例如 海关智能体 第一轮"} />
         </Form.Item>
         <div className="run-create-grid">
         <VersionPicker
@@ -239,12 +257,28 @@ export function RunCreateForm({
             还没有被测系统，先去 <Link to="/targets">被测系统</Link> 接入。
           </p>
         ) : null}
-        <ScoringNote
+        {cases.isError && <p role="alert">{cases.error.message}</p>}
+        {datasetVersionId && cases.isFetching && <p role="status">正在检查全部用例…</p>}
+        {cases.isSuccess && <p>预计执行 {samples.length} 条用例</p>}
+        {canRetrieve && (
+          <Form.Item label="评分方案">
+            <Select value={retrieval ? "retrieval" : "project"}
+              onChange={value => setRetrievalVersion(value === "retrieval" ? datasetVersionId : "project")}
+              options={[
+                { value: "project", label: "项目默认评分" },
+                { value: "retrieval", label: "知识库仅检索 · Top 3" },
+              ]} />
+          </Form.Item>
+        )}
+        {issue && <p role="alert">{issue}</p>}
+        {retrieval ? (
+          <p>仅检索 · Recall@3、Precision@3、MRR@3、NDCG@3 · 不使用外部评分模型</p>
+        ) : <ScoringNote
           benchmark={Boolean(benchmarkVersionId)}
           lane={lane}
           model={scoringModel}
           standard={scoringStandard}
-        />
+        />}
         {pickedDatasetVersionId && !benchmarkVersionId && cases.isSuccess ? (
           <p className="muted">会发给被测系统的字段：{sentInputSummary(samples).join("、") || "没有可发送的输入"}</p>
         ) : null}

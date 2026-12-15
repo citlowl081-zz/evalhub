@@ -1,3 +1,5 @@
+import { ElectricTrace } from '../components/ElectricTrace';
+import { KnowledgeReview, type Review } from "../components/KnowledgeReview";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Descriptions, Select, Space, Table, Tabs, Tag } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -40,8 +42,9 @@ export function RunDetailPage() {
   });
   const active = isActiveRun(status);
   const reportsReady = status === "COMPLETED" || status === "COMPLETED_WITH_ERRORS";
+  const electric = session?.category === "电气" && asRecord(run.data?.spec)?.ragMode === "RETRIEVAL_ONLY";
   const requestedTab = searchParams.get("tab") ?? "rag";
-  const activeTab = DETAIL_TABS.has(requestedTab) ? requestedTab : "rag";
+  const activeTab = DETAIL_TABS.has(requestedTab) && (!electric || ["rag", "trials", "trace", "failures"].includes(requestedTab)) ? requestedTab : "rag";
   const reportWaitingMessage = active
     ? "报告将在运行完成后生成"
     : "运行未完成，报告尚未生成";
@@ -50,8 +53,8 @@ export function RunDetailPage() {
     <div className="page">
       <div className="page-heading">
         <div>
-          <h1>测评详情 {runId}</h1>
-          <p>报告、Trace 和重新评分都读取真实接口。缺失指标保持为空，不会显示成 0 分。</p>
+          <h1>{electric ? text(asRecord(run.data?.spec)?.name) || "知识库检索报告" : `测评详情 ${runId}`}</h1>
+          {electric ? <p><Link to="/runs">测评流水线</Link> · <Link to="/datasets">数据集</Link> · <Link to="/targets">被测系统</Link> · <Link to="/reports">全部报告</Link> · <Link to={'/traces?runId='+runId}>本次 Trace 分析</Link></p> : <p>报告、Trace 和重新评分都读取真实接口。缺失指标保持为空，不会显示成 0 分。</p>}
         </div>
         <Button
           danger
@@ -88,11 +91,11 @@ export function RunDetailPage() {
           { key: "rag", label: "RAG 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="rag" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
           { key: "agent", label: "Agent 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="agent" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
           { key: "trials", label: "样本", children: <TrialsPanel projectId={projectId} token={token} runId={runId} runStatus={status} retrievalOnly={asRecord(run.data?.spec)?.ragMode === "RETRIEVAL_ONLY"} /> },
-          { key: "trace", label: "Trace", children: <TracePanel projectId={projectId} token={token} runId={runId} /> },
+          { key: "trace", label: "Trace", children: electric ? <ElectricTrace fixedId={runId}/> : <TracePanel projectId={projectId} token={token} runId={runId} /> },
           { key: "stability", label: "稳定性", children: <StabilityPanel projectId={projectId} token={token} runId={runId} /> },
           { key: "failures", label: "失败归因", children: <FailurePanel projectId={projectId} token={token} runId={runId} /> },
           { key: "rescore", label: "重新评分", children: <RescorePanel projectId={projectId} token={token} runId={runId} /> },
-        ]}
+        ].filter(item => !electric || ["rag", "trials", "trace", "failures"].includes(item.key))}
       />
     </div>
   );
@@ -128,14 +131,14 @@ function ReportPanel({
   }));
   return (
     <QueryState isLoading={report.isLoading} error={report.error}>
-      <Descriptions size="small" column={3} style={{ marginBottom: 12 }}>
+      {report.data?.knowledgeReview ? <KnowledgeReview metrics={metrics} runId={runId} review={report.data.knowledgeReview as Review}/> : <Descriptions size="small" column={3} style={{ marginBottom: 12 }}>
         <Descriptions.Item label="目标执行成功">{formatMetric(report.data?.executionSuccessRate)}</Descriptions.Item>
         <Descriptions.Item label="任务成功">{formatMetric(report.data?.endToEndTaskSuccessRate)}</Descriptions.Item>
         <Descriptions.Item label="评测覆盖">{formatMetric(report.data?.evaluationCoverage)}</Descriptions.Item>
         <Descriptions.Item label="基础设施错误">{formatMetric(report.data?.infrastructureErrorRate)}</Descriptions.Item>
         <Descriptions.Item label="Judge 错误">{formatMetric(report.data?.judgeErrorRate)}</Descriptions.Item>
         <Descriptions.Item label="条件质量分">{formatMetric(report.data?.conditionalQualityScore)}</Descriptions.Item>
-      </Descriptions>
+      </Descriptions>}
       {kind === "agent" && report.data && (
         <Descriptions size="small" column={2} style={{ marginBottom: 12 }}>
           <Descriptions.Item label="输入 Token 合计（已采集）">{formatOptional(numberOrNull(report.data.totalInputTokens))}</Descriptions.Item>
@@ -233,7 +236,7 @@ function TrialsPanel({ projectId, token, runId, runStatus, retrievalOnly }: Pane
             {title:"原因与证据",render:(_,row)=>{const score=asRecord(row.score);return <>{text(asRecord(row.error)?.message)||text(score?.reason)||"未采集"}<details><summary>评分证据</summary>{Object.entries(asRecord(score?.evidence)??{}).map(([k,v])=><div key={k}>{k}: {text(v)||JSON.stringify(v)}</div>)}版本：{text(row.evaluatorVersionId)}</details></>}},
           ]}/>
           <strong>检索结果</strong>
-          {Array.isArray(retrieval?.items)?retrieval.items.length?retrieval.items.map(item=><div key={item.rank}>#{item.rank} · {text(asRecord(item.metadata)?.documentName) || text(item.documentId)} · 版本 {text(item.documentVersion)} · {text(item.chunkId)}{item.score != null && ` · 相似度 ${text(item.score)}`}{item.content && ` · ${text(item.content)}`}</div>):"检索为空":"未采集"}
+          {Array.isArray(retrieval?.items)?retrieval.items.length?retrieval.items.map((item,index)=><div key={`${item.rank}-${index}`}>#{item.rank} · {text(asRecord(item.metadata)?.documentName) || text(item.documentId)} · 版本 {text(item.documentVersion)} · {text(item.chunkId)}{item.score != null && ` · 相似度 ${text(item.score)}`}{item.content && ` · ${text(item.content)}`}</div>):"检索为空":"未采集"}
           {retrievalOnly ? <span>仅检索，不评测生成上下文</span> : <>
           <strong>实际生成上下文</strong>
           {Array.isArray(retrieval?.actualGenerationContexts)?retrieval.actualGenerationContexts.join(" / ")||"已采集为空":"未采集"}</>}

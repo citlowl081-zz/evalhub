@@ -130,7 +130,7 @@ export function ModelsPage() {
       <div className="page-heading">
         <div>
           <h1>模型配置</h1>
-          <p>只配置打分模型，按 RAG、通用 LLM 和 Agent 分开。正在使用的模型带标签。提示词在「提示词管理」里按项目单独管理。运行时自动调用正在使用的模型和该项目对应的提示词。</p>
+          {session?.category === "电气" ? <p>公司内部模型只用于语义复核。Top 3 命中率由标准证据计算。历史检索若未保存原文，不能直接进行语义评分。</p> : <p>只配置打分模型，按 RAG、通用 LLM 和 Agent 分开。正在使用的模型带标签。提示词在「提示词管理」里按项目单独管理。运行时自动调用正在使用的模型和该项目对应的提示词。</p>}
         </div>
       </div>
       {notice ? <Alert type="success" showIcon message={notice} /> : null}

@@ -1,3 +1,5 @@
+import {ElectricTrace} from '../components/ElectricTrace';
+
 import { useQuery } from "@tanstack/react-query";
 import { Select, Tag } from "antd";
 import { useState } from "react";
@@ -8,7 +10,8 @@ import { EVALUATION_FLOWS, flowById, readTaskFlowId, traceFromFlow, writeTaskFlo
 import { asRecord, text } from "../lib/display";
 import { useSession } from "../session";
 
-export function TracePage() {
+export function TracePage() { const {session}=useSession(); return session?.category==='电气'?<ElectricTrace key={session.projectId}/>:<GeneralTrace/>; }
+function GeneralTrace() {
   const { session } = useSession();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";

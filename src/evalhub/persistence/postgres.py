@@ -1050,6 +1050,19 @@ class PostgresRepository:
             trial.status = self._trial_status_for_execution(execution.status).value
             trial.updated_at = utc_now()
 
+    def report_executions(self, trials: list[Trial]) -> dict[str, ExecutionResult]:
+        ids = {t.execution_result_id for t in trials if t.execution_result_id}
+        if not ids:
+            return {}
+        with self.session_factory() as session:
+            rows = session.execute(select(ExecutionResultRow.id, ExecutionResultRow.payload).where(
+                ExecutionResultRow.project_id == self.project_id, ExecutionResultRow.id.in_(ids)
+            ))
+            executions = {key: ExecutionResult.model_validate(payload) for key, payload in rows}
+            if len(executions) != len(ids):
+                raise RepositoryError("execution result not found")
+            return executions
+
     def get_execution(self, execution_result_id: str) -> ExecutionResult:
         with self.session_factory() as session:
             row = session.scalar(
@@ -1528,20 +1541,27 @@ class PostgresRepository:
             return self._batch_from_row(row) if row else None
 
     def list_results(self, batch_id: str) -> list[EvaluationResult]:
+        return self.report_results({batch_id}).get(batch_id, [])
+
+    def report_results(self, batch_ids: set[str]) -> dict[str, list[EvaluationResult]]:
+        grouped: dict[str, list[EvaluationResult]] = {}
+        if not batch_ids:
+            return grouped
         with self.session_factory() as session:
             rows = session.execute(
                 select(EvaluationResultRow, ScoreRow)
                 .join(ScoreRow, ScoreRow.evaluation_result_id == EvaluationResultRow.id)
                 .where(
                     EvaluationResultRow.project_id == self.project_id,
-                    EvaluationResultRow.evaluation_batch_id == batch_id,
+                    EvaluationResultRow.evaluation_batch_id.in_(batch_ids),
                 )
                 .order_by(EvaluationResultRow.created_at)
             ).all()
-            return [
-                self._result_from_rows(result_row, score_row)
-                for result_row, score_row in rows
-            ]
+            for result, score in rows:
+                grouped.setdefault(result.evaluation_batch_id, []).append(
+                    self._result_from_rows(result, score)
+                )
+            return grouped
 
     def list_pending_outbox(self, run_id: str) -> list[str]:
         del run_id

@@ -14,7 +14,7 @@ import {
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Form, Input, Modal, Select } from "antd";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
@@ -62,6 +62,9 @@ function selectedKey(pathname: string): string {
 }
 
 export function AppShell() {
+  const mainRef=useRef<HTMLDivElement>(null);
+  const route=useLocation().pathname;
+  useLayoutEffect(()=>{if(mainRef.current)mainRef.current.scrollTop=0;if(document.scrollingElement)document.scrollingElement.scrollTop=0},[route]);
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -120,9 +123,12 @@ export function AppShell() {
           </button>
         </div>
       </aside>
-      <div className="shell-main">
+      <div className="shell-main" ref={mainRef}>
         <header className="workspace-bar">
           <Select
+            showSearch
+            optionFilterProp="label"
+            onDropdownVisibleChange={(open) => { if (open) void projects.refetch(); }}
             className="project-picker"
             value={options.some((item) => item.value === session?.projectId) ? session?.projectId : undefined}
             loading={projects.isLoading}
@@ -138,7 +144,7 @@ export function AppShell() {
                 projectName: picked.projectName,
                 category: picked.category,
               });
-              navigate("/");
+              if (window.location.pathname !== "/targets") navigate("/");
             }}
           />
           <Button type="primary" onClick={() => setCreating(true)}>

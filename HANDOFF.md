@@ -3,10 +3,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 67ae731e47c88cfb711e4c99860dedd0d89418b3
-worktree_fingerprint: c464da0d252c704468c1cec28f04b77ade0e6cd1e7056b67056aecb68547b519
-db_head: d4f8a1c63b20
-last_verified_at: 2026-12-15T04:17:55.888782+00:00
+git_head: 31f4e168561418e5327c3a9e6f258796ddd75e83
+worktree_fingerprint: 905f416502cce7ea9ce8125f1d89dc56ca50809968b550d24794d8316ac50d75
+db_head: c8e1a4b72d09
+last_verified_at: 2026-12-15T08:33:53.392389+00:00
 -->
 
 ## 1. 项目目标
@@ -763,3 +763,45 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
 `langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务为 `P4-GOLDEN-PATH-01-FE`，状态 `READY_FOR_REVIEW`；随后修复任务 `P4-GOLDEN-PATH-01-FIX-01` 同样为 `READY_FOR_REVIEW`。
+## P4-RAG-REAL-02 · 2026-12-15 · IN_PROGRESS
+
+兼容性复核：保留分阶段上下文映射；仅检索 HTTP Run 需要排名路径。SecretRef 不预填。验证：前端 typecheck/test/lint/build，后端 Task Gate（不含 PostgreSQL/E2E）。
+
+复核增量：独立检索探针登记；显式选择仅检索；缺失 items 映射不记零分。GET 只检查 HTTP，不代表 POST 已验证。单题、正式报告导出、隔离 PostgreSQL 和浏览器彩排尚未验收。
+
+基线 main 31f4e16。数据集直建检索方案、分页完整性保护。仅隔离测试，未授权真实回放入库，未获审核题库。尚无 A/B 级 Run，不能作为业务成绩。见 docs/23-electric-kb-retrieval.md。
+
+### 2026-12-15 电气 Top 3 实施（main 31f4e16 工作区）
+
+SOURCE_VERIFIED：复用知识库登记、数据集直建、HTTP Adapter 与 RAG 评分匹配，增加试检索与报告核对。TEST_VERIFIED：tests/unit/test_kb_review.py 两项通过。NOT_VERIFIED：运行中 API 未包含新路由，需在允许的窗口更新 API 和 Worker；缺少业务授权、获批留存项目和逐条确认的标准，本机三份 trace 均为 local.bm25。未签发成绩。参见 docs/23-electric-kb-retrieval.md。
+
+MOCK_VERIFIED：Chromium 用拦截测试响应验证已登记知识库试检索、报告展开第二名命中、有效分母与异常排除，截图 `.evalhub/electric/mock-preview.png`、`mock-report.png`。未执行真实创建任务、账本回放或 Trace 原文核验。TEST_VERIFIED：Task Gate 通过；前端首次运行 87/88，promptStandards 排序受 locale 影响，复测见 `.evalhub/electric/kb-ui2.log`。
+
+2026-12-15 连接器：SOURCE_VERIFIED 7001 使用 chat/completions/stream，独立代理使用 catalog、retrieve。TEST_VERIFIED 宿主机与 API/Worker 均可达目录，未授权 HTTP 401；项目限制和目录单测通过。NOT_VERIFIED 缺普通用户授权、明确的独立项目绑定和人工批准题目；未产生真实 Run，禁止展示模拟分数。
+
+2026-12-15 Chrome 5173：SOURCE_VERIFIED 原选中海关项目。增加项目和知识库名称搜索、电气项目试检索入口，切换项目重置详情。5186 单题已核对两条切片；正式批量仍待人工审核。
+
+2026-12-15 TEST_VERIFIED：独立电气项目 WPS-14 本地诊断，Run d6fa3424-da34-4bc2-8a6b-0fca82791c2c，服务层建单，真实 Worker + PostgreSQL 14/14 有效，14 Trace、56 项数值；严格 0/14，副本候选 6/14，不作正式验收。原始检索与报告逐条核对通过。报告增加分母、结论、未命中过滤。本地资料仅保存在忽略目录。
+
+2026-12-15 电气项目联动：SOURCE_VERIFIED 两条 WPS-14 均为检索模式，14 条有效、严格命中 0；流水线与报告复用项目内报告，区分缺采和真实零分。TEST_VERIFIED 命中率分母测试通过。NOT_VERIFIED 电气项目 Provider 数 0，无内部模型地址、白名单与授权原文；未启用语义打分。
+
+### 2026-12-15 电气检索 V2
+
+TEST_VERIFIED：真实独立检索 a133a255-b2a8-4005-8859-982939253a64，逐题比对原始排序与报告，9/21，2 个副本待核。浏览器报告 → Trace → Q01 450 ms。NOT_VERIFIED：证据未审，Q15 摘录仅见封面，非聊天主链或正式验收。
+
+### 2026-12-15 V3 场景诊断
+
+34 题 8 场景，候选未审，排除 V2 封面题。场景只从冻结数据集读取，报告按问题和证据联合匹配，失败与未采集不计入有效分母。
+
+### 2026-12-15 轨迹与页面布局
+
+SOURCE_VERIFIED：以轨迹返回的 runId 关联项目报告，唯一 traceId 匹配后展示标准和召回，原始轨迹独立展开。去除固定高度并重置跨页滚动。历史未采集内容不可恢复。
+
+### 电气检索诊断与步骤 IO
+
+单步 ragflow.retrieval 在缺失原始载荷时按同一轨迹显示报告来源。仅检索报告增加未命中分类、指标与适用性。独立复算不覆盖历史评分。
+
+TEST_VERIFIED：V4 独立 Ragas ID 上下文精确率 0.216667、召回率 0.48（50 题）；页面按相同 ID 集合定义动态复算，独立于历史评分记录。
+
+### 2026-12-15 检索审查整改（main 31f4e16，未提交）
+TEST_VERIFIED：旧代码新增六例失败，修复后检索专项 14 通过；后端单元/契约/harness 233 通过，独立临时 PostgreSQL 集成 54 通过。评分按连续名次、去重证据及可判定定位计算。报告批量读取、稳定 ID 关联，去掉前端 ID 复算；固定提示词排序，前端四项纳入 task 及以上门禁。NOT_VERIFIED：KI-026 历史重评、业务黄金集、公司模型、完整 E2E 和规模验收。保留原有工作区改动与独立审核结论。

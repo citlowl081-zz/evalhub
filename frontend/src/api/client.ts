@@ -238,6 +238,10 @@ export const api = {
       token,
       signal,
     }),
+  electricKnowledge: (token:string,projectId:string,body:JsonRecord) =>
+    apiRequest<JsonRecord>('POST',projectPath(projectId,'/electric-knowledge'),{token,body}),
+  previewKnowledge: (token:string,projectId:string,version:string,query:string) =>
+    apiRequest<JsonRecord>('POST',projectPath(projectId,`/target-versions/${version}/retrieval-preview`),{token,body:{query}}),
   testTarget: (token: string, projectId: string, targetId: string, versionId: string) =>
     apiRequest<JsonRecord>(
       "POST",

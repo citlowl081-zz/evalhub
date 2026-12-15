@@ -1,10 +1,11 @@
+import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { PlayCircleOutlined } from "@ant-design/icons";
 import { Button } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
-import { CapabilityCharts } from "../components/CapabilityCharts";
+
 import { categoryOf } from "../datasets/catalog";
 import { EVALUATION_FLOWS, flowById, readTaskFlowId } from "../flows/evaluationFlows";
 import { asRecord, errorPresentation, idempotencyKey, text } from "../lib/display";
@@ -28,7 +29,15 @@ const SAMPLE_PREVIEWS = [
   },
 ];
 
+const ReportsPage = lazy(() => import("./ReportsPage").then(m => ({default: m.ReportsPage})));
+const CapabilityCharts = lazy(() => import("../components/CapabilityCharts").then(m => ({default: m.CapabilityCharts})));
+
 export function OverviewPage() {
+  const { session }=useSession();
+  if(session?.category==='电气')return <ReportsPage/>;
+  return <GeneralOverview/>;
+}
+function GeneralOverview() {
   const { session } = useSession();
   const navigate = useNavigate();
   const token = session?.token ?? "";
@@ -196,7 +205,7 @@ export function OverviewPage() {
               报告
             </Button>
           </div>
-          <CapabilityCharts />
+          <Suspense fallback={<p role="status">图表加载中…</p>}><CapabilityCharts /></Suspense>
         </section>
         <div className="overview-lower">
           <section className="panel overview-panel">

@@ -16,7 +16,8 @@ const STATUS_LABEL: Record<string, string> = {
   CANCELLED: "已取消",
 };
 
-export function TraceRecordView({ record }: { record: JsonRecord }) {
+type LinkedIO = {input:string;output?:unknown[]};
+export function TraceRecordView({ record, linked }: { record: JsonRecord; linked?:LinkedIO }) {
   const rows = useMemo(() => layoutObservations(record.observations), [record.observations]);
   const [selectedId, setSelectedId] = useState(rows[0]?.id ?? "");
   useEffect(() => {
@@ -33,7 +34,7 @@ export function TraceRecordView({ record }: { record: JsonRecord }) {
           <div className="trace-kicker">Trace</div>
           <h2>{text(record.name) || "未命名轨迹"}</h2>
           <p>
-            {text(record.caseKey) || "未关联样本"} · 第 {text(record.trialIndex) || "0"} 次
+            {text(record.caseKey) || "未关联样本"} · {numberOrNull(record.trialIndex)===null?'序号未采集':'第 '+(Number(record.trialIndex)+1)+' 次'}
             {text(record.externalTraceId) ? ` · ${text(record.externalTraceId)}` : ""}
           </p>
         </div>
@@ -58,7 +59,7 @@ export function TraceRecordView({ record }: { record: JsonRecord }) {
           : null}
       </div>
       {rows.length === 0 ? <p className="muted">这条 Trace 没有观测。页面不会用回答补造轨迹。</p> : null}
-      <div className="lf-workspace">
+      {rows.length>0 && <div className="lf-workspace">
         <section className="lf-timeline">
           <div className="trace-kicker">时间轴</div>
           {rows.map((row) => (
@@ -81,8 +82,8 @@ export function TraceRecordView({ record }: { record: JsonRecord }) {
             </button>
           ))}
         </section>
-        <ObservationDetail row={selected} traceInput={record.input} traceOutput={record.output} />
-      </div>
+        <ObservationDetail linked={rows.length===1 && selected?.name==='ragflow.retrieval'?linked:undefined} row={selected} traceInput={record.input} traceOutput={record.output} />
+      </div>}
     </div>
   );
 }
@@ -96,10 +97,12 @@ function TokenMetric({ label, value }: { label: string; value: unknown }) {
 }
 
 function ObservationDetail({
+  linked,
   row,
   traceInput,
   traceOutput,
 }: {
+  linked?: LinkedIO;
   row: ObservationRow | null;
   traceInput: unknown;
   traceOutput: unknown;
@@ -136,9 +139,10 @@ function ObservationDetail({
         </button>
       </div>
       {tab === "io" ? (
-        <div className="trace-io">
-          <Payload title="输入" value={row.input} />
-          <Payload title="输出" value={row.output} />
+        <div className={linked?'kb-io':'trace-io'}>
+          {linked && row.input==null ? <div><strong>输入 · 评测问题</strong><p>{linked.input}</p></div> : <Payload title="输入" value={row.input} />}
+          {linked && row.output==null ? <div><strong>输出 · 实际召回</strong>{linked.output===undefined?<p>无有效检索观测</p>:linked.output.length?<SafeJson value={linked.output}/>:<p>成功返回空列表 []</p>}</div> : <Payload title="输出" value={row.output} />}
+          {linked && (row.input==null||row.output==null) && <small>原始步骤未保存完整报文。缺失项取自同一轨迹关联的评测记录。</small>}
         </div>
       ) : (
         <Payload title="元数据" value={row.metadata} />

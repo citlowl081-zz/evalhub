@@ -1161,7 +1161,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
   gap: 12px;
-  min-height: 480px;
+  align-items: start;
 }
 
 .lf-timeline,
@@ -2120,3 +2120,29 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Shared page geometry and retrieval evidence */
+.shell-main .page {min-width:0;box-sizing:border-box;overflow-wrap:anywhere}
+.page-heading,.panel-head,.page-actions,.lf-trace-head,.lf-metrics,.overview-title {flex-wrap:wrap}
+.page-heading>*,.panel-head>*,.lf-detail,.lf-timeline,.ant-tabs-content-holder,.page .ant-card,.page .ant-table-wrapper {min-width:0;max-width:100%}
+.page .ant-table-content,.page .ant-table-body {overflow-x:auto}
+.page .ant-table-cell {overflow-wrap:anywhere}
+.page .ant-select,.page .ant-input-search,.page .ant-picker {max-width:100%}
+.page .ant-space-horizontal {flex-wrap:wrap}
+.page .ant-space-item {max-width:100%;min-width:0}
+.shell-main .overview-page {margin-top:0;height:auto;min-height:calc(100% - var(--workspace-bar));overflow:visible}
+.shell-main .overview-page .page-heading {padding-right:0}
+.shell-main .overview-title {height:auto}
+.workspace-bar .project-picker {width:min(300px,55vw)}
+.retrieval-summary,.retrieval-raw {padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--paper)}
+.retrieval-meta {display:flex;justify-content:space-between;color:var(--accent);gap:12px;flex-wrap:wrap}
+.retrieval-summary h2 {margin:14px 0 6px;font-size:20px;line-height:1.5}
+.retrieval-summary h3 {font-size:15px;margin:4px 0 12px}
+.retrieval-panes {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;border-top:1px solid var(--line);padding-top:14px}
+.retrieval-raw {margin-top:16px;padding:14px 20px}
+.retrieval-raw summary {cursor:pointer;color:var(--accent);font-weight:600}
+.retrieval-raw[open] summary {margin-bottom:16px}
+.lf-workspace {min-height:0;align-items:start}
+.lf-detail pre,.page pre {max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:1100px){.page{padding:20px}.retrieval-panes,.lf-workspace {grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.shell-main .page,.shell-main .overview-page{padding:14px}.workspace-bar{padding:10px 14px}.page-heading h1{font-size:22px}.page-heading{gap:10px}.retrieval-summary,.retrieval-raw{padding:12px}.dataset-grid,.vendor-grid,.overview-board,.overview-lower{grid-template-columns:minmax(0,1fr)}.page .ant-table-content>table{min-width:600px}.page .ant-btn{max-width:100%;height:auto;min-height:32px;white-space:normal}.page .ant-card-body{padding:14px}}

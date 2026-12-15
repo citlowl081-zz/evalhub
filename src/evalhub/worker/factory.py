@@ -49,6 +49,7 @@ from evalhub.evaluators.common import ExactMatchEvaluator, JSONSchemaEvaluator
 from evalhub.evaluators.deepeval_adapter import DeepEvalEvaluatorAdapter
 from evalhub.evaluators.judge_backed import RubricJudgeEvaluator
 from evalhub.evaluators.rag import (
+    KB_TOP_K,
     CitationAccuracyEvaluator,
     MRREvaluator,
     NDCGAtKEvaluator,
@@ -82,7 +83,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "precision_at_k",
@@ -91,7 +92,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.2},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.2},
         ),
         (
             "mrr",
@@ -100,7 +101,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "ndcg_at_k",
@@ -109,7 +110,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "citation_accuracy",

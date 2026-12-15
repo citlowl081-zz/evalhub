@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { ElectricPage } from "./pages/ElectricPage";
 import { RagQuickRunPage } from "./pages/RagQuickRunPage";
 import { Navigate, Route, Routes } from "react-router-dom";
@@ -11,14 +12,20 @@ import { ModelsPage } from "./pages/ModelsPage";
 import { StandardsPage } from "./pages/StandardsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
-import { ReportsPage } from "./pages/ReportsPage";
 import { RunCreateRedirect } from "./pages/RunCreatePage";
-import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
-import { TracePage } from "./pages/TracePage";
-import { TraceRecordPage, TraceRecordsPage } from "./pages/TraceRecordsPage";
 import { useSession } from "./session";
+
+const ReportsPage = lazy(() => import("./pages/ReportsPage").then(m => ({default: m.ReportsPage})));
+
+const RunDetailPage = lazy(() => import("./pages/RunDetailPage").then(m => ({default: m.RunDetailPage})));
+
+const TracePage = lazy(() => import("./pages/TracePage").then(m => ({default: m.TracePage})));
+
+const TraceRecordsPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceRecordsPage})));
+
+const TraceRecordPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceRecordPage})));
 
 function LoginGate() {
   const { session } = useSession();
@@ -41,6 +48,7 @@ function ProjectGate() {
 
 export function App() {
   return (
+    <Suspense fallback={<p role="status">页面加载中…</p>}>
     <Routes>
       <Route path="/electric-review" element={<ElectricPage />} />
       <Route path="/login" element={<LoginGate />} />
@@ -67,5 +75,6 @@ export function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }

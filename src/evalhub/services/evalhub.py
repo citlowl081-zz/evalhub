@@ -62,12 +62,14 @@ from evalhub.domain.models import (
     new_id,
     utc_now,
 )
+from evalhub.evaluators.rag import KB_TOP_K
 from evalhub.judges.openai_compatible import OpenAICompatibleJudgeProvider
 from evalhub.models.gateway import OpenAICompatibleGateway
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.protocols.core import EvaluationRuntime
 from evalhub.repositories.memory import RepositoryError
 from evalhub.secrets import EnvSecretResolver, reject_inline_secrets
+from evalhub.services.kb_review import preview, review_row
 from evalhub.worker.factory import builtin_evaluators
 
 
@@ -282,6 +284,9 @@ class EvalHubService:
         self.repository.save_target(target, status="PUBLISHED" if publish else "DRAFT")
         return target
 
+    async def preview_kb(self, version_id: str, query: str) -> dict[str, Any]:
+        return await preview(self.repository.get_target(version_id), query, self.settings)
+
     def test_target_connection(self, target_version_id: str) -> dict[str, Any]:
         target = self.repository.get_target(target_version_id)
         endpoint = target.adapter_config.get("endpoint")
@@ -305,7 +310,8 @@ class EvalHubService:
             with httpx.Client(timeout=10, follow_redirects=False) as client:
                 response = client.get(endpoint)
             return {
-                "status": "PASSED" if response.status_code < 500 else "FAILED",
+                "status": "PASSED" if 200 <= response.status_code < 300 else "FAILED",
+                "message": f"GET HTTP {response.status_code}，未验证业务返回字段",
                 "httpStatus": response.status_code,
                 "latencyMs": int(response.elapsed.total_seconds() * 1000),
             }
@@ -635,6 +641,15 @@ class EvalHubService:
         target = self.repository.get_target(target_version_id)
         dataset = self.repository.get_dataset(benchmark.dataset_version_id)
         selected_mode = rag_mode or benchmark.rag_mode
+        if selected_mode == RagEvaluationMode.RETRIEVAL_ONLY:
+            retrieval_target = self.repository.get_target(target_version_id)
+            if retrieval_target.adapter_name == "configurable-http":
+                mapping = retrieval_target.adapter_config.get("response_mapping", {})
+                path = mapping.get("retrieval")
+                if isinstance(path, dict):
+                    path = path.get("items")
+                if not isinstance(path, str) or not path.strip():
+                    raise ValueError("仅检索评测必须配置实际排名列表路径")
         allowed_changes = set(experiment_allowed_changes or ["target_version_id"])
         unsupported_changes = allowed_changes - {"target_version_id", "rag_mode"}
         if unsupported_changes:
@@ -650,7 +665,10 @@ class EvalHubService:
             raise ValueError("select at least one evaluator frozen by this BenchmarkVersion")
         if len(selected_evaluators) != len(set(selected_evaluators)):
             raise ValueError("evaluatorVersionIds must not contain duplicates")
-        if not judge_ids:
+        if not judge_ids and not (
+            selected_mode == RagEvaluationMode.RETRIEVAL_ONLY
+            and all(case.case_type == CaseType.RAG for case in dataset.cases)
+        ):
             attached = self._project_judge(dataset.id)
             if attached is not None:
                 rubric_id, judge_id = attached
@@ -765,11 +783,19 @@ class EvalHubService:
             return self.repository.get_run(existing["id"]), self.repository.list_trials(
                 existing["id"]
             )
-        if not self.repository.get_dataset(dataset_version_id).cases:
+        cases = self.repository.get_dataset(dataset_version_id).cases
+        if not cases:
             raise ValueError("这份数据集没有用例")
+        retrieval = options.get("rag_mode") == RagEvaluationMode.RETRIEVAL_ONLY
+        if retrieval:
+            if any(case.case_type != CaseType.RAG for case in cases):
+                raise ValueError("仅检索评测需要全部用例为 RAG")
+            self._check_retrieval_cases(cases)
+            if options.get("judge_config_version_ids"):
+                raise ValueError('数据集直建仅评检索，使用 Judge 或其他模式请选 Benchmark')
         run, trials = self.create_run(
             name=name,
-            benchmark_version_id=self._dataset_benchmark(dataset_version_id),
+            benchmark_version_id=self._dataset_benchmark(dataset_version_id, retrieval=retrieval),
             target_version_id=target_version_id,
             idempotency_key=f"{idempotency_key}:run"[:200],
             **options,
@@ -777,8 +803,23 @@ class EvalHubService:
         self.repository.save_idempotency(idempotency_key, request_hash, {"id": run.id})
         return run, trials
 
-    def _dataset_benchmark(self, dataset_version_id: str) -> str:
+    @staticmethod
+    def _check_retrieval_cases(cases: list[Any]) -> None:
+        from evalhub.domain.models import RagExpected
+
+        for index, case in enumerate(cases, 1):
+            expected = case.evaluation_context.expected
+            if not (case.target_input.query or '').strip():
+                raise ValueError(f'第 {index} 条缺少问题')
+            if not isinstance(expected, RagExpected) or not expected.evidence:
+                raise ValueError(f'第 {index} 条缺少标准检索证据')
+
+    def _dataset_benchmark(self, dataset_version_id: str, *, retrieval: bool = False) -> str:
         benchmark_name = f"数据集 {dataset_version_id[:8]}·自动"
+        metrics = ["recall_at_k", "precision_at_k", "mrr", "ndcg_at_k"] if retrieval else []
+        mode = RagEvaluationMode.RETRIEVAL_ONLY if retrieval else None
+        if retrieval:
+            benchmark_name += f'·检索@{KB_TOP_K}'
         reusable = next(
             (
                 version["id"]
@@ -788,6 +829,11 @@ class EvalHubService:
                 if version["status"] == "PUBLISHED"
                 and self.repository.get_benchmark(version["id"]).dataset_version_id
                 == dataset_version_id
+                and (not retrieval or (
+                    self.repository.get_benchmark(version['id']).rag_mode == mode
+                    and self.repository.get_benchmark(version['id']).evaluator_version_ids
+                    == [self._evaluator_id(name) for name in metrics]
+                ))
             ),
             None,
         )
@@ -802,16 +848,16 @@ class EvalHubService:
             None,
         ) or self.create_benchmark(
             name=benchmark_name,
-            benchmark_type="MIXED",
+            benchmark_type="RAG" if retrieval else "MIXED",
             description="创建测评时按数据集自动生成；指标在任务里选。",
         )
         benchmark = self.create_benchmark_version(
             benchmark_id=benchmark_id,
             dataset_version_id=dataset_version_id,
-            evaluator_names=[],
+            evaluator_names=metrics,
             trials_per_case=1,
             threshold_policy={},
-            rag_mode=None,
+            rag_mode=mode,
             publish=True,
         )
         return benchmark.id
@@ -1334,21 +1380,20 @@ class EvalHubService:
         run = self.repository.get_run(run_id)
         dataset = self.repository.get_dataset(run.spec.dataset_version_id)
         cases = {case.case_key: case for case in dataset.cases}
+        trials = self.repository.list_trials(run_id)
+        return self._rag_attributions(cases, trials, self.repository.report_executions(trials))
+
+    def _rag_attributions(self, cases, trials, executions):
+        batches = self.repository.report_results(
+            {t.evaluation_batch_id for t in trials if t.evaluation_batch_id}
+        )
         attributions = []
-        for trial in self.repository.list_trials(run_id):
+        for trial in trials:
             case = cases.get(trial.case_key)
             if case is None:
                 continue
-            execution = (
-                self.repository.get_execution(trial.execution_result_id)
-                if trial.execution_result_id
-                else None
-            )
-            results = (
-                self.repository.list_results(trial.evaluation_batch_id)
-                if trial.evaluation_batch_id
-                else []
-            )
+            execution = executions.get(trial.execution_result_id)
+            results = batches.get(trial.evaluation_batch_id, [])
             attribution = attribute_rag_trial(
                 trial=trial,
                 case=case,
@@ -1391,6 +1436,10 @@ class EvalHubService:
 
     def run_agent_stability(self, run_id: str) -> dict[str, Any]:
         run = self.repository.get_run(run_id)
+        if run.spec.rag_mode == RagEvaluationMode.RETRIEVAL_ONLY:
+            return build_stability_from_records(
+                trials=[], executions=[], batches=[], results=[], k=1
+            ).model_dump(mode="json")
         target = self.repository.get_target(run.spec.target_version_id)
         trials = self.repository.list_trials(run_id)
         executions = [
@@ -1523,11 +1572,38 @@ class EvalHubService:
 
     def run_report(self, run_id: str) -> dict[str, Any]:
         summary = self.repository.get_summary(run_id).model_dump(mode="json")
-        attributions = self.run_attributions(run_id)
+        run = self.repository.get_run(run_id)
+        dataset = self.repository.get_dataset(run.spec.dataset_version_id)
+        cases = {case.case_key: case for case in dataset.cases}
+        trials = self.repository.list_trials(run_id)
+        executions = self.repository.report_executions(trials)
+        attributions = self._rag_attributions(cases, trials, executions)
         counts: dict[str, int] = {}
         for item in attributions:
             category = item["category"]
             counts[category] = counts.get(category, 0) + 1
+        if run.spec.rag_mode == RagEvaluationMode.RETRIEVAL_ONLY:
+            target = self.repository.get_target(run.spec.target_version_id)
+            if target.adapter_name == RETRIEVAL_REPLAY or (
+                target.adapter_name == "configurable-http"
+                and target.adapter_config.get("static_fields", {}).get("top_k") == KB_TOP_K
+                and target.adapter_config.get("static_fields", {}).get("kb_id")
+            ):
+                summary["knowledgeReview"] = {
+                    "topK": KB_TOP_K,
+                    "questionCount": len({t.case_key for t in trials}),
+                    "trialCount": len(trials),
+                    "mode": "离线回放" if target.adapter_name == RETRIEVAL_REPLAY else "在线检索",
+                    "rows": [
+                        {
+                            **review_row(cases[t.case_key], executions.get(t.execution_result_id)),
+                            "caseKey": t.case_key,
+                            "trialId": t.id,
+                            "executionResultId": t.execution_result_id,
+                        }
+                        for t in trials
+                    ],
+                }
         return {
             **summary,
             "failureCategories": counts,

@@ -5,7 +5,7 @@ import os
 import subprocess
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from evalhub.domain.models import RunSpec
 from evalhub.persistence.db import create_database_engine, create_session_factory
@@ -53,7 +53,12 @@ def test_alembic_migrates_empty_postgres_database() -> None:
                 "WHERE table_schema='public'"
             )
         )
-    assert revision == "d4f8a1c63b20"
+    assert revision == "c8e1a4b72d09"
+    schema = inspect(engine)
+    assert {"case_type", "active"} <= {c["name"] for c in schema.get_columns("model_providers")}
+    assert {"project_id", "case_type", "prompt_template", "standard_text"} <= {
+        c["name"] for c in schema.get_columns("evaluation_standards")
+    }
     assert table_count and table_count >= 20
     engine.dispose()
 

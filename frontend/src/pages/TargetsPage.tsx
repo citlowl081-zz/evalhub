@@ -1,5 +1,8 @@
+import { Link } from "react-router-dom";
+import { KnowledgePreview } from "../components/KnowledgeReview";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Form, Input, Select, Space, Table } from "antd";
+import { ElectricConnect } from "../targets/ElectricConnect";
 import { useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState, SafeJson, SafeText } from "../components/States";
@@ -16,6 +19,11 @@ const ADAPTERS = [
 ];
 
 export function TargetsPage() {
+  const { session } = useSession();
+  return <ProjectTargets key={session?.projectId} />;
+}
+
+function ProjectTargets() {
   const [busy,setBusy] = useState("");
   const { session } = useSession();
   const queryClient = useQueryClient();
@@ -26,6 +34,7 @@ export function TargetsPage() {
   const [error, setError] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [customsOpen, setCustomsOpen] = useState(false);
+  const [probeOpen, setProbeOpen] = useState(false);
   const providers = useQuery({
     queryKey: ["model-providers", projectId],
     queryFn: ({ signal }) => api.listModelProviders(token, projectId, signal),
@@ -51,13 +60,20 @@ export function TargetsPage() {
       <div className="page-heading">
         <div>
           <h1>被测系统</h1>
-          <p>外部项目按同一条流程接入。换项目时只改接口地址和字段对照。页面不提供任意代码执行。</p>
+          <p>当前项目：{session?.category} / {session?.projectName}。{session?.category === '电气' ? '点击下方已保存的知识库即可试检索。' : '使用电气知识库时，请先在右上角搜索并切换到电气项目。'}</p>
         </div>
         <div>
           <Button onClick={() => setCustomsOpen(true)}>连接海关后台</Button>
+          <Button style={{ marginLeft: 8 }} onClick={() => setProbeOpen(true)}>连接电气知识库</Button>
           <Button type="primary" style={{ marginLeft: 8 }} onClick={() => setWizardOpen(true)}>接入外部系统</Button>
         </div>
       </div>
+      {probeOpen && <ElectricConnect key={projectId} token={token} projectId={projectId} onClose={()=>setProbeOpen(false)} onSaved={()=>{
+        setProbeOpen(false);
+        setNotice('电气知识库已保存，可在测评流水线中选择。');
+        void queryClient.invalidateQueries({queryKey:['targets',projectId]});
+      }}/>}
+      {session?.category === "电气" ? <div style={{marginBottom:16}}><Link to="/datasets">准备数据集</Link> · <Link to="/runs?create=1">创建检索测评</Link> · <Link to="/reports">查看评测报告</Link></div> : <>
       <ol className="connect-steps">
         {stepsFor("http").map((item) => (
           <li key={item.id}>
@@ -67,8 +83,6 @@ export function TargetsPage() {
         ))}
       </ol>
       <p className="muted">内置示例只登记平台自带的确定性适配器，不连接外部项目。</p>
-      {notice ? <Alert type="success" showIcon message={notice} style={{ marginBottom: 12 }} /> : null}
-      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
       <Form
         layout="inline"
         style={{ marginBottom: 16 }}
@@ -108,6 +122,9 @@ export function TargetsPage() {
         </Form.Item>
         <Button htmlType="submit">登记内置示例</Button>
       </Form>
+      </>}
+      {notice ? <Alert type="success" showIcon message={notice} style={{ marginBottom: 12 }} /> : null}
+      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
       <QueryState isLoading={targets.isLoading} error={targets.error} empty={(targets.data?.length ?? 0) === 0}>
         <Table
           rowKey={(row) => text(row.id)}
@@ -117,6 +134,7 @@ export function TargetsPage() {
           columns={[
             { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
             { title: "类型", dataIndex: "targetType" },
+            ...(session?.category === '电气' ? [{ title: '操作', render: (_: unknown, row: JsonRecord) => <Button onClick={() => setSelected(row)}>查看并试检索</Button> }] : []),
           ]}
         />
       </QueryState>
@@ -128,6 +146,8 @@ export function TargetsPage() {
             message={executionClassLabel(detail.data.executionClass)}
             description={detail.data.workerExecutable ? "Worker 可以执行该 Adapter。" : "Worker 当前不能执行该 Adapter。"}
           />
+          {detail.data.adapterName === 'configurable-http' && ((detail.data.adapterConfig as JsonRecord)?.static_fields as JsonRecord)?.kb_id != null ?
+            <KnowledgePreview key={projectId+detailId} token={token} projectId={projectId} version={detailId}/> : <>
           <SafeJson value={detail.data} />
           <Button
             loading={busy==="test"} disabled={!!busy}
@@ -136,14 +156,17 @@ export function TargetsPage() {
               setError(null);
               try {
                 const result = await api.testTarget(token, projectId, text(detail.data?.targetId), text(detail.data?.id));
-                setNotice(`连接测试：${text(result.status)} ${text(result.message)}`);
+                setNotice(null);
+                const message = `连接测试：${text(result.status)} ${text(result.message)}`;
+                if (result.status === 'PASSED') setNotice(message);
+                else setError(message);
               } catch (caught) {
                 setError(errorPresentation(caught).detail);
               } finally {setBusy("");}
             }}
           >
             连接测试
-          </Button>
+          </Button></>}
         </Space>
       ) : null}
       <CustomsConnect

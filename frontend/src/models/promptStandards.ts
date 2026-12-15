@@ -42,7 +42,8 @@ export function promptAssignments(
   return PROMPT_SYSTEMS.map((system) => {
     const matched = standards
       .filter((item) => laneOf(item.caseType) === system.value)
-      .sort((left, right) => String(left.name ?? "").localeCompare(String(right.name ?? "")));
+      .sort((left, right) => String(left.name ?? "").localeCompare(String(right.name ?? ""), "zh-CN") ||
+        String(left.id ?? "").localeCompare(String(right.id ?? ""), "en"));
     const versions = latestProviderVersions(
       providers.filter(
         (item) => String(item.purpose ?? "JUDGE") === "JUDGE" && laneOf(item.caseType) === system.value,

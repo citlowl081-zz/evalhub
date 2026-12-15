@@ -25,9 +25,9 @@ def _evidence_key(locator: Any, level: str) -> tuple[str, ...]:
     if level == "document":
         return (locator.document_id, locator.document_version)
     if locator.chunk_id:
-        return (locator.document_id, locator.document_version, locator.chunk_id)
+        return (locator.document_id, locator.document_version, "chunk", locator.chunk_id)
     if locator.quote:
-        return (locator.document_id, locator.document_version, _normalize(locator.quote))
+        return (locator.document_id, locator.document_version, "quote", _normalize(locator.quote))
     return (
         locator.document_id,
         locator.document_version,
@@ -36,25 +36,39 @@ def _evidence_key(locator: Any, level: str) -> tuple[str, ...]:
     )
 
 
-def _item_matches(item: RetrievalItem, evidence: Any, level: str) -> bool:
+KB_TOP_K = 3
+
+
+def ranked_items(items: list[RetrievalItem], top_k: int) -> list[RetrievalItem] | None:
+    ordered = sorted(items, key=lambda item: item.rank)
+    if any(item.rank != n for n, item in enumerate(ordered, 1)):
+        return None
+    return ordered[:top_k]
+
+
+def match_evidence(item: RetrievalItem, evidence: Any, level: str) -> bool | None:
     locator = evidence.locator
     if item.document_id != locator.document_id or item.document_version != locator.document_version:
         return False
     if level == "document":
         return True
-    if locator.chunk_id and item.chunk_id:
+    if (locator.chunk_id or "").strip() and (item.chunk_id or "").strip():
         return locator.chunk_id == item.chunk_id
-    if locator.quote and item.content:
-        return _normalize(locator.quote) in _normalize(item.content)
-    if locator.section:
-        return locator.section.casefold() in _normalize(item.content or "")
-    return item.chunk_id is None
+    quote = _normalize(locator.quote or "")
+    content = _normalize(item.content or "")
+    return quote in content if quote and content else None
+
+
+def _item_matches(item: RetrievalItem, evidence: Any, level: str) -> bool:
+    return match_evidence(item, evidence, level) is True
 
 
 class _RetrievalMetric:
     metric_key = "retrieval"
 
     def __init__(self, *, level: str = "chunk", top_k: int = 10, threshold: float | None = None):
+        if top_k < 1 or level not in {"chunk", "document"}:
+            raise ValueError("invalid retrieval level or top_k")
         self.level = level
         self.top_k = top_k
         self.threshold = threshold
@@ -82,7 +96,21 @@ class _RetrievalMetric:
             return non_applicable(self.metric_key, "no relevant evidence labels")
         if execution.retrieval is None:
             return data_missing(self.metric_key, "retrieval fields were not collected")
-        ranked = sorted(execution.retrieval.items, key=lambda item: item.rank)[: self.top_k]
+        ranked = ranked_items(execution.retrieval.items, self.top_k)
+        if ranked is None:
+            return data_missing(self.metric_key, "retrieval ranks are incomplete")
+        unique = {}
+        for ev in expected.evidence:
+            key = _evidence_key(ev.locator, self.level)
+            if ev.relevance_grade > 0 and (
+                key not in unique or ev.relevance_grade > unique[key].relevance_grade
+            ):
+                unique[key] = ev
+        if not unique:
+            return non_applicable(self.metric_key, "no positive relevance labels")
+        expected = expected.model_copy(update={"evidence": list(unique.values())})
+        if any(match_evidence(i, e, self.level) is None for i in ranked for e in expected.evidence):
+            return data_missing(self.metric_key, "insufficient chunk evidence")
         relevant_grades = self._relevant_grades(ranked, expected)
         value = self._value(ranked, relevant_grades, expected)
         if value is None:
@@ -109,13 +137,15 @@ class _RetrievalMetric:
         expected: RagExpected,
     ) -> list[int]:
         grades: list[int] = []
+        seen: set[tuple[str, ...]] = set()
         for item in ranked:
-            matches = [
-                ev.relevance_grade
+            matches = {
+                _evidence_key(ev.locator, self.level): ev.relevance_grade
                 for ev in expected.evidence
                 if _item_matches(item, ev, self.level)
-            ]
-            grades.append(max(matches, default=0))
+            }
+            grades.append(max((v for k, v in matches.items() if k not in seen), default=0))
+            seen.update(matches)
         return grades
 
     def _value(

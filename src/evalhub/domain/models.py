@@ -703,6 +703,12 @@ class RetrievalObservation(StrictModel):
     final_context_items: list[RetrievalItem] = Field(default_factory=list)
     actual_generation_contexts: list[str] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def unique_ranks(self) -> RetrievalObservation:
+        if len({item.rank for item in self.items}) != len(self.items):
+            raise ValueError("duplicate retrieval rank")
+        return self
+
 
 class ToolCallRecord(StrictModel):
     tool_call_id: str | None = None

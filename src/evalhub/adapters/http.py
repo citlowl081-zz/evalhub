@@ -47,9 +47,7 @@ def effective_allowed_hosts(
         raise ValueError("global host allowlist is empty")
     expanded = configured - allowed
     if expanded:
-        raise ValueError(
-            f"target allowed_hosts expands the global allowlist: {sorted(expanded)}"
-        )
+        raise ValueError(f"target allowed_hosts expands the global allowlist: {sorted(expanded)}")
     return configured or allowed
 
 
@@ -194,8 +192,18 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
     if mapping.get("citations"):
         output["citations"] = _get_path(payload, mapping["citations"])
     retrieval = None
-    if mapping.get("retrieval"):
+    if "retrieval" in mapping:
         try:
+            path = mapping["retrieval"]
+            if isinstance(path, dict):
+                path = path.get("items")
+            stages_only = (
+                isinstance(mapping["retrieval"], dict)
+                and "items" not in mapping["retrieval"]
+                and mapping["retrieval"].get("actualGenerationContexts")
+            )
+            if not stages_only and (not isinstance(path, str) or not path.strip()):
+                raise ValueError("Missing ranked retrieval items path")
             if isinstance(mapping["retrieval"], dict):
                 fields = mapping["retrieval"]
                 retrieval = RetrievalObservation(
@@ -218,8 +226,10 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
                     items=_retrieval_items(payload, mapping["retrieval"]),
                     top_k=config.get("top_k"),
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _target_error("HTTP_RETRIEVAL_MAPPING", str(exc))
+        except Exception:  # noqa: BLE001
+            return _target_error(
+                "HTTP_RETRIEVAL_MAPPING", "Invalid retrieval data or field mapping"
+            )
     tool_calls = []
     tool_calls_collected = None
     tool_calls_path = mapping.get("toolCalls") or mapping.get("tool_calls")

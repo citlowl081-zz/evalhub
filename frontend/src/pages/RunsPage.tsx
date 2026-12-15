@@ -1,3 +1,4 @@
+import { RetrievalScore } from "../components/RetrievalScore";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Input, Modal, Popconfirm, Segmented, Table, Tabs, Tag, Tooltip } from "antd";
 import { useState } from "react";
@@ -49,6 +50,7 @@ export function RunsPage() {
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const electric = session?.category === "电气";
   const creating = params.get("create") === "1";
   const board = useQuery({
     queryKey: ["run-board", projectId, page, lane, status, order, query],
@@ -65,6 +67,7 @@ export function RunsPage() {
   const statusCounts = board.data?.statusCounts ?? {};
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ["run-board", projectId] });
+    await queryClient.invalidateQueries({queryKey:["report-list",projectId]});
   }
 
   async function act(label: string, action: () => Promise<unknown>) {
@@ -112,7 +115,7 @@ export function RunsPage() {
       <div className="page-heading">
         <div>
           <h1>测评流水线</h1>
-          <p>本项目的每次测评按类别分开，按创建时间排列。状态、进度和分数都来自后端，没打分的不会显示成 0。</p>
+          {electric ? <p>命中率按命中题数 / 有效题数计算。点击报告查看未命中问题和实际资料。</p> : <p>本项目的每次测评按类别分开，按创建时间排列。状态、进度和分数都来自后端，没打分的不会显示成 0。</p>}
         </div>
         <Button type="primary" onClick={() => setParams({ create: "1" })}>
           创建测评
@@ -236,9 +239,9 @@ export function RunsPage() {
               },
             },
             {
-              title: "打分",
+              title: electric ? "Top 3 命中率" : "打分",
               width: 120,
-              render: (_value, row) => <ScoreCell row={row} />,
+              render: (_value, row) => electric && asRecord(row.spec)?.ragMode === "RETRIEVAL_ONLY" ? <RetrievalScore runId={text(row.id)} status={text(row.status)}/> : <ScoreCell row={row} />,
             },
             {
               title: <Tooltip title="从创建到结束，包含排队时间">用时</Tooltip>,
@@ -261,7 +264,7 @@ export function RunsPage() {
                       <Button size="small">再跑一次</Button>
                     </Popconfirm>
                   )}
-                  {!isActiveRun(row.status) ? (
+                  {electric && asRecord(row.spec)?.ragMode === "RETRIEVAL_ONLY" ? <Button size="small" onClick={()=>navigate(`/runs/${text(row.id)}?tab=rag`)}>查看报告</Button> : !isActiveRun(row.status) ? (
                     <Button
                       size="small"
                       onClick={() =>

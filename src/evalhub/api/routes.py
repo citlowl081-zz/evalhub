@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import (
     APIRouter,
+    Body,
     Depends,
     File,
     Form,
@@ -637,6 +638,30 @@ def publish_target_version(
     del target_id
     repository.publish_version("target", version_id)
     return PublishResponse(versionId=version_id)
+
+
+@router.post("/projects/{project_id}/electric-knowledge")
+async def electric_knowledge(
+    kb: Annotated[str | None, Body(max_length=36)] = None,
+    query: Annotated[str | None, Body(max_length=2000)] = None,
+    save: Annotated[bool, Body()] = False,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    from evalhub.services.electric import connect
+
+    return sanitize_value(await connect(service, kb, query, save))
+
+
+@router.post("/projects/{project_id}/target-versions/{version_id}/retrieval-preview")
+async def retrieval_preview(
+    version_id: str,
+    query: Annotated[str, Body(embed=True, min_length=1, max_length=2000)],
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(await service.preview_kb(version_id, query))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/targets/{target_id}/versions/{version_id}/connection-tests")

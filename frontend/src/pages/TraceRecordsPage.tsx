@@ -1,10 +1,13 @@
+import {reportIO} from '../traces/reportIO';
 import { useQuery } from "@tanstack/react-query";
 import { Button, Input, Table } from "antd";
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { QueryState } from "../components/States";
 import { numberOrNull, text } from "../lib/display";
+import { linkedSample } from '../traces/retrievalRecord';
+import { Sources, reason, type Review } from '../components/KnowledgeReview';
 import { TraceRecordView } from "../traces/TraceRecordView";
 import { OBSERVATION_LABEL, formatDuration, observationKind } from "../traces/observations";
 import { useSession } from "../session";
@@ -27,7 +30,7 @@ export function TraceRecordsPage() {
       <div className="page-heading lf-heading">
         <div>
           <h1>Trace 记录</h1>
-          <p>这里列出当前项目已经保存的执行轨迹。输入、输出、耗时和观测都来自后端，未采集的 Token 不会显示成 0。</p>
+          <p>{session?.category==='电气'?'选择样本查看问题、召回资料与执行耗时。':'选择记录查看执行步骤和观测详情。'}</p>
         </div>
         <Input.Search
           allowClear
@@ -54,7 +57,7 @@ export function TraceRecordsPage() {
         empty={(records.data?.data.length ?? 0) === 0}
       >
         <Table
-          className="lf-table"
+          className="lf-table" scroll={{x:860}}
           rowKey={(row) => text(row.id)}
           dataSource={records.data?.data ?? []}
           pagination={{
@@ -73,6 +76,7 @@ export function TraceRecordsPage() {
               width: 180,
               render: (_value, row) => text(row.timestamp).replace("T", " ").replace("+00:00", "Z"),
             },
+            ...(session?.category==='电气' ? [{title:'样本',render:(_:unknown,row:Record<string,unknown>)=><Link onClick={e=>e.stopPropagation()} to={'/trace-records/'+encodeURIComponent(text(row.id))}>{text(row.caseKey)||'查看详情'}</Link>}] : []),
             { title: "名称", dataIndex: "name", ellipsis: true },
             {
               title: "输入",
@@ -122,17 +126,34 @@ export function TraceRecordPage() {
     queryFn: ({ signal }) => api.getTraceRecord(token, projectId, traceId, signal),
   });
 
+  const runId = session?.category === '电气' ? text(record.data?.runId) : '';
+  const report = useQuery({
+    queryKey: ['report', projectId, runId, 'rag'],
+    enabled: session?.category === '电气' && !!runId && /^[a-f0-9-]{36}$/i.test(runId),
+    queryFn: ({signal}) => api.report(token, projectId, runId, signal),
+  });
+  const sample = linkedSample((report.data?.knowledgeReview as Review | undefined)?.rows, traceId);
   return (
     <div className="page">
       <div className="page-heading">
         <div>
           <h1>轨迹详情</h1>
-          <p>左侧是观测时间轴，右侧是选中步骤的输入、输出和元数据。</p>
+          <p>{runId?'依据执行记录关联本次评测，点击原始轨迹查看采集详情。':'选择时间轴上的步骤查看输入、输出和元数据。'}</p>
         </div>
-        <Button onClick={() => navigate("/trace-records")}>返回记录</Button>
+        {session?.category==='电气' && runId && /^[a-f0-9-]{36}$/i.test(runId) ? <p><Link to={'/traces?runId='+runId}>返回本次 Trace 分析</Link> · <Link to={'/runs/'+runId+'?tab=rag'}>返回评测报告</Link></p> : <Button onClick={() => navigate("/trace-records")}>返回记录</Button>}
       </div>
       <QueryState isLoading={record.isLoading} error={record.error} empty={!record.data}>
-        {record.data ? <TraceRecordView record={record.data} /> : null}
+        {report.error ? <p role="alert">评测报告暂时无法读取，可查看原始轨迹。</p> : null}
+        {record.data && (sample ? <>
+          <section className="retrieval-summary">
+            <div className="retrieval-meta"><strong>{text(record.data.caseKey)} · {sample.status}</strong><span>{numberOrNull(record.data.latencyMs)===null?'耗时未采集':text(record.data.latencyMs)+' ms'}</span></div>
+            <h2>{sample.question}</h2><p>{reason(sample)}</p>
+            <div className="retrieval-panes"><div><h3>标准证据</h3>{sample.gold.length?<Sources items={sample.gold}/>:<p>无标准证据</p>}</div>
+            <div><h3>实际召回 · Top 3</h3>{sample.items.length?<Sources items={sample.items}/>:<p>{sample.status==='未命中'?'检索成功，返回空列表':sample.status+' · 无可展示资料'}</p>}</div></div>
+            <p className="muted">问题和资料来自关联的评测报告。未保留的原文无法回看。</p>
+          </section>
+          <details className="retrieval-raw"><summary>原始轨迹 · {text(record.data.name)} · {text(record.data.observationCount)} 个观测</summary><TraceRecordView record={record.data} linked={reportIO(sample)}/></details>
+        </> : <TraceRecordView record={record.data}/> )}
       </QueryState>
     </div>
   );
