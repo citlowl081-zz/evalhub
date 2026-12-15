@@ -10,6 +10,7 @@ import {
   asRecord,
   errorPresentation,
   formatMetric,
+  formatOptional,
   idempotencyKey,
   isActiveRun,
   numberOrNull,
@@ -86,7 +87,7 @@ export function RunDetailPage() {
         items={[
           { key: "rag", label: "RAG 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="rag" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
           { key: "agent", label: "Agent 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="agent" ready={reportsReady} waitingMessage={reportWaitingMessage} /> },
-          { key: "trials", label: "样本", children: <TrialsPanel projectId={projectId} token={token} runId={runId} /> },
+          { key: "trials", label: "样本", children: <TrialsPanel projectId={projectId} token={token} runId={runId} runStatus={status} retrievalOnly={asRecord(run.data?.spec)?.ragMode === "RETRIEVAL_ONLY"} /> },
           { key: "trace", label: "Trace", children: <TracePanel projectId={projectId} token={token} runId={runId} /> },
           { key: "stability", label: "稳定性", children: <StabilityPanel projectId={projectId} token={token} runId={runId} /> },
           { key: "failures", label: "失败归因", children: <FailurePanel projectId={projectId} token={token} runId={runId} /> },
@@ -135,6 +136,14 @@ function ReportPanel({
         <Descriptions.Item label="Judge 错误">{formatMetric(report.data?.judgeErrorRate)}</Descriptions.Item>
         <Descriptions.Item label="条件质量分">{formatMetric(report.data?.conditionalQualityScore)}</Descriptions.Item>
       </Descriptions>
+      {kind === "agent" && report.data && (
+        <Descriptions size="small" column={2} style={{ marginBottom: 12 }}>
+          <Descriptions.Item label="输入 Token 合计（已采集）">{formatOptional(numberOrNull(report.data.totalInputTokens))}</Descriptions.Item>
+          <Descriptions.Item label="输出 Token 合计（已采集）">{formatOptional(numberOrNull(report.data.totalOutputTokens))}</Descriptions.Item>
+          <Descriptions.Item label="平均目标延迟">{latencyLabel(report.data.averageTargetLatencyMs)}</Descriptions.Item>
+          <Descriptions.Item label="P95 目标延迟">{latencyLabel(report.data.p95TargetLatencyMs)}</Descriptions.Item>
+        </Descriptions>
+      )}
       <MetricBars items={items} />
       <Table
         size="small"
@@ -157,13 +166,15 @@ function ReportPanel({
   );
 }
 
-function TrialsPanel({ projectId, token, runId }: PanelProps) {
+function TrialsPanel({ projectId, token, runId, runStatus, retrievalOnly }: PanelProps & { runStatus: string; retrievalOnly: boolean }) {
   const [page, setPage] = useState(1);
-  const [trial, setTrial] = useState<JsonRecord | null>(null);
+  const [selectedTrialId, setSelectedTrialId] = useState("");
   const trials = useQuery({
-    queryKey: ["trials", projectId, runId, page],
+    queryKey: ["trials", projectId, runId, page, runStatus],
+    enabled: Boolean(runStatus),
     queryFn: ({ signal }) => api.listTrials(token, projectId, runId, page, signal),
   });
+  const trial = trials.data?.data.find((row) => text(row.id) === selectedTrialId);
   const executionId = text(trial?.executionResultId);
   const execution = useQuery({
     queryKey: ["execution", projectId, executionId],
@@ -190,7 +201,7 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
         size="small"
         rowKey={(row) => text(row.id)}
         dataSource={trials.data?.data ?? []}
-        onRow={(row) => ({ onClick: () => setTrial(row) })}
+        onRow={(row) => ({ onClick: () => setSelectedTrialId(text(row.id)) })}
         pagination={{
           current: page,
           pageSize: 20,
@@ -199,7 +210,7 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
           onChange: setPage,
         }}
         columns={[
-          { title: "样本", dataIndex: "caseKey", render: (key,row) => <Button type="link" onClick={()=>setTrial(row)}>{text(key)}</Button> },
+          { title: "样本", dataIndex: "caseKey", render: (key,row) => <Button type="link" onClick={()=>setSelectedTrialId(text(row.id))}>{text(key)}</Button> },
           { title: "次序", dataIndex: "trialIndex" },
           { title: "状态", dataIndex: "status", render: (value) => <Tag>{text(value)}</Tag> },
           { title: "错误", render: (_value, row) => text(asRecord(row.error)?.code) || "—" },
@@ -211,7 +222,7 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
         <Space direction="vertical" style={{ width: "100%", marginTop: 12 }}>
           <h3>{text(trial?.caseKey)} · {text(execution.data.status)} {traceId && <Link to={`/trace-records/${encodeURIComponent(traceId)}`}>查看 Trace</Link>}</h3>
           <p>输入：{text(asRecord(execution.data.targetInput)?.query)||text(trial?.caseKey)}</p>
-          <p>回答：{text(asRecord(execution.data.output)?.answer)||"未采集"}</p>
+          {!retrievalOnly && <p>回答：{text(asRecord(execution.data.output)?.answer)||"未采集"}</p>}
           {!!execution.data.error && <Alert type="error" message={text(asRecord(execution.data.error)?.message)}/>}
           {!main && <Alert type="info" message="暂无 MAIN 评分批次"/>}
           <Table size="small" rowKey="id" pagination={false} dataSource={results} scroll={{x:760}} columns={[
@@ -222,9 +233,10 @@ function TrialsPanel({ projectId, token, runId }: PanelProps) {
             {title:"原因与证据",render:(_,row)=>{const score=asRecord(row.score);return <>{text(asRecord(row.error)?.message)||text(score?.reason)||"未采集"}<details><summary>评分证据</summary>{Object.entries(asRecord(score?.evidence)??{}).map(([k,v])=><div key={k}>{k}: {text(v)||JSON.stringify(v)}</div>)}版本：{text(row.evaluatorVersionId)}</details></>}},
           ]}/>
           <strong>检索结果</strong>
-          {Array.isArray(retrieval?.items)?retrieval.items.length?retrieval.items.map(item=><div key={item.rank}>#{item.rank} · {item.chunkId} · {item.content}</div>):"检索为空":"未采集"}
+          {Array.isArray(retrieval?.items)?retrieval.items.length?retrieval.items.map(item=><div key={item.rank}>#{item.rank} · {text(asRecord(item.metadata)?.documentName) || text(item.documentId)} · 版本 {text(item.documentVersion)} · {text(item.chunkId)}{item.score != null && ` · 相似度 ${text(item.score)}`}{item.content && ` · ${text(item.content)}`}</div>):"检索为空":"未采集"}
+          {retrievalOnly ? <span>仅检索，不评测生成上下文</span> : <>
           <strong>实际生成上下文</strong>
-          {Array.isArray(retrieval?.actualGenerationContexts)?retrieval.actualGenerationContexts.join(" / ")||"已采集为空":"未采集"}
+          {Array.isArray(retrieval?.actualGenerationContexts)?retrieval.actualGenerationContexts.join(" / ")||"已采集为空":"未采集"}</>}
           <details><summary>评分尝试（{attempts.length}）</summary>{attempts.map(a=><p key={text(a.id)}>{text(a.evaluatorVersionId)} · #{text(a.attemptNo)} · {text(a.status)} {text(asRecord(a.error)?.message)}</p>)}</details>
           <details><summary>原始记录</summary><SafeJson value={{execution:execution.data,batch:batch.data}}/></details>
         </Space>
@@ -303,6 +315,17 @@ function filterTrace(trace: JsonRecord | null, typeFilter: string, errorsOnly: b
   };
 }
 
+function latencyLabel(value: unknown) {
+  return numberOrNull(value) === null ? "未采集" : `${value} ms`;
+}
+
+function distributionLabel(value: unknown) {
+  return Object.entries(asRecord(value) ?? {})
+    .filter(([, count]) => typeof count === "number" && count > 0)
+    .map(([bucket, count]) => `${bucket} × ${count}`)
+    .join("、") || "未采集";
+}
+
 function StabilityPanel({ projectId, token, runId }: PanelProps) {
   const stability = useQuery({
     queryKey: ["stability", projectId, runId],
@@ -322,8 +345,10 @@ function StabilityPanel({ projectId, token, runId }: PanelProps) {
         <Descriptions.Item label="pass^k">{formatMetric(stability.data?.passHatK)}</Descriptions.Item>
         <Descriptions.Item label="平均任务完成">{formatMetric(stability.data?.averageTaskCompletion)}</Descriptions.Item>
       </Descriptions>
+      <p className="muted">分布：观测值 × 试验数，仅统计已采集的有效试验。</p>
       <Table
         size="small"
+        scroll={{ x: 1050 }}
         pagination={false}
         rowKey={(row) => text(asRecord(row)?.caseKey)}
         dataSource={cases}
@@ -335,6 +360,10 @@ function StabilityPanel({ projectId, token, runId }: PanelProps) {
           { title: "成功", render: (_value, row) => text(asRecord(row)?.successes) },
           { title: "pass@k", render: (_value, row) => formatMetric(asRecord(row)?.passAtK) },
           { title: "pass^k", render: (_value, row) => formatMetric(asRecord(row)?.passHatK) },
+          { title: "工具调用（次）", dataIndex: "toolCallCountDistribution", render: distributionLabel },
+          { title: "输入 Token", dataIndex: "inputTokenDistribution", render: distributionLabel },
+          { title: "输出 Token", dataIndex: "outputTokenDistribution", render: distributionLabel },
+          { title: "延迟（ms）", dataIndex: "latencyMsDistribution", render: distributionLabel },
         ]}
       />
       <h3>排除原因</h3>

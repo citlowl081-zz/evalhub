@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from evalhub.adapters.http import ConfigurableHTTPAdapter, EndpointPolicy
+from evalhub.adapters.http import ConfigurableHTTPAdapter, EndpointPolicy, _map_response
 from evalhub.adapters.offline import OfflineExecutionAdapter
 from evalhub.domain.models import (
     EnvironmentSnapshot,
@@ -81,6 +81,59 @@ async def test_black_box_http_agent_does_not_fabricate_missing_trace() -> None:
     assert observation.trace_collected is None
     assert observation.environment_snapshot is None
     await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("payload", "collected", "expected"),
+    [
+        ({}, None, (None, None, None)),
+        ({"calls": None, "ms": None, "usage": None}, None, (None, None, None)),
+        ({"calls": [], "ms": 0, "usage": {"inputTokens": 0}}, True, (0, None, 0)),
+        ({"usage": {"outputTokens": 0, "latencyMs": 9}}, None, (None, 0, 9)),
+    ],
+)
+def test_http_optional_observations(payload, collected, expected) -> None:
+    observation = _map_response(
+        payload,
+        {"response_mapping": {"toolCalls": "calls", "usage": "usage", "latencyMs": "ms"}},
+    )
+    assert observation.error is None
+    assert observation.tool_calls_collected is collected
+    usage = observation.usage
+    assert (usage.input_tokens, usage.output_tokens, usage.latency_ms) == expected
+
+
+def test_http_preserves_multiple_calls_and_measured_zero_latency() -> None:
+    payload = {
+        "calls": [
+            {"toolCallId": f"call-{i}", "sequenceNo": i, "toolName": "lookup", "status": "OK"}
+            for i in range(2)
+        ],
+        "samples": [],
+        "ms": 0,
+        "usage": {"latencyMs": 9},
+    }
+    mapping = {"toolCalls": "calls", "usage": "usage", "latencyMs": "ms"}
+    observation = _map_response(payload, {"response_mapping": mapping})
+    assert observation.tool_calls_collected is True
+    assert len(observation.tool_calls) == 2
+    assert observation.usage.latency_ms == 0
+    mapping["latencyMs"] = "samples.0.ms"
+    assert _map_response(payload, {"response_mapping": mapping}).usage.latency_ms == 9
+
+
+def test_missing_paths_are_not_collection_evidence() -> None:
+    mapping = {"traceId": "id", "environmentSnapshot": "state"}
+    observation = _map_response({}, {"response_mapping": mapping})
+    assert observation.trace is None
+    assert observation.trace_collected is None
+    assert observation.environment_snapshot_collected is None
+
+
+def test_http_malformed_calls_are_not_an_empty_collection() -> None:
+    observation = _map_response({"calls": {}}, {"response_mapping": {"toolCalls": "calls"}})
+    assert observation.error is not None
+    assert observation.error.code == "HTTP_TOOL_MAPPING"
 
 
 @pytest.mark.asyncio

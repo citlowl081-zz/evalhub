@@ -721,7 +721,13 @@ async def test_agent_forced_task_failure_cannot_be_overridden_by_passing_metrics
 
 
 @pytest.mark.asyncio
-async def test_agent_repeated_trials_report_observed_stability() -> None:
+@pytest.mark.parametrize(
+    ("collected", "expected_tool_distribution"),
+    [(True, {"1": 3}), (False, {})],
+)
+async def test_agent_repeated_trials_report_observed_stability(
+    collected, expected_tool_distribution
+) -> None:
     case = agent_case()
     evaluator = TaskCompletionEvaluator()
     repository = InMemoryRepository()
@@ -779,7 +785,7 @@ async def test_agent_repeated_trials_report_observed_stability() -> None:
                     side_effect="WRITE",
                 )
             ],
-            tool_calls_collected=True,
+            tool_calls_collected=collected,
         )
 
     repository.save_dataset(dataset)
@@ -806,7 +812,27 @@ async def test_agent_repeated_trials_report_observed_stability() -> None:
     assert stability.pass_at_k == pytest.approx(1.0)
     assert stability.pass_hat_k == pytest.approx(0.0)
     assert stability.average_task_completion == pytest.approx(2 / 3)
-    assert stability.cases[0].tool_call_count_distribution == {"1": 3}
+    assert stability.cases[0].tool_call_count_distribution == expected_tool_distribution
+    assert {
+        repository.get_execution(trial.execution_result_id).tool_calls_collected
+        for trial in repository.list_trials(run.id)
+    } == {collected}
+    state = repository.dump_state()
+    result = next(iter(state["results"].values()))[0]
+    result["usage"]["inputTokens"] = 0
+    assert (
+        InMemoryRepository.load_state(state)
+        .list_results(result["evaluationBatchId"])[0]
+        .usage.input_tokens
+        == 0
+    )
+    state.pop("telemetryVersion", None)
+    assert (
+        InMemoryRepository.load_state(state)
+        .list_results(result["evaluationBatchId"])[0]
+        .usage.input_tokens
+        is None
+    )
 
 
 @pytest.mark.asyncio

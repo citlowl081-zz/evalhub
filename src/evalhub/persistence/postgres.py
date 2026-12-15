@@ -1109,7 +1109,7 @@ class PostgresRepository:
                             if result.error
                             else None
                         ),
-                        usage_json=result.usage.model_dump(mode="json"),
+                        usage_json={**result.usage.model_dump(mode="json"), "telemetryVersion": 2},
                         created_at=result.created_at,
                     )
                 )
@@ -1283,7 +1283,7 @@ class PostgresRepository:
             row = session.get(RunSummaryRow, run_id)
             if row is None or row.project_id != self.project_id:
                 raise RepositoryError("run summary not found")
-            return RunSummary.model_validate(row.payload)
+            return RunSummary.from_storage(row.payload)
 
     def list_batches(self, execution_result_id: str) -> list[EvaluationBatch]:
         with self.session_factory() as session:
@@ -2229,7 +2229,7 @@ class PostgresRepository:
             evaluator_version_id=result_row.evaluator_version_id,
             judge_config_version_id=result_row.judge_config_version_id,
             status=MetricStatus(result_row.status),
-            usage=Usage.model_validate(result_row.usage_json or {}),
+            usage=Usage.from_storage(result_row.usage_json or {}),
             score=Score(
                 metric_key=score_row.metric_key,
                 metric_name=score_row.metric_name,

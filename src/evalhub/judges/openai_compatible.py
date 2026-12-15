@@ -216,10 +216,10 @@ class OpenAICompatibleJudgeProvider:
 
 
 def _extract_usage(payload: dict[str, Any]) -> Usage:
-    usage = payload.get("usage", {})
+    usage = payload.get("usage") or {}
     return Usage(
-        input_tokens=int(usage.get("prompt_tokens", 0) or 0),
-        output_tokens=int(usage.get("completion_tokens", 0) or 0),
+        input_tokens=usage.get("prompt_tokens"),
+        output_tokens=usage.get("completion_tokens"),
     )
 
 

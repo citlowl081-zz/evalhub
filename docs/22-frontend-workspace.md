@@ -33,6 +33,12 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 
 界面不把缺失分数画成 0。`pass@k` 缺少有效试验时显示不适用。确定性 BM25 和脚本 Agent 显示为测试替身；外部 Adapter 显示为真实模型未验收。模型名称不会被当成验收证据。
 
+### P4-F02 Agent 观测口径
+
+`ExecutionResult.resultSchemaVersion=3`：`usage.inputTokens/outputTokens/latencyMs` 独立可空；实测 0 有效。仅 `toolCallsCollected=true` 时计数，空数组为 0。报告优先使用执行级 Token，缺少的字段可取 LLM 调用中已观测的合计；Run 合计延续原有 Target 与评分用量口径，不代表完整账单。目标延迟只取实测目标值；Trace 的执行耗时和步骤跨度不作为目标延迟补值。无观测时合计、平均值与 P95 为 null，分布为 `{}`。有效 Trial 及 pass@k、pass^k 口径不变。
+
+旧版执行先按旧格式验证内容哈希，再将无法辨明的 Usage 零值解释为缺失，正值保留；旧缓存摘要不展示无依据的零桶，Agent 稳定性从执行记录重新计算。旧 `configurable-http` 执行的工具空列表无法区分响应明确为空与路径缺失，因此按未知处理；旧非 HTTP 执行以及带非空工具证据的 HTTP 执行保留原采集标志。新执行适配器按实际返回字段标记。新摘要、评分用量 JSON 和本地状态用 `telemetryVersion=2` 区分。仅使用现有 JSON 字段，不做数据库迁移或历史更新。旧读端不认识新格式，使用前需同步更新 API 和 Worker。
+
 ## 验证
 
 - 前端：`npm run typecheck`、`npm test`（16 files / 43 tests）、`npm run lint`、`npm run build`。

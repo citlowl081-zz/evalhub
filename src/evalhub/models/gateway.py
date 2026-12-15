@@ -194,10 +194,14 @@ class OpenAICompatibleGateway:
             ) from exc
         content = message.get("content")
         parsed_tool_calls = _parse_tool_calls(message.get("tool_calls") or [])
-        usage_payload = payload.get("usage", {})
+        usage_payload = payload.get("usage")
+        if usage_payload is None:
+            usage_payload = {}
+        if not isinstance(usage_payload, dict):
+            raise ModelGatewayError("MODEL_RESPONSE_SHAPE", "usage must be an object")
         usage = Usage(
-            input_tokens=int(usage_payload.get("prompt_tokens", 0) or 0),
-            output_tokens=int(usage_payload.get("completion_tokens", 0) or 0),
+            input_tokens=usage_payload.get("prompt_tokens"),
+            output_tokens=usage_payload.get("completion_tokens"),
             latency_ms=latency_ms,
         )
         return {

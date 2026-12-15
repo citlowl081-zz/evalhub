@@ -1,3 +1,4 @@
+import { ElectricPage } from "./pages/ElectricPage";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./layout/AppShell";
 import { AccessPage } from "./pages/AccessPage";
@@ -51,6 +52,7 @@ function ProjectGate() {
 export function App() {
   return (
     <Routes>
+      <Route path="/electric-review" element={<ElectricPage />} />
       <Route path="/login" element={<LoginGate />} />
       <Route path="/access" element={<Navigate to="/login" replace />} />
       <Route path="/projects" element={<ProjectCatalogRoute />} />

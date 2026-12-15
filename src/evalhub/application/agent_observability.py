@@ -81,7 +81,7 @@ def build_agent_trace_view(
             sanitize_value(handoff.model_dump(mode="json"))
             for handoff in execution.handoffs
         ],
-        "usage": execution.usage.model_dump(mode="json"),
+        "usage": execution.observed_usage.model_dump(mode="json"),
         "environment": {
             "initial": (
                 sanitize_value(

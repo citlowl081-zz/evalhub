@@ -17,6 +17,7 @@ from evalhub.domain.models import (
     ScoreValue,
     Trial,
     TrialStatus,
+    Usage,
 )
 
 VALID_METRIC_STATUSES = {MetricStatus.PASSED, MetricStatus.FAILED}
@@ -57,13 +58,12 @@ class DefaultAggregator:
         valid_quality_values: list[float] = []
         metric_values: dict[str, list[float]] = defaultdict(list)
         judge_evaluations = 0
-        total_input_tokens = sum(item.usage.input_tokens for item in executions)
-        total_output_tokens = sum(item.usage.output_tokens for item in executions)
+        totals = Usage.combine(
+            [item.observed_usage for item in executions] + [item.usage for item in results]
+        )
         target_latencies = [
-            item.usage.latency_ms for item in executions if item.usage.latency_ms > 0
+            item.usage.latency_ms for item in executions if item.usage.latency_ms is not None
         ]
-        total_input_tokens += sum(item.usage.input_tokens for item in results)
-        total_output_tokens += sum(item.usage.output_tokens for item in results)
 
         metrics: dict[str, MetricSummary] = {}
         for trial in trials:
@@ -197,8 +197,8 @@ class DefaultAggregator:
             ),
             infrastructure_error_rate=infrastructure_error_count / max(1, len(trials)),
             judge_error_rate=judge_error_count / judge_evaluations if judge_evaluations else None,
-            total_input_tokens=total_input_tokens,
-            total_output_tokens=total_output_tokens,
+            total_input_tokens=totals.input_tokens,
+            total_output_tokens=totals.output_tokens,
             average_target_latency_ms=(
                 sum(target_latencies) / len(target_latencies) if target_latencies else None
             ),

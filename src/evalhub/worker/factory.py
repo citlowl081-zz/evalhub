@@ -7,6 +7,7 @@ from evalhub.adapters.http import (
     EndpointPolicy,
     effective_allowed_hosts,
 )
+from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.config import Settings, settings
 from evalhub.demos.advanced_rag import (
     AdvancedRagConfig,
@@ -548,7 +549,10 @@ def create_worker_runner(
         app_settings,
     )
     environment_factory = None
-    if target_version.adapter_name == "deterministic-bm25-rag":
+    if target_version.adapter_name == RETRIEVAL_REPLAY:
+        adapter = retrieval_replay(target_version.adapter_config)
+        evaluator_instances = []
+    elif target_version.adapter_name == "deterministic-bm25-rag":
         adapter = create_rag_target_adapter()
         evaluator_instances = rag_evaluator_instances()
     elif target_version.adapter_name == "scripted-agent":

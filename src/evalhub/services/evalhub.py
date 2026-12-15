@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 import httpx
 
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
+from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.application.agent_attribution import attribute_agent_trial
 from evalhub.application.agent_observability import build_agent_trace_view
 from evalhub.application.agent_stability import build_stability_from_records
@@ -205,9 +206,10 @@ class EvalHubService:
             not in {"MOCK", "TEST", "SANDBOX"}
         ):
             raise ValueError(
-                "Agent HTTP targets require agent_execution_mode "
-                "MOCK, TEST, or SANDBOX"
+                "Agent HTTP targets require agent_execution_mode MOCK, TEST, or SANDBOX"
             )
+        if adapter_name == RETRIEVAL_REPLAY:
+            retrieval_replay(adapter_config)
         if adapter_name == "configurable-http":
             endpoint = adapter_config.get("endpoint")
             if not endpoint:
@@ -772,9 +774,7 @@ class EvalHubService:
                 "advanced-rag",
             }
             or target.adapter_config.get("provides_environment_snapshot")
-            or target.adapter_config.get("response_mapping", {}).get(
-                "environmentSnapshot"
-            )
+            or target.adapter_config.get("response_mapping", {}).get("environmentSnapshot")
         ):
             provided_fields.add("execution.environmentSnapshot.state")
         if Capability.TOOLS in target.capabilities:
@@ -798,14 +798,10 @@ class EvalHubService:
         for evaluator_id in selected_ids:
             evaluator = self.repository.get_evaluator(evaluator_id)
             reasons = []
-            if (
-                target.adapter_name == "configurable-http"
-                and str(target.adapter_config.get("agent_execution_mode", "")).upper()
-                not in {"MOCK", "TEST", "SANDBOX"}
-            ):
-                reasons.append(
-                    "Agent HTTP targets require explicit MOCK/TEST/SANDBOX mode"
-                )
+            if target.adapter_name == "configurable-http" and str(
+                target.adapter_config.get("agent_execution_mode", "")
+            ).upper() not in {"MOCK", "TEST", "SANDBOX"}:
+                reasons.append("Agent HTTP targets require explicit MOCK/TEST/SANDBOX mode")
             missing_fields = sorted(
                 field
                 for field in evaluator.required_fields
@@ -977,10 +973,13 @@ class EvalHubService:
         return attributions
 
     def run_agent_stability(self, run_id: str) -> dict[str, Any]:
-        self.repository.get_run(run_id)
+        run = self.repository.get_run(run_id)
+        target = self.repository.get_target(run.spec.target_version_id)
         trials = self.repository.list_trials(run_id)
         executions = [
-            self.repository.get_execution(trial.execution_result_id)
+            self._agent_telemetry_compat(
+                self.repository.get_execution(trial.execution_result_id), target.adapter_name
+            )
             for trial in trials
             if trial.execution_result_id
         ]
@@ -999,6 +998,17 @@ class EvalHubService:
             k=k,
         ).model_dump(mode="json")
 
+    @staticmethod
+    def _agent_telemetry_compat(execution, adapter_name: str):
+        if (
+            adapter_name == "configurable-http"
+            and execution.result_schema_version < 3
+            and execution.tool_calls_collected is True
+            and not execution.tool_calls
+        ):
+            return execution.model_copy(update={"tool_calls_collected": None})
+        return execution
+
     def agent_trace_view(
         self,
         *,
@@ -1006,6 +1016,9 @@ class EvalHubService:
         execution_result_id: str,
     ) -> dict[str, Any]:
         execution = self.repository.get_execution(execution_result_id)
+        run = self.repository.get_run(run_id)
+        target = self.repository.get_target(run.spec.target_version_id)
+        execution = self._agent_telemetry_compat(execution, target.adapter_name)
         trial = next(
             (
                 item
@@ -1138,7 +1151,6 @@ class EvalHubService:
             }
             for key in keys
         ]
-
 
     def dataset_evaluation_view(self, dataset_version_id: str) -> dict[str, Any]:
         dataset = self.repository.get_dataset(dataset_version_id)

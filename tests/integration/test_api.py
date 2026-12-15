@@ -830,3 +830,94 @@ def test_rag_quick_assets_and_compatibility(client):
             json={"datasetVersionId": asset["datasetVersionId"], "evaluatorNames": [metric]},
         )
         assert response.status_code in (400, 422) and "caseType" in response.text
+
+
+@pytest.mark.postgres
+def test_electric_replay_report(client):
+    import asyncio
+
+    import httpx
+
+    from evalhub.persistence.postgres import PostgresRepository
+    from evalhub.worker.factory import create_worker_runner
+    from scripts.electric_kb import build_cases, run_probe, submit_replay
+
+    project, token = create_project(client)
+    rows = [
+        dict(
+            documentId="d",
+            documentVersion="1",
+            documentName="manual",
+            chunkId=str(i),
+            quote=f"维护周期{i}为一年。",
+        )
+        for i in range(2)
+    ]
+
+    def reply(request):
+        items = (
+            []
+            if "周期1" in json.loads(request.content)["query"]
+            else [
+                dict(
+                    itemId="d:0", documentId="d", documentVersion="1", chunkId="0", rank=1, score=0
+                )
+            ]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "items": items,
+                    "trace": {
+                        "spans": [
+                            dict(
+                                spanType="RETRIEVER",
+                                name="ragflow.retrieval",
+                                startedAt="2026-12-01T00:00:00Z",
+                                endedAt="2026-12-01T00:00:01Z",
+                            )
+                        ]
+                    },
+                }
+            },
+        )
+
+    async def capture():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            return await run_probe(
+                "kb",
+                build_cases("kb", rows),
+                http,
+                settings=replace(
+                    settings,
+                    allowed_target_hosts=frozenset({"127.0.0.1"}),
+                    allow_private_targets=True,
+                ),
+            )
+
+    from unittest.mock import patch
+
+    with patch.dict(os.environ, ELECTRIC_KB_EVAL_TOKEN="fixture-only"):
+        _, state = asyncio.run(capture())
+    client.headers.update(auth_headers(token))
+    run_id = submit_replay(client, project, state)
+    repo = PostgresRepository(client.app.state.session_factory, project)
+    config = repo.get_target(repo.get_run(run_id).spec.target_version_id).adapter_config
+    assert "一年" not in str(config) and "fixture-only" not in str(config)
+    runner = create_worker_runner(repo, run_id, worker_id="test")
+    asyncio.run(runner.run(run_id))
+    report = client.get(f"/api/v1/projects/{project}/runs/{run_id}/report").json()
+    assert len(report["metrics"]) == 4
+    assert report["metrics"]["recall_at_k"]["value"] == 0.5
+    for trial in repo.list_trials(run_id):
+        result = repo.get_execution(trial.execution_result_id)
+        assert result.trace.spans[0].name == "ragflow.retrieval"
+        assert result.retrieval.top_k == 3
+        assert (
+            client.get(f"/api/v1/projects/{project}/traces/{result.trace.trace_id}").status_code
+            == 200
+        )
+    second = submit_replay(client, project, state)
+    asyncio.run(create_worker_runner(repo, second, worker_id="test").run(second))
+    assert repo.get_run(second).status == "COMPLETED"

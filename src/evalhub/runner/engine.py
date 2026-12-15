@@ -185,7 +185,7 @@ class EvaluationRunner:
                         "environment_snapshot_collected": True,
                     }
                 )
-            if observation.tool_calls:
+            if observation.tool_calls and observation.tool_calls_collected is None:
                 observation = observation.model_copy(update={"tool_calls_collected": True})
             if observation.trace is not None:
                 observation = observation.model_copy(update={"trace_collected": True})
@@ -499,7 +499,7 @@ class EvaluationRunner:
                         "usage": output.usage.model_copy(
                             update={
                                 "latency_ms": max(
-                                    output.usage.latency_ms,
+                                    output.usage.latency_ms or 0,
                                     int((time.monotonic() - started) * 1000),
                                 )
                             }

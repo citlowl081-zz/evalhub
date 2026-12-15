@@ -99,7 +99,7 @@ export function TraceRecordsPage() {
               width: 90,
               render: (_value, row) => (
                 <span className={text(row.status) === "ERROR" ? "trace-status bad" : "trace-status"}>
-                  {text(row.status) === "ERROR" ? "失败" : text(row.status) === "CANCELLED" ? "已取消" : "完成"}
+                  {text(row.status) === "ERROR" ? "失败" : text(row.status) === "CANCELLED" ? "已取消" : row.status === "OK" ? "完成" : "未知"}
                 </span>
               ),
             },
@@ -141,7 +141,7 @@ export function TraceRecordPage() {
 function ObservationCounts({ counts, total }: { counts: unknown; total: unknown }) {
   const entries = counts && typeof counts === "object" ? Object.entries(counts) : [];
   if (entries.length === 0) {
-    return <span className="muted">{text(total) || "0"}</span>;
+    return <span className="muted">{text(total) || "未采集"}</span>;
   }
   return (
     <span className="lf-count-pills">

@@ -423,6 +423,7 @@ class InMemoryRepository:
     def dump_state(self) -> dict[str, Any]:
         with self._lock:
             return {
+                "telemetryVersion": 2,
                 "datasets": {
                     key: value.model_dump(mode="json") for key, value in self.datasets.items()
                 },
@@ -508,8 +509,12 @@ class InMemoryRepository:
             key: [EvaluationResult.model_validate(value) for value in values]
             for key, values in state.get("results", {}).items()
         }
+        if state.get("telemetryVersion", 1) < 2:
+            for results in repository.results.values():
+                for result in results:
+                    result.usage = result.usage.without_legacy_zeros()
         repository.summaries = {
-            key: RunSummary.model_validate(value)
+            key: RunSummary.from_storage(value)
             for key, value in state.get("summaries", {}).items()
         }
         repository._attempt_numbers = state.get("attemptNumbers", {})

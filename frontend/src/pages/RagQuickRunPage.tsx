@@ -153,7 +153,8 @@ function QuickRun({ token, projectId }: { token: string; projectId: string }) {
       <div className="page-heading">
         <div>
           <h1>RAG 快速评测</h1>
-          <p>使用内置业务语料评估检索质量。基线不调用外部模型。</p>
+          <a href="/electric-review">电气知识库 · 业务 Trace 复算（本机）</a>
+          <p>基线使用内置示例语料。BM25 召回 5 条候选，按 Top 3 评分并使用这 3 条上下文生成抽取式回答。无需外部模型凭据。</p>
         </div>
       </div>
       <Space

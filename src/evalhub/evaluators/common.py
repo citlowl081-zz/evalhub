@@ -109,14 +109,14 @@ class LatencyEvaluator:
     ) -> EvaluatorOutput:
         del case, runtime
         latency = execution.usage.latency_ms
-        if latency <= 0:
+        if latency is None:
             return data_missing(self.name, "latency was not collected")
         return numeric_score(
             metric_key=self.name,
             value=float(latency),
             threshold=self.budget_ms if self.threshold is None else self.threshold,
             higher_is_better=False,
-            normalized=min(1.0, self.budget_ms / latency),
+            normalized=min(1.0, self.budget_ms / latency) if latency else 1.0,
             evidence={"budgetMs": self.budget_ms, "latencyMs": latency},
         )
 
@@ -143,15 +143,16 @@ class TokenUsageEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del case, runtime
-        total = execution.usage.input_tokens + execution.usage.output_tokens
-        if total == 0:
+        usage = execution.observed_usage
+        if usage.input_tokens is None or usage.output_tokens is None:
             return data_missing(self.name, "token usage was not collected")
+        total = usage.input_tokens + usage.output_tokens
         return numeric_score(
             metric_key=self.name,
             value=float(total),
             threshold=self.max_tokens if self.threshold is None else self.threshold,
             higher_is_better=False,
-            normalized=min(1.0, self.max_tokens / total),
+            normalized=min(1.0, self.max_tokens / total) if total else 1.0,
             evidence={"maxTokens": self.max_tokens},
         )
 
@@ -178,7 +179,9 @@ class ToolCallCountEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del case, runtime
-        count = len(execution.tool_calls)
+        count = execution.tool_call_count
+        if count is None:
+            return data_missing(self.name, "tool calls were not collected")
         return numeric_score(
             metric_key=self.name,
             value=float(count),

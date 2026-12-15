@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 7cca4813a567346f0d30a8c4d0f05657aea6a1aa
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: 1976df55dc67af5e1ca53b6d97e0878c8798d120
+worktree_fingerprint: 74072ad5869d71f1027b68584f792af460700569ec0c490650663476f41148f6
 db_head: d4f8a1c63b20
-last_verified_at: 2026-12-14T09:40:53.718664+00:00
+last_verified_at: 2026-12-15T03:06:35.558838+00:00
 -->
 
 ## 1. 项目目标
@@ -21,8 +21,80 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - P4-GOLDEN-PATH-01-BE：`APPROVED`（技术负责人复核通过）
 - P4-GOLDEN-PATH-01-FE：`READY_FOR_REVIEW`
 - P4-GOLDEN-PATH-01-FIX-01：`READY_FOR_REVIEW`
+- P4-F02：`NEEDS FIX`（原独立复核结论，补修待独立复核）
+- P4-F02-FIX-01：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-15 RAG-REAL-01 电气知识库接入 · IN_PROGRESS
+
+- 入口 /electric-review，frontend/src/App.tsx、pages/{RagQuickRunPage,ElectricPage}.tsx、lib/electricScore{,.test}.ts。TEST_VERIFIED：npm run typecheck、lint、build（体积警告）、npm test 64 通过；浏览器核对入口及规则折叠，Node 复算本机 14 题主链观测 0/14，缺失不出分。MOCK_VERIFIED：证据组、Top K 和错版本。NOT_VERIFIED：未通过浏览器导入，未取得授权主链精排/送模或审批金标，代理匿名 401，不写库。
+
+- 本机业务审核页 scripts/electric_review.html：`uv run python -m scripts.electric_review <题集> <新HTML路径> --page`。同文争议和退回题只可保存草稿；导出后仍须以原题集校验审核 JSON 和独立登记指纹。NOT_VERIFIED：代理匿名 401，缺少授权评测身份，无公司成绩。
+
+- 正式检索成绩准备：scripts/electric_review.py 生成逐题审核单，electric_trace --live --review --review-hash 校验冻结版本并输出待独立复核的 assessment.json；tests/contract/test_electric_review.py。当前候选未审核，身份、实际索引版本及样本代表性未验证，不能发布。仅本地文件，不写库。
+
+- 最新增量：scripts/electric_trace.py --live 对比、scripts/electric_kb.py 可选 K 与摘录、tests/contract/test_electric_trace.py；电气后端 app/eval_retrieval.py 和 tests/test_eval_retrieval.py 支持按需截取 500 字。MOCK_VERIFIED：5 项在线对比夹具、7 项代理测试通过。NOT_VERIFIED：58120 旧进程匿名 401，当前缺少普通评测身份，需批准摘录范围与只读性后启动新版代理。未调用真实检索、未写库，未验证浏览器。复跑见 docs/23-electric-kb-retrieval.md。
+
+- TEST_VERIFIED：uv run python scripts/quality_gate.py --level task --task-id RAG-REAL-01 PASS（210 passed / 35 deselected / 8 warnings，Ragas ID 接口弃用）。git diff --check 通过。浏览器工具不允许 file URL，未实测展开。
+- 最新 TEST_VERIFIED：scripts/electric_trace.py 与 scripts/electric_kb.py 共用内存诊断，命令见 docs/23-electric-kb-retrieval.md。真实摘录 6 条（3 段不同文本），候选题 14 条；本机 Run 9123f200-f100-468d-af3d-6cd0e0f8a437，14 个 Trace，Recall@3 1、Precision@3 1/3、MRR@3 0.75、NDCG@3 0.8155。Ragas ID Recall 1、Precision 1/3。所有首条含原文，7 条为同分副本。HTML 与 JSON 重渲染一致。未经业务审核，非线上成绩。
+- TEST_VERIFIED：uv run pytest -q tests/contract/test_electric_trace.py tests/contract/test_electric_kb.py tests/contract/test_http_retrieval_observation.py 27 通过（先复现模块缺失、空白证据误判）；Ruff、architecture_check 通过。NOT_VERIFIED：浏览器交互、线上 RAGFlow、语义 Judge；本轮零写库，不运行 PostgreSQL、E2E、replay。下方为此前记录。
+
+- 补充：确认 Chrome 所用 7001 为本机 electric-kb-frontend（szm@dc69537）。新增 eval-export.html、src/evalExport.ts、src/utils/evalExport.ts、scripts/evalExport.test.mjs，未改聊天页。TEST_VERIFIED：node --test scripts/evalExport.test.mjs 2 通过；tsc --noEmit 通过；隐藏浏览器核对表单。MOCK_VERIFIED：导出夹具经 EvalHub build_cases 生成未审核候选。NOT_VERIFIED：Chrome 未连接后台浏览器工具，未导出真实文档，未发起真实检索。
+
+- TEST_VERIFIED：uv run python scripts/quality_gate.py --level task --task-id RAG-REAL-01 通过（201 passed / 35 deselected / 1 warning）；Ruff、架构与 git diff --check 通过。
+- 追加 09:48：scripts/electric_kb.py 支持授权切片制题、去文件名和重复切片、提交快照；adapters/offline.py、application/provenance.py、services/evalhub.py、worker/factory.py 复用 OfflineResultAdapter；工作台 display / RunDetailPage 标注离线来源、文档版本、相似度和仅检索语义。电气后端 app/eval_retrieval.py 新增实测 Span、普通用户限制，58120 已重启，匿名 401。参见 docs/23-electric-kb-retrieval.md、KI-025。
+- TEST_VERIFIED：uv run pytest -q tests/contract/test_electric_kb.py tests/integration/test_api.py::test_electric_replay_report 10 通过（隔离 PostgreSQL，含同快照两轮回放、报告及 Trace API）；电气后端 .venv/bin/python -m unittest discover -s tests -p test_eval_retrieval.py 6 通过。frontend npm run typecheck、npm test（59 通过）、npm run lint、npm run build 通过，构建包体警告。先复现缺 Trace、重复资产名、展示及权限错误后修复。
+- MOCK_VERIFIED：独立临时 Compose（本地镜像只读挂载源码、临时 PostgreSQL/Redis、API、Dispatcher、Celery Worker）使用两条 HTTP 夹具，Run ac8540f2-c180-48f8-a878-76e46e1ddfcc COMPLETED，4 指标各 2 有效，隔离环境已移除。隐藏浏览器夹具检查文档版本、相似度 0、仅检索说明及 Trace 链接。不是业务实测。
+- NOT_VERIFIED：常驻 58000 栈仍为旧镜像，未重启；尚无获准业务采集身份和可导入资料，未产生电气业务分数，未进行真实问答。未部署或提交。
+
+
+- 追加：见 [本地检索诊断](docs/23-electric-kb-retrieval.md)。电气后端 szm@c18bd73 新增 app/eval_retrieval.py、tests/test_eval_retrieval.py；原 app/config.py 工作区改动未编辑。EvalHub 新增 scripts/electric_kb.py、tests/contract/test_electric_kb.py。未修改公司部署。
+- TEST_VERIFIED：公司树接口仍为 502；数据库 SELECT 1 通过；本机 127.0.0.1:58120/catalog 无身份 401。MOCK_VERIFIED：电气后端 unittest 5 通过；EvalHub 13 项定向测试通过，含 HTTP 到 Runner 的版本不匹配测试。NOT_VERIFIED：缺业务身份，未取真实资料，未执行生产问答、正式 PostgreSQL 任务或工作台验收。仅本地候选诊断。
+
+- SOURCE_VERIFIED：本地电气后端的 retrieval/search、retrieval/exact 仅返回占位消息。独立检索不等于正式问答上下文。完整后端启动时会清理百科、图谱构建任务，未对共享环境执行该操作。
+- TEST_VERIFIED：EvalHub HTTP Adapter 配置了检索列表路径时，缺字段、null、空对象或字符串按映射错误处理；明确空数组保留为真实空检索。tests/contract/test_http_retrieval_observation.py 修复前 8 失败 1 通过，修复后 9 通过。
+- NOT_VERIFIED：尚需确认获准的业务库和普通只读访问方式；未回放业务问题、未采集原文、未产生电气评测分数。原型报告仅为内置示例。
+
+### 2026-12-15 RAG 客户原型 · READY_FOR_REVIEW
+
+- 2026-12-14 本机验收。入口为 Vite `127.0.0.1:5173` →「客户演示 / RAG 客户演示 · 知识库问答」→「RAG 快速评测」。API `127.0.0.1:58000`、Worker、Dispatcher、Recovery、Redis 与 PostgreSQL 使用现有 Compose 容器和数据卷。Compose Web 本轮由本机 Vite 提供页面。
+- 浏览器首轮 `2722d207-4d02-4930-bbd2-6e5a500e33a2` 为 `COMPLETED`（8 完成），但刚切到样本时曾看到旧 `PENDING` 行，无法下钻。先加入 `RunDetailPage.test.tsx` 回归并复现缺少「查看 Trace」，再令 `RunDetailPage.tsx` 按 Run 状态重新读取样本，并从最新样本列表按选中 ID 取记录。`RagQuickRunPage.tsx` 标明内置示例语料、BM25 召回 5 条候选、Top 3 评分与上下文、抽取式回答。
+- `TEST_VERIFIED` 本机 Chromium 连接真实 API、Worker 和 PostgreSQL，从默认 RAG 基线发起新 Run `83b9cf28-3108-4235-b41f-c03b3184bec1`，报告自动更新为 `COMPLETED`，8 个 Trial 均保存执行结果。Recall@3 / Precision@3 / MRR / NDCG@3 分别为 0.875 / 0.292 / 0.875 / 0.875。32 项有效、28 项达标、4 项未达标。`refund-1` 的 `refund#1` 第一。`account-2` 的 `privacy#2`、`payment#1`、`service#2` 均未命中，四个 0 分都来自这一条样本。打开 Trace `f03b18d0-3209-4bd8-a880-1199478b1881` 并选中 `context_selection`，时间轴包含 `bm25`。自动化从准备资产到 Trace 约 4.3 秒。
+- `TEST_VERIFIED` [演示手册](docs/handoffs/2026-12-15-rag-demo/演示手册.md)附启动命令、三分钟讲稿与备用路径。[离线 HTML](docs/handoffs/2026-12-15-rag-demo/EvalHub-RAG-客户演示.html)对应原始 Run `ddda7096-cf52-40a4-8af7-025b911a3cc6`。用 Chromium 离线模式通过本地文件打开，核对 Run 编号、四项指标、两条样本与 API 的真实数据一致，零 HTTP 请求。
+- `TEST_VERIFIED` 前端 `npm run typecheck`、`npm test`（18 文件、58 项通过）、`npm run lint`、`npm run build` 通过。构建保留既有 chunk 体积警告。F-02 补修原独立复核结论与范围仍按下节记录。 `uv run python scripts/quality_gate.py --level task --task-id P4-RAG-CUSTOMER-DEMO` 6 项通过，含后端 183 passed / 34 deselected。`handoff_check` 与 `git diff --check` 通过。
+
+### 2026-12-14 P4-F02-FIX-01 · READY_FOR_REVIEW
+
+针对独立审查记录中的两项缺陷做最小修复：Runner 保留 Adapter 显式 `tool_calls_collected=false`；旧 `configurable-http` 且 `result_schema_version < 3` 的空工具记录，在 Agent 稳定性与 Trace 读取时按未知处理，不写回或篡改历史 ExecutionResult。兼容范围由运行所用 Adapter 类型限定；其他来源及非空旧 HTTP 工具证据保持原语义。未修改迁移、历史哈希、EvaluationBatch、Result 或 Score，也未改变 pass@k/pass^k。
+
+- `TEST_VERIFIED`：先有失败复现。Runner 回归 `test_agent_repeated_trials_report_observed_stability` 验证显式 false 不被非空列表覆盖；PostgreSQL 回归 `test_legacy_http_empty_mapping_is_unknown_and_immutable` 验证 v2 HTTP 记录经过保存/读取后稳定性与 Trace 均为未知，哈希和账本行不变。
+- `TEST_VERIFIED`：`uv run pytest -q -m postgres --tb=short`：30 passed，187 deselected。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short`：183 passed，34 deselected；1 条既有 Ragas/langchain-community 弃用警告。Task Gate 再次执行相同非 PG/E2E 范围并通过。
+- `TEST_VERIFIED`：`uv run ruff check .`、`uv run python scripts/architecture_check.py`、`git diff --check` 均通过。`uv run python scripts/quality_gate.py --level task` 首次因过期 HANDOFF 指纹失败；修正文档并刷新元数据后须再运行。
+- `TEST_VERIFIED`：前端 `npm run typecheck`、`npm test`（18 files / 57 tests）、`npm run lint`、`npm run build` 均通过；build 保留既有大 chunk 警告。临时 lint 产物 `frontend/test-artifacts/p4-f02/check.cjs` 已删除，截图保留在被忽略目录。
+- `MOCK_VERIFIED`：本地 Chromium 确定性 API 夹具检查正常值、实测零、缺失/错误、报告与分布；截图在 `frontend/test-artifacts/p4-f02/`。该检查不等价于 Compose 全链路。
+- `NOT_VERIFIED`：未运行 Compose Web（当前 compose ps 无 web 服务）、API 路由与 Worker 全链路 E2E；未调用真实收费模型。PostgreSQL 集成测试使用正式配置的 PostgreSQL 测试库。
+- 变更包含旧兼容读取与 Runner 标志修复、回归测试、工作台兼容文档、KI-019、LL-036、审查交接记录。未提交、推送、合并、部署或创建 PR。工作区快照以本文件 harness-meta 与最终 Git 指纹为准。
+
+
+### 2026-12-14 P4-F02 · READY_FOR_REVIEW
+
+TEST_VERIFIED：`uv run python scripts/quality_gate.py --level task` PASS，包含 `uv run pytest -q -m 'not postgres and not e2e'` 182 passed / 33 deselected（第三方弃用警告 1 条）；`uv run python scripts/handoff_check.py` PASS。旧聚合器仅对正延迟计算平均与 P95，无观测为 null；不反推历史零延迟。Trace 和稳定性共用 `observed_usage`，仅用逐次调用补充缺失的 Token/费用。
+
+REPORTED：用户确认已审查 `codex/rag-minimal-loop@1976df55dc67af5e1ca53b6d97e0878c8798d120`，起始工作区干净，本轮按用户明确任务书实施。`CURRENT_TASK.md` 仍是上一轮 Agent 契约，未改写负责人审查记录。当前未提交快照见顶部 harness-meta；Phase 4 仍 NEEDS FIX。
+
+SOURCE_VERIFIED：工具仅明确采集计数；Usage 逐字段保留 null 与 0，Token 总量指标要求输入输出齐备。历史零值保守处理，旧哈希校验及不可变账本保留，规则见 `docs/22-frontend-workspace.md`。无迁移、依赖、Demo 或 Registry；Runner 仅对实测评分耗时取 max 时兼容空值，未改 Trial/评分流程或 pass 规则。
+
+- 后端 `src/evalhub/`：`domain/models.py`、`adapters/http.py`、`models/gateway.py`、`judges/openai_compatible.py`、`demos/{llm_agent,advanced_rag}.py`、`application/{agent_stability,agent_observability,trace_records}.py`、`aggregators/default.py`、`evaluators/{common,deepeval_adapter,ragas_adapter}.py`、`runner/engine.py`、`persistence/postgres.py`、`repositories/memory.py`。
+- 测试 `tests/`：`contract/test_agent_external_adapters.py`、`integration/test_{postgres_repository,runner}.py`、`unit/test_{agent_observability,agent_phase3_protocol,llm_agent_loop,model_gateway_tools,trace_records}.py`。
+- 前端 `frontend/src/`：`components/{TraceExplorer,AgentTelemetry.test}.tsx`（新增测试未跟踪，请纳入审查）、`pages/{RunDetailPage,RunDetailPage.test,TraceRecordsPage}.tsx`、`traces/TraceRecordView.tsx`。文档：本文件、工作台、KI-019、LL-036。
+- TEST_VERIFIED：TDD 先复现缺失工具生成 `{"0":2}`、实测 0 消失、历史零误判；真实 PostgreSQL 首轮 3 失败 1 通过。`uv run pytest -q -m postgres` 最终 29 passed / 186 deselected，含独立 Repository 回读及 Agent 报告、Trace 服务输出。`uv run ruff check .`、`uv run python scripts/architecture_check.py`、`git diff --check` 通过。
+- TEST_VERIFIED：`cd frontend` 下 `npm run typecheck`、`npm test`（18 文件 57 通过）、`npm run lint`、`npm run build` 通过，保留已有分包体积警告。
+- MOCK_VERIFIED：本地 Chromium 使用确定性接口夹具，正常、零、缺失与错误、报告和分布五组检查；截图位于本地 `frontend/test-artifacts/p4-f02/{normal,zero,missing,report,stability}.png`，不纳入源码快照。
+- NOT_VERIFIED：未跑真实浏览器至 Compose 全链路、未调用付费模型；旧版无证据零不可恢复。待技术负责人独立复核，无提交、推送、部署或 PR。
+
+### 历史交接（以下非本轮状态）
 
 当前任务：2026-12-14 用户批准的 RAG 最小闭环，分支 `codex/rag-minimal-loop`，基线 `main/c5e5c06`。仅本任务 CONDITIONAL PASS，待技术负责人独立审查；不更新 Phase 4 审查结论。`CURRENT_TASK.md` 仍记录上轮 Agent 任务。
 

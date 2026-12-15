@@ -2,6 +2,12 @@
 
 > 只记录可在代码、测试或历史文档中核实的长期问题。每条必须有根因和防复发规则。
 
+## LL-036 默认零与实测零不能混用
+
+- Phase 4 P4-F02：默认 0、`or 0`、按配置路径标记已采集，以及用正数判断存在性，分别制造虚假零和丢失真实零。序列化后无法靠字段是否出现恢复旧记录的意图。
+- 防复发：按字段保存 null；空列表需要采集证据；仅在有观测时计算统计量；旧格式保留原哈希验证规则。不要把 LLM 调用时长之和当目标延迟。兼容规则应结合旧记录来源，不可只依据缺失标志猜测；Runner 仅在标志为 None 时推断采集，不得覆盖采集方显式 false。
+- 回归：`test_telemetry_only_counts_observed_values`、`test_agent_telemetry_round_trip`、`test_execution_hash_remains_compatible_with_phase2_payload`、`test_legacy_http_empty_mapping_is_unknown_and_immutable`、`test_agent_repeated_trials_report_observed_stability`、`AgentTelemetry.test.tsx`。F-02 为 NEEDS FIX；P4-F02-FIX-01 状态 READY_FOR_REVIEW。
+
 ## LL-001 Claim 时误锁共享 Run 行
 
 - 发生阶段：Phase 1B。
@@ -410,3 +416,11 @@
 - 原因：独立维护的候选集和固定 BM25 语料不共享证据，只有执行成功不足以证明评测有效。
 - 修复：从同一语料构造定位信息与参考答案，仅把问题传给 Target；基线与可选 Ragas 分开冻结。
 - 回归：`test_rag_demo_matches_advanced_corpus`、`test_rag_quick_assets_and_compatibility` 和 `test_mock_judge_matches_native_prompts`。真实 Worker 验证 8 条中 7 条命中，错误注入未污染确定性指标。
+
+### 2026-12-15 · 检索快照回放
+
+原 Trace/Span 主键不能作为第二次写入的主键。保留源 Trace 的关联，生成新的回放主键，并用相同快照连续提交两次验证 PostgreSQL。区分采集 K 和回放评分 K，不能将回放耗时解释为在线延迟。
+
+### 2026-12-15 电气检索：严格来源与内容分开核对
+
+相同文字可能来自不同版本、不同文件。同分排序使副本排在前面时，保留来源排名和逐字匹配排名，不自动认定等价。候选题来自索引本身时，不能把命中率外推为线上业务准确率。

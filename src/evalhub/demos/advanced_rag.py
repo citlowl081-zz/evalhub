@@ -322,7 +322,7 @@ class AdvancedRagTargetAdapter:
             output={"answer": answer, "citations": citations},
             retrieval=retrieval,
             trace=Trace(spans=spans, trace_schema="CUSTOM"),
-            usage=usage.model_copy(update={"latency_ms": max(usage.latency_ms, elapsed)}),
+            usage=usage.model_copy(update={"latency_ms": max(usage.latency_ms or 0, elapsed)}),
         )
 
     async def _retrieve(
