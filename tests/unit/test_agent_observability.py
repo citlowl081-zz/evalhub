@@ -103,8 +103,8 @@ def test_trace_view_builds_tree_timeline_links_and_redacts_secrets() -> None:
     assert view["trace"]["roots"][0]["children"][0]["attributes"]["authorization"] == ("<redacted>")
     assert view["scores"][0]["relatedSpanIds"] == ["tool-span"]
     assert view["environment"]["diff"]["status"]["after"] == "cancelled"
-    assert view["usage"]["inputTokens"] == 0
-    assert view["usage"]["outputTokens"] == 0
+    assert view["usage"]["inputTokens"] is None
+    assert view["usage"]["outputTokens"] is None
     sanitized = sanitize_value(
         {
             "tokenBudget": 1000,

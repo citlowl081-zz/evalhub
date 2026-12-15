@@ -18,6 +18,7 @@ describe("metric display", () => {
   it("labels deterministic adapters without calling external models real", () => {
     expect(executionClassLabel("DETERMINISTIC_TEST_DOUBLE")).toBe("确定性测试替身");
     expect(executionClassLabel("EXTERNAL_UNVALIDATED")).toContain("未验收");
+    expect(executionClassLabel("OFFLINE_REPLAY")).toContain("离线回放");
     expect(executionClassLabel("gpt-4o")).toBe("来源未知");
   });
 

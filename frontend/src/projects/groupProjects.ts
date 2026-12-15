@@ -4,6 +4,11 @@ export type ProjectCard = {
   category: string;
 };
 
+export function defaultProject(projects: ProjectCard[]): ProjectCard | null {
+  const usable = projects.filter((project) => project.id);
+  return usable.find((project) => project.name === "海关") ?? usable[0] ?? null;
+}
+
 export function groupProjects(projects: ProjectCard[]): { category: string; projects: ProjectCard[] }[] {
   const groups = new Map<string, ProjectCard[]>();
   for (const project of projects) {

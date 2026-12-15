@@ -37,6 +37,27 @@ def _gateway(transport: httpx.AsyncBaseTransport) -> OpenAICompatibleGateway:
     )
 
 
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, (None, None)),
+        ({"usage": None}, (None, None)),
+        ({"usage": {"prompt_tokens": 0}}, (0, None)),
+        ({"usage": {"completion_tokens": 0}}, (None, 0)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_chat_optional_usage(fields, expected) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], **fields})
+
+    gateway = _gateway(httpx.MockTransport(handler))
+    result = await gateway.chat([{"role": "user", "content": "test"}])
+    usage = result["usage"]
+    assert (usage.input_tokens, usage.output_tokens) == expected
+    assert usage.latency_ms is not None
+
+
 @pytest.mark.asyncio
 async def test_chat_gateway_round_trips_tool_calling_message() -> None:
     requests: list[dict] = []

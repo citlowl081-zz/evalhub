@@ -41,8 +41,8 @@ export function TraceRecordView({ record }: { record: JsonRecord }) {
           <span className={text(record.status) === "ERROR" ? "trace-status bad" : "trace-status"}>
             {STATUS_LABEL[text(record.status)] || text(record.status) || "未知"}
           </span>
-          <span className="trace-time">{formatDuration(latency)}</span>
-          <span className="trace-time">观测 {text(record.observationCount) || "0"}</span>
+          <span className="trace-time">延迟 {formatDuration(latency)}</span>
+          <span className="trace-time">观测 {text(record.observationCount) || "未采集"}</span>
           <TokenMetric label="输入 Token" value={record.inputTokens} />
           <TokenMetric label="输出 Token" value={record.outputTokens} />
         </div>

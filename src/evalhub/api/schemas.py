@@ -47,6 +47,24 @@ class DatasetCreateResponse(StrictModel):
     name: str
 
 
+class DatasetUpdateRequest(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: str | None = Field(default=None, min_length=1, max_length=32)
+    description: str | None = None
+
+
+class DatasetCaseUpdateRequest(StrictModel):
+    query: str | None = None
+    fields: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class DatasetCaseCreateRequest(StrictModel):
+    caseKey: str = Field(min_length=1, max_length=200)
+    caseType: Literal["RAG", "AGENT", "LLM"] = "LLM"
+    query: str = Field(min_length=1)
+    fields: dict[str, str] = Field(default_factory=dict)
+
+
 class PublishResponse(StrictModel):
     status: str = "PUBLISHED"
     versionId: str
@@ -82,6 +100,26 @@ class BenchmarkVersionRequest(StrictModel):
 class ModelProviderCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=200)
     purpose: str
+    caseType: Literal["RAG", "LLM", "AGENT"] | None = None
+
+
+class ModelProviderUpdateRequest(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    caseType: Literal["RAG", "LLM", "AGENT"] | None = None
+
+
+class EvaluationStandardRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=200)
+    caseType: Literal["RAG", "LLM", "AGENT"]
+    promptTemplate: str
+    standard: str = Field(min_length=1, max_length=4000)
+
+
+class EvaluationStandardUpdateRequest(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    caseType: Literal["RAG", "LLM", "AGENT"] | None = None
+    promptTemplate: str | None = None
+    standard: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 class ModelProviderVersionRequest(StrictModel):
@@ -114,7 +152,8 @@ class RunCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=200)
     experimentName: str | None = None
     experimentAllowedChanges: list[str] | None = None
-    benchmarkVersionId: str
+    datasetVersionId: str | None = None
+    benchmarkVersionId: str | None = None
     targetVersionId: str
     evaluatorVersionIds: list[str] | None = None
     judgeConfigVersionIds: list[str] | None = None
@@ -137,6 +176,11 @@ class RunCreateResponse(StrictModel):
 class RescoreRequest(StrictModel):
     executionResultId: str
     evaluatorVersionIds: list[str] = Field(min_length=1)
+    judgeConfigVersionId: str | None = None
+
+
+class JudgeScoreRequest(StrictModel):
+    standardId: str | None = None
 
 
 class RagCompatibilityRequest(StrictModel):
@@ -148,7 +192,7 @@ class RagCompatibilityRequest(StrictModel):
 
 
 class WorkspaceBootstrapRequest(StrictModel):
-    kind: Literal["rag", "agent"]
+    kind: Literal["rag", "rag_demo", "agent", "agent_demo"]
 
 
 class AgentCompatibilityRequest(StrictModel):

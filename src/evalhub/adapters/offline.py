@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from evalhub.domain.models import (
     ExecutionResult,
+    ExecutionStatus,
+    RetrievalObservation,
+    Span,
     TargetObservation,
+    Trace,
     content_hash,
 )
 from evalhub.protocols.core import TargetExecutionRequest, TargetRuntime
@@ -76,3 +81,49 @@ class OfflineExecutionAdapter:
             trace_collected=execution.trace_collected,
             environment_snapshot_collected=execution.environment_snapshot_collected,
         )
+
+
+RETRIEVAL_REPLAY = "retrieval-replay"
+
+
+def retrieval_replay(config: dict[str, Any]) -> OfflineResultAdapter:
+    """Only replay ranked observations, never a supplied score or generated answer."""
+
+    rows = config.get("observations")
+    if not isinstance(rows, dict) or not 1 <= len(rows) <= 30:
+        raise ValueError("Expected 1–30 retrieval captures")
+    observations = {}
+    for key, row in rows.items():
+        if not re.fullmatch("[0-9a-f]{64}", key) or not isinstance(row, dict) or "items" not in row:
+            raise ValueError("Missing input hash or ranked items")
+        retrieval = RetrievalObservation(items=row["items"], top_k=3)
+        if len(retrieval.items) > 5 or any(
+            not i.chunk_id or not i.document_id or not i.document_version or i.rank != n
+            for n, i in enumerate(retrieval.items, 1)
+        ):
+            raise ValueError("Invalid ranked items")
+        retrieval.items = retrieval.items[:3]
+        if (
+            not row.get("sourceTraceId")
+            or not isinstance(row.get("spans"), list)
+            or len(row["spans"]) != 1
+        ):
+            raise ValueError("Expected a single retrieval span with source trace ID")
+        span = Span.model_validate(row["spans"][0])
+        if (
+            span.span_type != "RETRIEVER"
+            or span.parent_span_id
+            or not span.ended_at
+            or "started_at" not in span.model_fields_set
+            or span.status != "OK"
+        ):
+            raise ValueError("Expected a completed retrieval span")
+        # Source span IDs are globally unique primary keys; allocate new IDs on replay.
+        trace = Trace(
+            spans=[Span(**span.model_dump(by_alias=False, exclude={"span_id"}))],
+            external_trace_id=row["sourceTraceId"],
+        )
+        observations[key] = TargetObservation(
+            status=ExecutionStatus.SUCCEEDED, retrieval=retrieval, trace=trace, trace_collected=True
+        )
+    return OfflineResultAdapter(observations)

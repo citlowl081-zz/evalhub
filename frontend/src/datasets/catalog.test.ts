@@ -1,16 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { categoryOf, fileDecision, groupDatasets, kindForCategory, parseFormatList } from "./catalog";
+import { categoryOf, datasetLane, fileDecision, folderShape, groupDatasets, kindForCategory, parseFormatList } from "./catalog";
 
 describe("dataset catalog", () => {
   it("groups datasets by category and keeps preset order", () => {
     const groups = groupDatasets([
-      { id: "1", name: "自定义问答", kind: "海关问答", description: "" },
-      { id: "2", name: "候选", kind: "CANDIDATE", description: "" },
-      { id: "3", name: "黄金", kind: "黄金集", description: "" },
-      { id: "4", name: "空类别", kind: "  ", description: "" },
+      { id: "1", name: "自定义问答", kind: "海关问答", description: "", caseCount: 0 },
+      { id: "2", name: "候选", kind: "CANDIDATE", description: "", caseCount: 0 },
+      { id: "3", name: "黄金", kind: "黄金集", description: "", caseCount: 0 },
+      { id: "4", name: "空类别", kind: "  ", description: "", caseCount: 0 },
     ]);
     expect(groups.map((group) => group.label)).toEqual(["黄金集", "候选集", "海关问答", "未分类"]);
     expect(groups[0]?.datasets.map((item) => item.name)).toEqual(["黄金"]);
+  });
+
+  it("reads RAG, Agent and LLM as the dataset lane", () => {
+    expect(datasetLane(" rag ")).toBe("RAG");
+    expect(datasetLane("Agent")).toBe("AGENT");
+    expect(datasetLane("通用 LLM")).toBe("LLM");
+    expect(datasetLane("候选集")).toBeNull();
+    expect(categoryOf("AGENT").label).toBe("Agent");
   });
 
   it("stores a known category as its kind code", () => {
@@ -28,5 +36,17 @@ describe("dataset catalog", () => {
       reason: "平台目前只解析 JSON、JSONL、CSV，以及包含用例的 ZIP 或文件夹",
     });
     expect(fileDecision("customs.zip", ["zip"])).toEqual({ ok: true, extension: "zip" });
+  });
+
+  it("names the files inside a folder", () => {
+    expect(folderShape(["notes.pdf", "a.csv", "nested/b.json"])).toEqual({
+      label: "JSON、CSV，另有 PDF 附件",
+      parseable: true,
+    });
+    expect(folderShape(["ny-terminal/case.json", "ny-terminal/report.pdf"])).toEqual({
+      label: "海关用例（case.json 和 PDF）",
+      parseable: true,
+    });
+    expect(folderShape(["readme.txt"]).parseable).toBe(false);
   });
 });

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
+from evalhub.aggregators.default import DefaultAggregator
+from evalhub.application.agent_stability import build_stability_from_records
 from evalhub.application.trace_records import (
     matches_trace_query,
     trace_record_detail,
@@ -9,15 +13,21 @@ from evalhub.application.trace_records import (
 )
 from evalhub.domain.models import (
     ChatMessage,
+    EvaluationRun,
     ExecutionResult,
     ExecutionStatus,
     LLMCallRecord,
+    MetricStatus,
+    RunSummary,
     Span,
     TargetInput,
     ToolCallRecord,
     Trace,
+    Trial,
+    TrialStatus,
     Usage,
 )
+from evalhub.evaluators.common import LatencyEvaluator, TokenUsageEvaluator, ToolCallCountEvaluator
 
 
 def _execution(**updates: object) -> ExecutionResult:
@@ -72,6 +82,95 @@ def test_summary_uses_root_span_and_keeps_missing_tokens_empty() -> None:
     assert summary["cost"] is None
     assert matches_trace_query(summary, "保温杯")
     assert not matches_trace_query(summary, "不存在")
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_telemetry_only_counts_observed_values(mixed: bool) -> None:
+    rows = [_execution(), _execution(tool_calls_collected=False)]
+    if mixed:
+        rows.extend(
+            [
+                _execution(tool_calls_collected=True, usage=Usage(input_tokens=0, latency_ms=0)),
+                _execution(
+                    tool_calls_collected=True,
+                    tool_calls=[
+                        ToolCallRecord(sequence_no=i, tool_name="lookup") for i in range(2)
+                    ],
+                    usage=Usage(output_tokens=5, latency_ms=20),
+                ),
+            ]
+        )
+    rows = [
+        ExecutionResult.model_validate(
+            {**row.model_dump(), "contentSha256": "", "status": "TARGET_FAILED"}
+        )
+        for row in rows
+    ]
+    rows = [ExecutionResult.model_validate_json(row.model_dump_json()) for row in rows]
+    trials = [
+        Trial(
+            run_id="r",
+            case_key="c",
+            seed=i,
+            trial_index=i,
+            status=TrialStatus.TARGET_FAILED,
+            execution_result_id=row.id,
+        )
+        for i, row in enumerate(rows)
+    ]
+    records = dict(trials=trials, executions=rows, batches=[], results=[])
+    report = build_stability_from_records(**records, k=2)
+    case = report.cases[0]
+    assert report.valid_trials == len(rows)
+    assert case.pass_at_k == case.pass_hat_k == 0
+    assert case.tool_call_count_distribution == ({"0": 1, "2": 1} if mixed else {})
+    assert case.input_token_distribution == ({"0": 1} if mixed else {})
+    assert case.output_token_distribution == ({"5": 1} if mixed else {})
+    assert case.latency_ms_distribution == ({"0": 1, "20": 1} if mixed else {})
+    summary = DefaultAggregator().aggregate(run=EvaluationRun.model_construct(id="r"), **records)
+    assert summary.total_input_tokens == (0 if mixed else None)
+    assert summary.total_output_tokens == (5 if mixed else None)
+    assert summary.average_target_latency_ms == (10 if mixed else None)
+    assert summary.p95_target_latency_ms == (20 if mixed else None)
+    summary.stability = report
+    legacy = summary.model_dump(mode="json")
+    legacy.pop("telemetryVersion")
+    legacy["totalInputTokens"] = 0
+    old = RunSummary.from_storage(legacy)
+    assert old.total_input_tokens is None
+    assert old.stability.cases[0].tool_call_count_distribution == ({"2": 1} if mixed else {})
+    assert RunSummary.from_storage(summary.model_dump(mode="json")) == summary
+
+
+def test_trace_partial_llm_fallback_is_consistent_with_agent_view() -> None:
+    from evalhub.application.agent_observability import build_agent_trace_view
+
+    row = _execution(usage=Usage(input_tokens=0), llm_calls=[
+        LLMCallRecord(sequence_no=0, model_id="test", usage=Usage(input_tokens=5, output_tokens=7)),
+        LLMCallRecord(sequence_no=1, model_id="test"),
+    ])
+    trace = trace_record_summary(row.trace, row, "r", "c", 0)
+    agent = build_agent_trace_view(row, [])["usage"]
+    assert trace["inputTokens"] == agent["inputTokens"] == 0
+    assert trace["outputTokens"] == agent["outputTokens"] == 7
+
+
+def test_trace_preserves_partial_zero_usage() -> None:
+    row = _execution(usage=Usage(input_tokens=0, latency_ms=0))
+    summary = trace_record_summary(row.trace, row, "r", "c", 0)
+    assert summary["inputTokens"] == summary["latencyMs"] == 0
+    assert summary["outputTokens"] is None
+
+
+@pytest.mark.asyncio
+async def test_missing_metrics_are_not_real_zeros() -> None:
+    zero = _execution(
+        usage=Usage(input_tokens=0, output_tokens=0, latency_ms=0), tool_calls_collected=True
+    )
+    for metric in (LatencyEvaluator(10), TokenUsageEvaluator(10), ToolCallCountEvaluator(1)):
+        missing = await metric.evaluate(None, _execution(usage=Usage(input_tokens=2)), None)
+        assert missing.status == MetricStatus.DATA_MISSING
+        assert (await metric.evaluate(None, zero, None)).status == MetricStatus.PASSED
 
 
 def test_detail_attaches_tool_io_and_redacts_secrets() -> None:

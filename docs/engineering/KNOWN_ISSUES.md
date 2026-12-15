@@ -22,8 +22,10 @@
 | KI-016 | Medium | Agent 候选集业务有效性 | 使用合成用例宣称公司黄金集 | 40 条全部标记 `UNREVIEWED_SYNTHETIC` | 人工验收 | 是 |
 | KI-017 | Low | Agent Trace 大对象 | 长轨迹/大工具结果写入 JSONB | 响应大小限制和 JSONB 小对象策略 | Phase 4 | 否 |
 | KI-018 | High | Target/Model 出站 Host 上界 | 全局 Allowlist 为空，项目配置任意公网 Host | `effective_allowed_hosts` 已改为失败关闭，READY_FOR_REVIEW | Phase 4 整改 F-01 | 是 |
-| KI-019 | High | Agent 稳定性数据真实性 | 未采集 Tool/Usage 被报告为 0 分布 | 整改时尊重 `*Collected` 标志 | Phase 4 整改 F-02 | 是 |
+| KI-019 | High | Agent 稳定性数据真实性 | 旧 HTTP 空工具记录有意按未知兼容，待复核 | P4-F02-FIX-01 补修完成，READY_FOR_REVIEW；已补适配器来源兼容及保留显式 false。见[复核记录](../reviews/2026-12-14-p4-f02-independent-review.md) | Phase 4 整改 F-02，待复核 | 是 |
 | KI-020 | Medium | Ragas 可选依赖错误分类 | Ragas 未安装时进入平台基础设施失败 | 整改为 Evaluator 错误或创建前拒绝 | Phase 4 整改 F-03 | 是 |
 | KI-021 | Medium | Phase Gate 覆盖不足 | 前端或镜像过期时 Gate 仍可 PASS | 整改增加前端、Web 和运行路由检查 | Phase 4 整改 F-04 | 是 |
 | KI-022 | Medium | Trace Explorer 层级失真 | 多层 Span 被压成一层 | 整改按父 Span 构建真实树 | Phase 4 整改 F-05 | 否 |
 | KI-023 | Low | 窄屏工作台导航 | 665px 视口导航占据首屏大部分高度 | 整改为折叠菜单或抽屉 | Phase 4 整改 | 否 |
+| KI-024 | Medium | 旧 `rag` 候选集与固定 BM25 语料不匹配 | 无法把全零结果解释为模型质量 | 保留未审核入口，主路径改为匹配语料的 `rag_demo`；候选集仍需业务审核与匹配 Target | Phase 4 | 否 |
+| KI-025 | Medium | 电气真实数据验证 | 已取得首批摘录，仅有本地 BM25 基线；同文来源未审核，Ragas ID 接口有弃用警告 | 待业务确认独立题目与等价来源，授权只读在线采集；禁止写库期间不做工作台回放，旧 Worker 未同步 | RAG-REAL-01 | 是 |

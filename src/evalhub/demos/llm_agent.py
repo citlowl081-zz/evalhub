@@ -164,7 +164,7 @@ class ToolCallingAgentAdapter:
             call_usage = response.get("usage")
             if not isinstance(call_usage, Usage):
                 call_usage = Usage.model_validate(call_usage or {})
-            total_usage = _add_usage(total_usage, call_usage)
+            total_usage = Usage.combine((total_usage, call_usage))
             tool_call_payloads = list(response.get("tool_calls") or [])
             content = response.get("content")
             call_id = f"llm-{len(llm_calls) + 1}"
@@ -451,7 +451,7 @@ class ToolCallingAgentAdapter:
         root_span.attributes["finishReason"] = finish_reason.value
         trace.status = "ERROR" if failed else "OK"
         duration_ms = int((time.monotonic() - started) * 1000)
-        usage = usage.model_copy(update={"latency_ms": max(usage.latency_ms, duration_ms)})
+        usage = usage.model_copy(update={"latency_ms": max(usage.latency_ms or 0, duration_ms)})
         if status is None:
             status = ExecutionStatus.PARTIAL if failed else ExecutionStatus.SUCCEEDED
         sequenced_calls = [
@@ -557,19 +557,7 @@ def _record_tool_error(
 
 
 def _total_tokens(usage: Usage) -> int:
-    return usage.input_tokens + usage.output_tokens
-
-
-def _add_usage(left: Usage, right: Usage) -> Usage:
-    cost = None
-    if left.cost is not None or right.cost is not None:
-        cost = (left.cost or 0.0) + (right.cost or 0.0)
-    return Usage(
-        input_tokens=left.input_tokens + right.input_tokens,
-        output_tokens=left.output_tokens + right.output_tokens,
-        cost=cost,
-        latency_ms=left.latency_ms + right.latency_ms,
-    )
+    return (usage.input_tokens or 0) + (usage.output_tokens or 0)
 
 
 def _target_failure(code: str, message: str) -> TargetObservation:

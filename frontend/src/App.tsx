@@ -1,3 +1,5 @@
+import { ElectricPage } from "./pages/ElectricPage";
+import { RagQuickRunPage } from "./pages/RagQuickRunPage";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./layout/AppShell";
 import { AccessPage } from "./pages/AccessPage";
@@ -6,10 +8,11 @@ import { DatasetsPage } from "./pages/DatasetsPage";
 import { EvaluatorsPage } from "./pages/EvaluatorsPage";
 import { ExperimentsPage } from "./pages/ExperimentsPage";
 import { ModelsPage } from "./pages/ModelsPage";
+import { StandardsPage } from "./pages/StandardsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
 import { ReportsPage } from "./pages/ReportsPage";
-import { RunCreatePage } from "./pages/RunCreatePage";
+import { RunCreateRedirect } from "./pages/RunCreatePage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
@@ -17,21 +20,10 @@ import { TracePage } from "./pages/TracePage";
 import { TraceRecordPage, TraceRecordsPage } from "./pages/TraceRecordsPage";
 import { useSession } from "./session";
 
-function ProjectCatalogRoute() {
-  const { session } = useSession();
-  if (!session) {
-    return <Navigate to="/login" replace />;
-  }
-  return <ProjectCatalogPage />;
-}
-
 function LoginGate() {
   const { session } = useSession();
-  if (session?.projectId) {
-    return <Navigate to="/" replace />;
-  }
   if (session) {
-    return <Navigate to="/projects" replace />;
+    return <Navigate to="/" replace />;
   }
   return <AccessPage />;
 }
@@ -42,7 +34,7 @@ function ProjectGate() {
     return <Navigate to="/login" replace />;
   }
   if (!session.projectId) {
-    return <Navigate to="/projects" replace />;
+    return <ProjectCatalogPage />;
   }
   return <AppShell />;
 }
@@ -50,10 +42,12 @@ function ProjectGate() {
 export function App() {
   return (
     <Routes>
+      <Route path="/electric-review" element={<ElectricPage />} />
       <Route path="/login" element={<LoginGate />} />
       <Route path="/access" element={<Navigate to="/login" replace />} />
-      <Route path="/projects" element={<ProjectCatalogRoute />} />
+      <Route path="/projects" element={<Navigate to="/" replace />} />
       <Route element={<ProjectGate />}>
+        <Route path="runs/new/rag" element={<RagQuickRunPage />} />
         <Route index element={<OverviewPage />} />
         <Route path="overview" element={<Navigate to="/" replace />} />
         <Route path="datasets" element={<DatasetsPage />} />
@@ -63,7 +57,8 @@ export function App() {
         <Route path="benchmarks" element={<BenchmarksPage />} />
         <Route path="evaluators" element={<EvaluatorsPage />} />
         <Route path="models" element={<ModelsPage />} />
-        <Route path="runs/new" element={<RunCreatePage />} />
+        <Route path="standards" element={<StandardsPage />} />
+        <Route path="runs/new" element={<RunCreateRedirect />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
         <Route path="reports" element={<ReportsPage />} />

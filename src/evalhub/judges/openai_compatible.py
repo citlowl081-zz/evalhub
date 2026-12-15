@@ -17,6 +17,13 @@ from evalhub.domain.models import (
 )
 from evalhub.protocols.core import EvaluationRuntime, SecretResolver
 
+_LOCAL_GENERATION_KEYS = {
+    "max_response_bytes",
+    "max_tokens",
+    "temperature",
+    "timeout_seconds",
+}
+
 
 class OpenAICompatibleJudgeProvider:
     name = "openai-compatible"
@@ -91,6 +98,10 @@ class OpenAICompatibleJudgeProvider:
             "temperature": generation_params.get("temperature", 0),
             "max_tokens": generation_params.get("max_tokens", 1024),
         }
+        for key, value in generation_params.items():
+            if key in _LOCAL_GENERATION_KEYS or key in body or value is None:
+                continue
+            body[key] = value
         if request.response_schema:
             body["response_format"] = {"type": "json_object"}
         client = self._client or httpx.AsyncClient(
@@ -216,10 +227,10 @@ class OpenAICompatibleJudgeProvider:
 
 
 def _extract_usage(payload: dict[str, Any]) -> Usage:
-    usage = payload.get("usage", {})
+    usage = payload.get("usage") or {}
     return Usage(
-        input_tokens=int(usage.get("prompt_tokens", 0) or 0),
-        output_tokens=int(usage.get("completion_tokens", 0) or 0),
+        input_tokens=usage.get("prompt_tokens"),
+        output_tokens=usage.get("completion_tokens"),
     )
 
 

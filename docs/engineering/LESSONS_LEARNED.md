@@ -2,6 +2,12 @@
 
 > 只记录可在代码、测试或历史文档中核实的长期问题。每条必须有根因和防复发规则。
 
+## LL-036 默认零与实测零不能混用
+
+- Phase 4 P4-F02：默认 0、`or 0`、按配置路径标记已采集，以及用正数判断存在性，分别制造虚假零和丢失真实零。序列化后无法靠字段是否出现恢复旧记录的意图。
+- 防复发：按字段保存 null；空列表需要采集证据；仅在有观测时计算统计量；旧格式保留原哈希验证规则。不要把 LLM 调用时长之和当目标延迟。兼容规则应结合旧记录来源，不可只依据缺失标志猜测；Runner 仅在标志为 None 时推断采集，不得覆盖采集方显式 false。
+- 回归：`test_telemetry_only_counts_observed_values`、`test_agent_telemetry_round_trip`、`test_execution_hash_remains_compatible_with_phase2_payload`、`test_legacy_http_empty_mapping_is_unknown_and_immutable`、`test_agent_repeated_trials_report_observed_stability`、`AgentTelemetry.test.tsx`。F-02 为 NEEDS FIX；P4-F02-FIX-01 状态 READY_FOR_REVIEW。
+
 ## LL-001 Claim 时误锁共享 Run 行
 
 - 发生阶段：Phase 1B。
@@ -356,3 +362,65 @@
 - 回归测试：`test_workspace_queries_keep_hidden_context_and_real_pagination`。
 - 防复发规则：一个列表响应只能有一处分页，并返回 total。
 - 当前状态：已解决。
+
+## LL-031 旧 Vite 代理到退役 API 导致登录 404
+
+- 发生阶段：Phase 4 工作台本地联调。
+- 问题描述：登录页对 `admin / admin` 返回 `Not Found`，但 Compose API 同一账号可以正常登录。
+- 触发条件：`5173` 上残留的 Vite 进程带有 `VITE_PROXY_TARGET=http://127.0.0.1:58010`，而 `58010` 是缺少登录路由的旧开发 API。
+- 根本原因：开发服务器生命周期长于其代理目标；页面源码和 API 进程不是同一轮启动，错误被前端统一显示成登录失败。
+- 修复措施：停止旧 Vite，确认 `58000` 的 `/api/v1/login` 成功，再用 `VITE_PROXY_TARGET=http://127.0.0.1:58000` 重启 `5173`。
+- 涉及文件：本地运行状态；前端登录逻辑无需修改。
+- 验证方式：`curl http://127.0.0.1:5173/api/v1/login` 返回管理员 token；浏览器实际登录并打开项目总览。
+- 防复发规则：重启前端前先核对 Vite 进程的实际 `VITE_PROXY_TARGET`，代理目标必须与当前 Compose API 端口一致。
+- 当前状态：已解决。
+
+## LL-032 数据依赖选择器缺少空状态且跨项目残留旧选择
+
+- 发生阶段：Phase 4 实验对比页。
+- 问题描述：当前项目没有评测任务时，两个 Run 下拉框为空但页面仍展示选择提示和大块空白；切换 Run 或项目后，旧批次的本地选择仍可能保留。
+- 触发条件：空项目打开实验对比，或选中 Run/Batch 后切换 Run 或右上角项目。
+- 根本原因：只处理了比较结果查询，没有处理 Run 列表的 loading/error/empty；依赖选择没有在输入变化时清空；页面本地状态未按项目隔离。
+- 修复措施：增加 Run 列表空状态和创建入口；左右 Run 互斥；Run 变化时清空对应 Batch；项目变化时按 `projectId` 重新挂载 Outlet。
+- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`、`frontend/src/styles.css`。
+- 回归测试：`frontend/src/pages/ExperimentsPage.test.tsx`。
+- 防复发规则：由远端数据驱动的控件必须显式建模 loading/error/empty；上游选择变化时清空依赖状态；项目切换必须隔离页面本地状态。
+- 当前状态：已解决。
+
+## LL-033 创建评测依赖下拉把未选状态显示成空白
+
+- 发生阶段：Phase 4 创建评测页。
+- 问题描述：Benchmark、Benchmark 版本、被测系统和被测系统版本在没有选择时都显示为空框；用户无法判断是尚未选择、正在加载、读取失败，还是项目没有数据。
+- 触发条件：首次进入创建评测页，或切换 Benchmark/Target 父项。
+- 根本原因：依赖选择组件没有 placeholder、loading/error/empty 状态；版本框在父项未选时仍可用；父项变化后没有清空旧版本值，隐藏 parent 字段还使用了不会更新的 initialValue。
+- 修复措施：补明确 placeholder 和 not-found 文案；父项未选时禁用版本框；父项变化时清空版本字段；读取失败和项目缺少资产时显示带跳转入口的 Alert；移除无效 hidden parent 字段。
+- 涉及文件：`frontend/src/pages/RunCreatePage.tsx`、`frontend/src/styles.css`。
+- 回归测试：`frontend/src/pages/RunCreatePage.test.tsx`。
+- 防复发规则：级联表单必须表达 loading/error/empty 和依赖先后关系；依赖变化必须清理下游值；未提交字段不能依赖只初始化一次的 hidden initialValue。
+- 当前状态：已解决。
+
+## LL-034 重复 Bootstrap 直接创建同名父资产触发唯一约束
+
+- 发生阶段：Phase 4 Agent Golden Path Bootstrap。
+- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，直接插入同名 Dataset 触发 `datasets_project_id_name_key` 唯一约束。
+- 触发条件：同一项目重复执行 Workspace Bootstrap。
+- 根本原因：Bootstrap 只考虑了“每次创建新资产”，没有区分父资产名称唯一与冻结版本可追加。
+- 修复措施：Bootstrap 先按名称复用 Dataset/Target/Benchmark 父资产，再创建新的 DatasetVersion/TargetVersion/BenchmarkVersion；旧冻结版本保持不变。
+- 涉及文件：`src/evalhub/services/evalhub.py`。
+- 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
+- 防复发规则：可重复触发的资产引导必须明确父资产复用规则；重复操作只能追加新版本或返回既有冻结快照，不得覆盖旧版本或触发父表唯一约束。
+- 当前状态：已解决。
+
+## LL-035 RAG 示例必须同时验证语料、证据版本和评分输入
+
+- 原因：独立维护的候选集和固定 BM25 语料不共享证据，只有执行成功不足以证明评测有效。
+- 修复：从同一语料构造定位信息与参考答案，仅把问题传给 Target；基线与可选 Ragas 分开冻结。
+- 回归：`test_rag_demo_matches_advanced_corpus`、`test_rag_quick_assets_and_compatibility` 和 `test_mock_judge_matches_native_prompts`。真实 Worker 验证 8 条中 7 条命中，错误注入未污染确定性指标。
+
+### 2026-12-15 · 检索快照回放
+
+原 Trace/Span 主键不能作为第二次写入的主键。保留源 Trace 的关联，生成新的回放主键，并用相同快照连续提交两次验证 PostgreSQL。区分采集 K 和回放评分 K，不能将回放耗时解释为在线延迟。
+
+### 2026-12-15 电气检索：严格来源与内容分开核对
+
+相同文字可能来自不同版本、不同文件。同分排序使副本排在前面时，保留来源排名和逐字匹配排名，不自动认定等价。候选题来自索引本身时，不能把命中率外推为线上业务准确率。

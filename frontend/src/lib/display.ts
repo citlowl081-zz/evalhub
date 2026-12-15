@@ -38,6 +38,7 @@ export function formatOptional(value: unknown): string {
 export const EXECUTION_CLASS_LABEL: Record<string, string> = {
   DETERMINISTIC_TEST_DOUBLE: "确定性测试替身",
   EXTERNAL_UNVALIDATED: "外部调用，真实模型未验收",
+  OFFLINE_REPLAY: "检索快照离线回放，不调用在线问答",
   LIBRARY_ONLY: "库实现，Worker 未接入",
   UNKNOWN: "来源未知",
 };

@@ -13,6 +13,17 @@ describe("api client", () => {
     );
   });
 
+  it("includes the rejected field when validation fails", () => {
+    const error = errorFromResponse(new Response(null, { status: 422 }), {
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "request validation failed",
+        details: [{ loc: ["body", "ragMode"], msg: "Extra inputs are not permitted" }],
+      },
+    });
+    expect(error.message).toContain("多传了接口不接受的字段 ragMode");
+  });
+
   it("reads the platform error envelope", () => {
     const error = errorFromResponse(new Response(null, { status: 403, statusText: "Forbidden" }), {
       error: { code: "PROJECT_MISMATCH", message: "project token mismatch", requestId: "req-1" },

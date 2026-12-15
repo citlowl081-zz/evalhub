@@ -138,3 +138,39 @@ async def test_actual_ragas_faithfulness_execution() -> None:
 
     assert result.status.value == "PASSED"
     assert result.score.value.numeric == 1.0
+
+
+@pytest.mark.parametrize("name", ["context_precision", "context_recall", "faithfulness"])
+@pytest.mark.asyncio
+async def test_mock_judge_matches_native_prompts(name):
+    import json
+
+    from evalhub.domain.models import JudgeResponse
+    from evalhub.evaluators.ragas_adapter import _build_platform_judge_llm
+    from scripts.mock_openai_server import mock_content
+
+    class MockJudge:
+        async def invoke(self, request, runtime):
+            content = mock_content(request.prompt, request.model)
+            return JudgeResponse(status="PARSED", parsed=json.loads(content), raw_text=content)
+
+    llm = _build_platform_judge_llm(
+        judge_provider=MockJudge(), model="mock-ragas", timeout_seconds=5
+    )
+    version = EvaluatorVersion(name="ragas_" + name, applies_to={CaseType.RAG})
+    adapter = RagasEvaluatorAdapter(version=version, runtime=RagasRuntime(llm=llm))
+    case = TestCase(
+        case_key="example",
+        case_type=CaseType.RAG,
+        target_input=TargetInput(query="退款期限？"),
+        evaluation_context=EvaluationContext(expected=RagExpected(answer="30 天")),
+    )
+    execution = ExecutionResult(
+        attempt_id="one",
+        status=ExecutionStatus.SUCCEEDED,
+        target_input=case.target_input,
+        output={"answer": "30 天"},
+        retrieval=RetrievalObservation(items=[], top_k=1, actual_generation_contexts=["30 天"]),
+    )
+    result = await adapter.evaluate(case, execution, EvaluationRuntime())
+    assert result.score.value.numeric is not None, result.error

@@ -13,6 +13,24 @@ export const TASK_TYPES = [
   { value: "LLM", label: "通用 LLM" },
 ] as const;
 
+export type DatasetLane = (typeof TASK_TYPES)[number]["value"];
+
+export const DATASET_LANES: { kind: DatasetLane; label: string; summary: string }[] = [
+  { kind: "RAG", label: "RAG", summary: "检索增强的问答数据。" },
+  { kind: "AGENT", label: "Agent", summary: "需要工具或终态的任务数据。" },
+  { kind: "LLM", label: "通用 LLM", summary: "直接问答，不依赖检索或工具。" },
+];
+
+export function datasetLane(kind: string): DatasetLane | null {
+  const trimmed = kind.trim();
+  const upper = trimmed.toUpperCase();
+  if (upper === "RAG" || upper === "AGENT" || upper === "LLM") {
+    return upper;
+  }
+  const byLabel = DATASET_LANES.find((item) => item.label === trimmed);
+  return byLabel?.kind ?? null;
+}
+
 export const PARSEABLE_FORMATS = ["json", "jsonl", "csv", "zip"] as const;
 
 export type DatasetListItem = {
@@ -20,7 +38,30 @@ export type DatasetListItem = {
   name: string;
   kind: string;
   description: string;
+  caseCount: number;
+  dataType?: string;
 };
+
+export function folderShape(names: string[]): { label: string; parseable: boolean } {
+  const files = names.map((name) => name.replace(/\\/g, "/").toLowerCase()).filter((name) => name && !name.endsWith("/"));
+  if (files.some((name) => name === "manifest.json" || name.endsWith("/manifest.json"))) {
+    return { label: "海关用例（manifest.json）", parseable: true };
+  }
+  if (files.some((name) => name === "case.json" || name.endsWith("/case.json"))) {
+    const pdf = files.some((name) => name.endsWith(".pdf"));
+    return { label: pdf ? "海关用例（case.json 和 PDF）" : "海关用例（case.json）", parseable: true };
+  }
+  const kinds = [
+    files.some((name) => name.endsWith(".json")) ? "JSON" : "",
+    files.some((name) => name.endsWith(".jsonl")) ? "JSONL" : "",
+    files.some((name) => name.endsWith(".csv")) ? "CSV" : "",
+  ].filter(Boolean);
+  if (kinds.length === 0) {
+    return { label: "没有可解析的 JSON、JSONL 或 CSV", parseable: false };
+  }
+  const pdf = files.some((name) => name.endsWith(".pdf"));
+  return { label: `${kinds.join("、")}${pdf ? "，另有 PDF 附件" : ""}`, parseable: true };
+}
 
 export type DatasetGroup = {
   key: string;
@@ -29,6 +70,10 @@ export type DatasetGroup = {
 };
 
 export function categoryOf(kind: string): { key: string; label: string } {
+  const lane = datasetLane(kind);
+  if (lane) {
+    return { key: lane, label: DATASET_LANES.find((item) => item.kind === lane)?.label ?? lane };
+  }
   const trimmed = kind.trim();
   const preset = DATASET_CATEGORIES.find(
     (item) => item.kind === trimmed.toUpperCase() || item.label === trimmed,
@@ -100,7 +145,7 @@ export function fileDecision(
     return { ok: false, reason: "文件需要带扩展名" };
   }
   if (!formats.includes(extension)) {
-    return { ok: false, reason: `当前卡片只接收 ${formats.join("、")}` };
+    return { ok: false, reason: `当前只接收 ${formats.join("、")}` };
   }
   if (!PARSEABLE_FORMATS.includes(extension as (typeof PARSEABLE_FORMATS)[number])) {
     return { ok: false, reason: "平台目前只解析 JSON、JSONL、CSV，以及包含用例的 ZIP 或文件夹" };

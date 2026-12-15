@@ -125,16 +125,7 @@ def _build_platform_judge_llm(
                 ),
                 EvaluationRuntime(timeout_seconds=timeout_seconds),
             )
-            self.usage = Usage(
-                input_tokens=self.usage.input_tokens + response.usage.input_tokens,
-                output_tokens=self.usage.output_tokens + response.usage.output_tokens,
-                cost=(
-                    (self.usage.cost or 0.0) + (response.usage.cost or 0.0)
-                    if self.usage.cost is not None or response.usage.cost is not None
-                    else None
-                ),
-                latency_ms=self.usage.latency_ms + response.usage.latency_ms,
-            )
+            self.usage = Usage.combine((self.usage, response.usage))
             if response.status != "PARSED" or response.parsed is None:
                 error = response.error
                 raise RagasJudgeError(

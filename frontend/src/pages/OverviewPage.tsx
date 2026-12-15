@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
+import { PlayCircleOutlined } from "@ant-design/icons";
 import { Button } from "antd";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { CapabilityCharts } from "../components/CapabilityCharts";
 import { categoryOf } from "../datasets/catalog";
 import { EVALUATION_FLOWS, flowById, readTaskFlowId } from "../flows/evaluationFlows";
-import { asRecord, text } from "../lib/display";
+import { asRecord, errorPresentation, idempotencyKey, text } from "../lib/display";
 import { useSession } from "../session";
 
 const SAMPLE_PREVIEWS = [
@@ -31,11 +33,39 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const [goldenPathBusy, setGoldenPathBusy] = useState(false);
+  const [goldenPathError, setGoldenPathError] = useState<string | null>(null);
+  const goldenPathLock = useRef(false);
+  const activeProjectId = useRef(projectId);
+  const mounted = useRef(true);
+  const pendingGoldenPath = useRef<{
+    benchmarkVersionId: string;
+    targetVersionId: string;
+    idempotencyKey: string;
+  } | null>(null);
+  activeProjectId.current = projectId;
+  useEffect(() => {
+    goldenPathLock.current = false;
+    pendingGoldenPath.current = null;
+    setGoldenPathBusy(false);
+    setGoldenPathError(null);
+  }, [projectId]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
   });
+  const runs = useQuery({
+    queryKey: ["overview-runs", projectId],
+    queryFn: ({ signal }) => api.listRuns(token, projectId, { page: 1, pageSize: 1 }, signal),
+  });
   const flow = flowById(EVALUATION_FLOWS, readTaskFlowId());
+  const showGoldenPath = runs.isSuccess && runs.data.pagination.total === 0;
   const live = (datasets.data?.data ?? []).slice(0, 3);
   const liveKey = live.map((row) => text(row.id)).join(",");
   const details = useQuery({
@@ -65,6 +95,97 @@ export function OverviewPage() {
             {session?.category || "未分类"} / {session?.projectName}
           </p>
         </div>
+        <Button type="primary" size="large" onClick={() => navigate("/runs/new/rag")}>RAG 快速评测</Button>
+        {showGoldenPath ? (
+          <div className="golden-path-entry" aria-busy={goldenPathBusy}>
+            <Button
+              type="default"
+              size="large"
+              icon={<PlayCircleOutlined />}
+              loading={goldenPathBusy}
+              disabled={goldenPathBusy}
+              onClick={async () => {
+                if (goldenPathLock.current) {
+                  return;
+                }
+                const requestProjectId = projectId;
+                const currentProject = () =>
+                  mounted.current && activeProjectId.current === requestProjectId;
+                goldenPathLock.current = true;
+                setGoldenPathBusy(true);
+                setGoldenPathError(null);
+                try {
+                  let pending = pendingGoldenPath.current;
+                  if (!pending) {
+                    const bootstrap = await api.bootstrap(token, projectId, "agent_demo");
+                    const benchmarkVersionId = text(bootstrap.benchmarkVersionId);
+                    const targetVersionId = text(bootstrap.targetVersionId);
+                    if (!benchmarkVersionId || !targetVersionId) {
+                      throw new Error("确定性 Agent 示例缺少冻结版本标识");
+                    }
+                    if (!currentProject()) {
+                      return;
+                    }
+                    pending = {
+                      benchmarkVersionId,
+                      targetVersionId,
+                      idempotencyKey: idempotencyKey(),
+                    };
+                    pendingGoldenPath.current = pending;
+                  }
+                  if (!currentProject()) {
+                    return;
+                  }
+                  const created = await api.createRun(
+                    token,
+                    projectId,
+                    {
+                      name: "确定性 Agent Golden Path",
+                      benchmarkVersionId: pending.benchmarkVersionId,
+                      targetVersionId: pending.targetVersionId,
+                      maxConcurrency: 2,
+                      timeoutSeconds: 30,
+                      maxAttempts: 1,
+                      evaluatorMaxAttempts: 1,
+                      seed: 42,
+                    },
+                    pending.idempotencyKey,
+                  );
+                  if (!currentProject()) {
+                    return;
+                  }
+                  pendingGoldenPath.current = null;
+                  navigate(`/runs/${text(created.id)}?tab=agent`);
+                } catch (caught) {
+                  if (!currentProject()) {
+                    return;
+                  }
+                  const presentation = errorPresentation(caught);
+                  setGoldenPathError(
+                    presentation.title === "请求失败"
+                      ? presentation.detail
+                      : `${presentation.title}：${presentation.detail}`,
+                  );
+                } finally {
+                  if (currentProject()) {
+                    goldenPathLock.current = false;
+                    setGoldenPathBusy(false);
+                  }
+                }
+              }}
+            >
+              运行确定性 Agent 示例
+            </Button>
+            <span className="golden-path-note">
+              DEMO / DETERMINISTIC_TEST_DOUBLE · 非真实模型 · 非公司黄金集
+            </span>
+            {goldenPathError ? (
+              <span className="golden-path-error" role="alert">
+                {goldenPathError}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="overview-board">
         <section className="panel overview-panel">
