@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import NAMESPACE_URL, uuid5
 
+from evalhub.adapters.customs import CustomsGatewayAdapter
 from evalhub.adapters.http import (
     ConfigurableHTTPAdapter,
     EndpointPolicy,
@@ -529,21 +530,22 @@ def create_worker_runner(
     *,
     worker_id: str,
     app_settings: Settings = settings,
+    judge_config_version_ids: list[str] | None = None,
+    extra_evaluator_version_ids: list[str] | None = None,
 ) -> EvaluationRunner:
     run = repository.get_run(run_id)
+    judge_ids = judge_config_version_ids or run.spec.judge_config_version_ids
+    evaluator_ids = list(
+        dict.fromkeys([*run.spec.evaluator_version_ids, *(extra_evaluator_version_ids or [])])
+    )
     target_version = repository.get_target(run.spec.target_version_id)
     secret_resolver = EnvSecretResolver()
-    evaluator_versions = [
-        repository.get_evaluator(evaluator_id) for evaluator_id in run.spec.evaluator_version_ids
-    ]
-    judge_config = (
-        repository.get_judge_config(run.spec.judge_config_version_ids[0])
-        if run.spec.judge_config_version_ids
-        else None
-    )
+    evaluator_versions = [repository.get_evaluator(evaluator_id) for evaluator_id in evaluator_ids]
+    judge_config = repository.get_judge_config(judge_ids[0]) if judge_ids else None
     ragas_runtime = _create_ragas_runtime(
         repository,
-        run,
+        evaluator_ids,
+        judge_ids,
         target_version,
         secret_resolver,
         app_settings,
@@ -647,10 +649,30 @@ def create_worker_runner(
             )
             for version in evaluator_versions
         ]
+    elif target_version.adapter_name == "customs-gateway":
+        allowed_hosts = effective_allowed_hosts(
+            target_version.adapter_config.get("allowed_hosts", []),
+            app_settings.allowed_target_hosts,
+        )
+        adapter = CustomsGatewayAdapter(
+            policy=EndpointPolicy(
+                allowed_hosts=allowed_hosts,
+                allow_private_networks=app_settings.allow_private_targets,
+            ),
+            secret_resolver=secret_resolver,
+        )
+        evaluator_instances = [
+            evaluator_from_version(
+                version,
+                ragas_runtime=ragas_runtime,
+                judge_config=judge_config,
+            )
+            for version in evaluator_versions
+        ]
     else:
         raise ValueError(f"unsupported adapter {target_version.adapter_name!r}")
     evaluators = {item.version.id: item for item in evaluator_instances}
-    for evaluator_id in run.spec.evaluator_version_ids:
+    for evaluator_id in evaluator_ids:
         if evaluator_id not in evaluators:
             version = repository.get_evaluator(evaluator_id)
             evaluators[evaluator_id] = evaluator_from_version(
@@ -666,7 +688,7 @@ def create_worker_runner(
         aggregator=_aggregator(),
         judge_provider=_create_judge_provider(
             repository,
-            run,
+            judge_ids,
             app_settings,
             secret_resolver,
         ),
@@ -699,19 +721,18 @@ def _optional_model_component(
 
 def _create_ragas_runtime(
     repository: PostgresRepository,
-    run,
+    evaluator_ids: list[str],
+    judge_ids: list[str],
     target_version,
     secret_resolver: EnvSecretResolver,
     app_settings: Settings,
 ) -> RagasRuntime | None:
-    evaluators = [
-        repository.get_evaluator(evaluator_id) for evaluator_id in run.spec.evaluator_version_ids
-    ]
+    evaluators = [repository.get_evaluator(evaluator_id) for evaluator_id in evaluator_ids]
     if not any(item.name.startswith("ragas_") for item in evaluators):
         return None
-    if not run.spec.judge_config_version_ids:
+    if not judge_ids:
         return None
-    judge_config = repository.get_judge_config(run.spec.judge_config_version_ids[0])
+    judge_config = repository.get_judge_config(judge_ids[0])
     if not judge_config.provider_version_id:
         return None
     judge_provider = repository.get_model_provider_version(judge_config.provider_version_id)
@@ -719,7 +740,7 @@ def _create_ragas_runtime(
         raise ValueError("Ragas judge provider purpose must be JUDGE")
     platform_judge = _create_judge_provider(
         repository,
-        run,
+        judge_ids,
         app_settings,
         secret_resolver,
     )
@@ -748,13 +769,13 @@ def _create_ragas_runtime(
 
 def _create_judge_provider(
     repository: PostgresRepository,
-    run,
+    judge_ids: list[str],
     app_settings: Settings,
     secret_resolver: EnvSecretResolver,
 ) -> OpenAICompatibleJudgeProvider | None:
-    if not run.spec.judge_config_version_ids:
+    if not judge_ids:
         return None
-    judge_config = repository.get_judge_config(run.spec.judge_config_version_ids[0])
+    judge_config = repository.get_judge_config(judge_ids[0])
     default_generation_params: dict = {}
     policy = None
     policy_config = None

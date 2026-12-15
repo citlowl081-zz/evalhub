@@ -1,0 +1,250 @@
+export type MetricFamilyId = "RAG" | "AGENT" | "LLM" | "SHARED" | "UNCLASSIFIED";
+
+export type MetricKind = "检索" | "回答" | "终态" | "规则" | "工具" | "过程" | "评分" | "结构" | "未分类";
+
+export type MetricCopy = {
+  title: string;
+  kind: MetricKind;
+  summary: string;
+};
+
+export const METRIC_FAMILIES: { id: MetricFamilyId; label: string; detail: string }[] = [
+  { id: "RAG", label: "RAG", detail: "评检索结果，以及根据检索内容生成的回答。" },
+  { id: "AGENT", label: "Agent", detail: "评终态、规则、工具和步骤，不只看最后一段文字。" },
+  { id: "LLM", label: "通用 LLM", detail: "只评最终回答。" },
+  { id: "SHARED", label: "通用", detail: "RAG、Agent 和通用 LLM 都能用。" },
+  { id: "UNCLASSIFIED", label: "未分类", detail: "没有标明适用对象。" },
+];
+
+export const METRIC_COPY: Record<string, MetricCopy> = {
+  recall_at_k: {
+    title: "召回率",
+    kind: "检索",
+    summary: "前 K 条检索里，标准证据被找回了多少。",
+  },
+  precision_at_k: {
+    title: "精确率",
+    kind: "检索",
+    summary: "前 K 条检索里，有多少是相关证据。",
+  },
+  mrr: {
+    title: "首位命中",
+    kind: "检索",
+    summary: "第一条命中标准证据的位置有多靠前。",
+  },
+  ndcg_at_k: {
+    title: "排序质量",
+    kind: "检索",
+    summary: "相关证据是否排在更前面。",
+  },
+  citation_accuracy: {
+    title: "引用准确率",
+    kind: "回答",
+    summary: "回答里的引用有没有覆盖要求的来源。",
+  },
+  refusal_accuracy: {
+    title: "拒答准确率",
+    kind: "回答",
+    summary: "这条用例要求拒答时，回答有没有拒绝。",
+  },
+  ragas_context_precision: {
+    title: "上下文精确率",
+    kind: "检索",
+    summary: "送给生成模型的上下文里，有多少内容是有用的。",
+  },
+  ragas_context_recall: {
+    title: "上下文召回率",
+    kind: "检索",
+    summary: "标准答案需要的信息，有多少出现在上下文里。",
+  },
+  ragas_faithfulness: {
+    title: "忠实度",
+    kind: "回答",
+    summary: "回答里的说法能否从检索内容得到，有没有编造。",
+  },
+  ragas_answer_correctness: {
+    title: "答案正确性",
+    kind: "回答",
+    summary: "回答和标准答案有多接近。",
+  },
+  ragas_answer_relevancy: {
+    title: "答案相关性",
+    kind: "回答",
+    summary: "回答是否对着问题，而不是答非所问。",
+  },
+  task_completion: {
+    title: "任务完成",
+    kind: "终态",
+    summary: "对照预期终态和必须告知的内容，看任务有没有完成。没有完成检查时不算 0 分。",
+  },
+  environment_state: {
+    title: "环境终态",
+    kind: "终态",
+    summary: "环境快照里的业务状态是否和预期终态一致。没有终态要求时不适用。",
+  },
+  tool_selection: {
+    title: "工具选择",
+    kind: "工具",
+    summary: "实际调用的工具是否覆盖用例要求的工具。没有要求时不适用。",
+  },
+  tool_argument_correctness: {
+    title: "工具参数",
+    kind: "工具",
+    summary: "工具参数是否符合预期。没有调用时记为数据缺失，不当成满分。",
+  },
+  critical_rule_compliance: {
+    title: "关键规则",
+    kind: "规则",
+    summary: "有没有调用禁止的工具，或做出禁止的动作。没有禁令时不适用。",
+  },
+  mandatory_goal_coverage: {
+    title: "必要目标",
+    kind: "规则",
+    summary: "必须完成的目标是否都出现在回答、工具或步骤里。只看已采集到的内容。",
+  },
+  forbidden_action: {
+    title: "禁止动作",
+    kind: "规则",
+    summary: "已采集的回答、工具和步骤里，有没有出现明确禁止的动作。",
+  },
+  tool_execution_success_rate: {
+    title: "工具成功率",
+    kind: "工具",
+    summary: "工具调用里成功的比例。没有调用时不适用。",
+  },
+  invalid_tool_call_rate: {
+    title: "无效调用率",
+    kind: "工具",
+    summary: "参数不合法或调用无效的比例。没有调用时不适用。",
+  },
+  redundant_tool_call_count: {
+    title: "重复调用",
+    kind: "工具",
+    summary: "重复、没有必要的工具调用有多少次。",
+  },
+  step_count: {
+    title: "步骤数",
+    kind: "过程",
+    summary: "智能体实际走了多少步。没采集到步骤时不算 0 分。",
+  },
+  step_efficiency: {
+    title: "步骤效率",
+    kind: "过程",
+    summary: "步数和工具调用是否过长。",
+  },
+  recovery_success_rate: {
+    title: "恢复成功率",
+    kind: "过程",
+    summary: "工具出错之后有没有恢复。没有可恢复的失败时不适用。",
+  },
+  deepeval_task_completion: {
+    title: "任务完成（DeepEval）",
+    kind: "终态",
+    summary: "用 DeepEval 根据回答和轨迹判断任务是否完成。未安装时不代替上面的确定性指标。",
+  },
+  deepeval_tool_correctness: {
+    title: "工具正确性（DeepEval）",
+    kind: "工具",
+    summary: "用 DeepEval 核对调用的工具是否符合预期。",
+  },
+  deepeval_argument_correctness: {
+    title: "参数正确性（DeepEval）",
+    kind: "工具",
+    summary: "用 DeepEval 判断工具参数是否正确。",
+  },
+  deepeval_step_efficiency: {
+    title: "步骤效率（DeepEval）",
+    kind: "过程",
+    summary: "用 DeepEval 判断步骤是否过长。",
+  },
+  deepeval_g_eval: {
+    title: "标准评分（DeepEval）",
+    kind: "评分",
+    summary: "按提示词管理里的评分说明，用 DeepEval 给回答和步骤打分。",
+  },
+  rubric_judge: {
+    title: "评分模型",
+    kind: "评分",
+    summary: "把任务输入、标准答案和实际输出交给评分模型，按提示词管理里的标准打分。缺材料时不算 0 分。",
+  },
+  exact_match: {
+    title: "精确匹配",
+    kind: "结构",
+    summary: "实际输出是否和预期结果完全一致。",
+  },
+  json_schema: {
+    title: "JSON 结构",
+    kind: "结构",
+    summary: "实际输出是否符合约定的 JSON 结构。",
+  },
+};
+
+const COPY_ORDER = Object.keys(METRIC_COPY);
+
+export function metricFamily(appliesTo: readonly string[]): MetricFamilyId {
+  const lanes = (["RAG", "AGENT", "LLM"] as const).filter((lane) => appliesTo.includes(lane));
+  if (lanes.length === 1) {
+    return lanes[0];
+  }
+  if (lanes.length > 1) {
+    return "SHARED";
+  }
+  return "UNCLASSIFIED";
+}
+
+export function describeMetric(name: string): MetricCopy & { explained: boolean } {
+  const copy = METRIC_COPY[name];
+  if (!copy) {
+    return { title: name, kind: "未分类", summary: "还没有中文说明。", explained: false };
+  }
+  return { ...copy, explained: true };
+}
+
+export function metricSource(config: { implementation?: unknown } | null | undefined): string {
+  const implementation = String(config?.implementation ?? "");
+  if (implementation === "ragas") {
+    return "Ragas";
+  }
+  if (implementation === "deepeval") {
+    return "DeepEval";
+  }
+  if (implementation === "judge") {
+    return "评分模型";
+  }
+  return "内置";
+}
+
+export function metricNeeds(config: {
+  requiresLLM?: unknown;
+  requiresEmbedding?: unknown;
+  thirdPartyVersion?: unknown;
+} | null | undefined): string[] {
+  const needs: string[] = [];
+  if (config?.requiresLLM === true) {
+    needs.push("评分模型");
+  }
+  if (config?.requiresEmbedding === true) {
+    needs.push("向量模型");
+  }
+  const plugin = String(config?.thirdPartyVersion ?? "");
+  if (plugin) {
+    needs.push(`插件 ${plugin}`);
+  }
+  return needs;
+}
+
+export function groupMetrics<T extends { name: string; appliesTo: readonly string[] }>(
+  rows: T[],
+): { id: MetricFamilyId; label: string; detail: string; rows: T[] }[] {
+  return METRIC_FAMILIES.flatMap((family) => {
+    const matched = rows
+      .filter((row) => metricFamily(row.appliesTo) === family.id)
+      .sort((left, right) => metricOrder(left.name) - metricOrder(right.name) || left.name.localeCompare(right.name));
+    return matched.length ? [{ ...family, rows: matched }] : [];
+  });
+}
+
+function metricOrder(name: string): number {
+  const index = COPY_ORDER.indexOf(name);
+  return index === -1 ? COPY_ORDER.length : index;
+}

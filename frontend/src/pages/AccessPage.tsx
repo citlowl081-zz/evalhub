@@ -16,7 +16,7 @@ export function AccessPage() {
       <section className="gate-card">
         <div className="brand-mark">E</div>
         <h1>EvalHub</h1>
-        <p>使用用户名和密码进入。登录后先按分类选择项目，再查看项目里的会话记录。</p>
+        <p>使用用户名和密码进入。登录后直接打开默认项目，右上角可以切换。</p>
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
         <Form
           layout="vertical"
@@ -26,7 +26,7 @@ export function AccessPage() {
             try {
               const loggedIn = await api.login(values.username.trim(), values.password);
               enter({ username: loggedIn.username, token: loggedIn.token });
-              navigate("/projects");
+              navigate("/");
             } catch (caught) {
               const presentation = errorPresentation(caught);
               setError(presentation.detail || presentation.title);

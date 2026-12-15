@@ -1,3 +1,5 @@
+import { validationDetails } from "../flows/runModules";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -58,7 +60,9 @@ export function errorFromResponse(response: Response, payload: unknown): ApiErro
   const body = record(payload);
   const error = record(body?.error);
   const code = typeof error?.code === "string" ? error.code : `HTTP_${response.status}`;
-  const message = typeof error?.message === "string" ? error.message : response.statusText || "request failed";
+  const baseMessage = typeof error?.message === "string" ? error.message : response.statusText || "request failed";
+  const details = validationDetails(error?.details);
+  const message = details ? `${baseMessage}：${details}` : baseMessage;
   const requestId = typeof error?.requestId === "string" ? error.requestId : undefined;
   return new ApiError(message, response.status, code, requestId);
 }
@@ -154,6 +158,27 @@ export const api = {
     }),
   createDataset: (token: string, projectId: string, body: JsonRecord) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, "/datasets"), { token, body }),
+  updateDataset: (token: string, projectId: string, datasetId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>("PATCH", projectPath(projectId, `/datasets/${datasetId}`), { token, body }),
+  deleteDataset: (token: string, projectId: string, datasetId: string) =>
+    apiRequest<null>("DELETE", projectPath(projectId, `/datasets/${datasetId}`), { token }),
+  datasetStructure: (token: string, projectId: string, versionId: string, signal?: AbortSignal) =>
+    apiRequest<JsonRecord>("GET", projectPath(projectId, `/dataset-versions/${versionId}/structure`), {
+      token,
+      signal,
+    }),
+  updateCase: (token: string, projectId: string, versionId: string, caseId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>(
+      "PATCH",
+      projectPath(projectId, `/dataset-versions/${versionId}/cases/${caseId}`),
+      { token, body },
+    ),
+  deleteCase: (token: string, projectId: string, versionId: string, caseId: string) =>
+    apiRequest<null>(
+      "DELETE",
+      projectPath(projectId, `/dataset-versions/${versionId}/cases/${caseId}`),
+      { token },
+    ),
   importDataset: (token: string, projectId: string, datasetId: string, form: FormData) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, `/datasets/${datasetId}/versions/import`), {
       token,
@@ -168,6 +193,14 @@ export const api = {
       projectPath(projectId, `/datasets/${datasetId}/versions/${versionId}/publish`),
       { token },
     ),
+  unfreezeDataset: (token: string, projectId: string, datasetId: string, versionId: string) =>
+    apiRequest<JsonRecord>(
+      "POST",
+      projectPath(projectId, `/datasets/${datasetId}/versions/${versionId}/unfreeze`),
+      { token },
+    ),
+  addDatasetCase: (token: string, projectId: string, datasetId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, `/datasets/${datasetId}/cases`), { token, body }),
   getDatasetVersion: (token: string, projectId: string, versionId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/dataset-versions/${versionId}`), {
       token,
@@ -236,6 +269,23 @@ export const api = {
       token,
       body,
     }),
+  updateModelProvider: (token: string, projectId: string, providerId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>("PATCH", projectPath(projectId, `/model-providers/${providerId}`), { token, body }),
+  activateModelProvider: (token: string, projectId: string, providerId: string) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, `/model-providers/${providerId}/activation`), { token }),
+  deleteModelProvider: (token: string, projectId: string, providerId: string) =>
+    apiRequest<null>("DELETE", projectPath(projectId, `/model-providers/${providerId}`), { token }),
+  listEvaluationStandards: (token: string, projectId: string, signal?: AbortSignal) =>
+    apiRequest<JsonRecord[]>("GET", projectPath(projectId, "/evaluation-standards"), { token, signal }),
+  createEvaluationStandard: (token: string, projectId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, "/evaluation-standards"), { token, body }),
+  updateEvaluationStandard: (token: string, projectId: string, standardId: string, body: JsonRecord) =>
+    apiRequest<JsonRecord>("PATCH", projectPath(projectId, `/evaluation-standards/${standardId}`), {
+      token,
+      body,
+    }),
+  deleteEvaluationStandard: (token: string, projectId: string, standardId: string) =>
+    apiRequest<null>("DELETE", projectPath(projectId, `/evaluation-standards/${standardId}`), { token }),
   getModelProviderVersion: (token: string, projectId: string, versionId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/model-provider-versions/${versionId}`), {
       token,
@@ -282,6 +332,12 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     apiRequest<Page<JsonRecord>>("GET", projectPath(projectId, "/runs"), { token, signal, query }),
+  runBoard: (token: string, projectId: string, query: Query, signal?: AbortSignal) =>
+    apiRequest<Page<JsonRecord> & { laneCounts: Record<string, number>; statusCounts: Record<string, number> }>(
+      "GET",
+      projectPath(projectId, "/runs/board"),
+      { token, signal, query },
+    ),
   getRun: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}`), { token, signal }),
   progress: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
@@ -341,6 +397,17 @@ export const api = {
       token,
       body,
       idempotencyKey,
+    }),
+  judgeScoreRun: (token: string, projectId: string, runId: string, body: JsonRecord, idempotencyKey: string) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/judge-scores`), {
+      token,
+      body,
+      idempotencyKey,
+    }),
+  listJudgeScores: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
+    apiRequest<{ data: JsonRecord[] }>("GET", projectPath(projectId, `/runs/${runId}/judge-scores`), {
+      token,
+      signal,
     }),
   report: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/report`), { token, signal }),

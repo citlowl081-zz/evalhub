@@ -291,6 +291,7 @@ class EvaluationRunner:
         execution_result_id: str,
         evaluator_version_ids: list[str] | None = None,
         supersedes_batch_id: str | None = None,
+        judge_config_version_ids: list[str] | None = None,
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(run_id)
         execution = self.repository.get_execution(execution_result_id)
@@ -305,6 +306,7 @@ class EvaluationRunner:
             evaluator_version_ids=evaluator_version_ids,
             supersedes_batch_id=supersedes_batch_id,
             kind=EvaluationBatchKind.RESCORE,
+            judge_config_version_ids=judge_config_version_ids,
         )
 
     async def evaluate_existing_trial(
@@ -380,18 +382,20 @@ class EvaluationRunner:
         supersedes_batch_id: str | None = None,
         kind: EvaluationBatchKind = EvaluationBatchKind.MAIN,
         existing_batch: EvaluationBatch | None = None,
+        judge_config_version_ids: list[str] | None = None,
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(trial.run_id)
         benchmark = self.repository.get_benchmark(run.spec.benchmark_version_id)
         case = self._find_case(trial)
         selected_ids = list(dict.fromkeys(evaluator_version_ids or run.spec.evaluator_version_ids))
+        judge_ids = judge_config_version_ids or run.spec.judge_config_version_ids
         batch = existing_batch or EvaluationBatch(
             execution_result_id=execution.id,
             trial_id=trial.id,
             status=EvaluationBatchStatus.INCOMPLETE,
             kind=kind,
             evaluator_version_ids=selected_ids,
-            judge_config_version_ids=run.spec.judge_config_version_ids,
+            judge_config_version_ids=judge_ids,
             supersedes_batch_id=supersedes_batch_id,
         )
         if existing_batch is None:
@@ -423,7 +427,7 @@ class EvaluationRunner:
                         execution,
                         evaluator_id,
                         output,
-                        _judge_config_id_for_evaluator(evaluator, run),
+                        _judge_config_id_for_evaluator(evaluator, judge_ids),
                         None,
                     )
                 )
@@ -442,7 +446,7 @@ class EvaluationRunner:
                     execution,
                     evaluator_id,
                     output,
-                    _judge_config_id_for_evaluator(evaluator, run),
+                    _judge_config_id_for_evaluator(evaluator, judge_ids),
                     evaluation_attempt_id,
                 )
             )
@@ -684,14 +688,14 @@ def _apply_threshold_policy(
 
 def _judge_config_id_for_evaluator(
     evaluator: Evaluator,
-    run: EvaluationRun,
+    judge_config_version_ids: list[str],
 ) -> str | None:
     if (
         evaluator.name == "rubric_judge"
         or evaluator.name.startswith("ragas_")
         or evaluator.name.startswith("deepeval_")
     ):
-        return run.spec.judge_config_version_ids[0] if run.spec.judge_config_version_ids else None
+        return judge_config_version_ids[0] if judge_config_version_ids else None
     return evaluator.version.judge_config_version_id
 
 

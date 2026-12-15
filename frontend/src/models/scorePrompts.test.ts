@@ -20,6 +20,9 @@ describe("scoring prompt standards", () => {
   it("names a saved prompt when it matches a standard", () => {
     const rubric = SCORE_PROMPTS[0];
     expect(scorePromptLabel(rubric.template)).toBe("综合符合度");
+    expect(scorePromptLabel(SCORE_PROMPTS.find((item) => item.id === "customs")?.template ?? "")).toBe(
+      "海关可比分析",
+    );
     expect(scorePromptLabel("自定义\n{input}\n{expected}\n{output}")).toBe("自定义提示词");
   });
 });

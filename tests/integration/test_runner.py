@@ -287,6 +287,59 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
 
 
 @pytest.mark.asyncio
+async def test_rescore_with_a_judge_records_that_judge_without_rerunning_target() -> None:
+    from evalhub.domain.models import EvaluatorVersion
+
+    calls = 0
+
+    async def target_execution(input_value: TargetInput, runtime):
+        nonlocal calls
+        del input_value, runtime
+        calls += 1
+        return TargetObservation(status=ExecutionStatus.SUCCEEDED, output={"answer": "ok"})
+
+    class JudgeLike:
+        name = "rubric_judge"
+        version = EvaluatorVersion(name="rubric_judge", applies_to={CaseType.AGENT})
+
+        def applies_to(self, case) -> bool:
+            return True
+
+        async def evaluate(self, case, execution, runtime):
+            return numeric_score(metric_key=self.name, value=0.8, threshold=None, reason="ok")
+
+    case = TestCase(
+        case_key="customs",
+        case_type=CaseType.AGENT,
+        target_input=TargetInput(query="进口需要哪些单证"),
+        evaluation_context=EvaluationContext(),
+    )
+    repository, runner, run_id = build_runner(
+        cases=[case],
+        evaluators=[],
+        adapter=PythonFunctionAdapter(target_execution),
+    )
+    await runner.run(run_id)
+    judge = JudgeLike()
+    repository.save_evaluator(judge.version)
+    runner.evaluators[judge.version.id] = judge
+    trial = repository.list_trials(run_id)[0]
+
+    batch, results = await runner.rescore_execution(
+        run_id=run_id,
+        execution_result_id=trial.execution_result_id,
+        evaluator_version_ids=[judge.version.id],
+        judge_config_version_ids=["judge-qwen"],
+    )
+
+    assert calls == 1
+    assert batch.judge_config_version_ids == ["judge-qwen"]
+    assert results[0].judge_config_version_id == "judge-qwen"
+    assert results[0].score.normalized == 0.8
+    assert repository.get_run(run_id).spec.judge_config_version_ids == []
+
+
+@pytest.mark.asyncio
 async def test_generation_only_case_gold_context_injection_is_explicit() -> None:
     seen = []
 

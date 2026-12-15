@@ -13,6 +13,57 @@ from evalhub.domain.models import CaseType, EvaluationContext, TargetInput, Test
 
 BUNDLE_LIMIT_BYTES = 10 * 1024 * 1024
 MAX_BUNDLE_FILES = 100
+_STYLE_ORDER = ("json", "jsonl", "csv", "transfer-pricing-case")
+_STYLE_LABELS = {
+    "json": "JSON",
+    "jsonl": "JSONL",
+    "csv": "CSV",
+    "zip": "ZIP",
+    "transfer-pricing-case": "海关用例",
+}
+
+
+def describe_dataset_style(markers: list[str]) -> str:
+    seen: list[str] = []
+    for marker in markers:
+        key = _style_key(marker)
+        if key and key not in seen:
+            seen.append(key)
+    ordered = [item for item in _STYLE_ORDER if item in seen]
+    ordered.extend(item for item in seen if item not in ordered)
+    labels = [_STYLE_LABELS[item] for item in ordered]
+    return "、".join(labels) if labels else "未记录"
+
+
+def _style_key(marker: str) -> str:
+    key = marker.strip().lower().replace("\\", "/")
+    if key in _STYLE_LABELS:
+        return key
+    name = key.rsplit("/", 1)[-1]
+    if name in {"case.json", "manifest.json"}:
+        return "transfer-pricing-case"
+    if name.endswith(".jsonl"):
+        return "jsonl"
+    if name.endswith(".json"):
+        return "json"
+    if name.endswith(".csv"):
+        return "csv"
+    return ""
+
+
+def _stamp_source_format(cases: list[TestCase], filename: str) -> list[TestCase]:
+    style = _style_key(filename)
+    if not style or style == "transfer-pricing-case":
+        return cases
+    stamped: list[TestCase] = []
+    for case in cases:
+        if case.metadata.get("sourceFormat"):
+            stamped.append(case)
+            continue
+        stamped.append(
+            case.model_copy(update={"metadata": {**case.metadata, "sourceFormat": style}})
+        )
+    return stamped
 
 
 def parse_uploaded_dataset(
@@ -46,15 +97,22 @@ def parse_dataset_bundle(
         return [
             _case_from_file(key, indexed, case_type, require_attachment=True) for key in case_keys
         ]
-    documents = [
+    documents = sorted(
         (key, value)
         for key, value in indexed.items()
         if key.lower().endswith((".json", ".jsonl", ".csv"))
-    ]
-    if len(documents) == 1:
-        name, payload = documents[0]
-        return parse_text_dataset(name, payload, case_type)
-    raise ValueError("压缩包里没有 manifest.json、case.json 或 JSON/JSONL/CSV")
+    )
+    if not documents:
+        raise ValueError(
+            "没有可解析的 JSON、JSONL 或 CSV。PDF 等附件需要和 case.json 或 manifest.json 放在一起"
+        )
+    cases: list[TestCase] = []
+    for name, payload in documents:
+        try:
+            cases.extend(parse_text_dataset(name, payload, case_type))
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+    return cases
 
 
 def parse_text_dataset(
@@ -118,7 +176,7 @@ def parse_text_dataset(
                 metadata=_json_field(record.get("metadata_json")),
             )
         )
-    return cases
+    return _stamp_source_format(cases, filename)
 
 
 def read_zip_entries(content: bytes) -> list[tuple[str, bytes]]:
@@ -150,6 +208,7 @@ def transfer_case(
     *,
     require_attachment: bool,
     declared_report: str = "",
+    source_path: str = "",
 ) -> TestCase:
     raw_input = record.get("input")
     expected = record.get("expected")
@@ -183,6 +242,8 @@ def transfer_case(
     if blob is not None:
         tags.append("含审计报告")
     metadata: dict[str, Any] = {"sourceFormat": "transfer-pricing-case"}
+    if source_path:
+        metadata["sourcePath"] = source_path
     if scenario:
         metadata["scenario"] = scenario
     if fictional:
@@ -229,6 +290,7 @@ def _cases_from_manifest(
                 directory,
                 require_attachment=True,
                 declared_report=_join(base, report) if report else "",
+                source_path=case_path,
             )
         )
     return cases
@@ -251,6 +313,7 @@ def _case_from_file(
         indexed,
         directory,
         require_attachment=require_attachment,
+        source_path=key,
     )
 
 
@@ -340,6 +403,43 @@ def evaluation_field_names(context: Any) -> list[str]:
     return ["expected"]
 
 
+def build_dataset_structure(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    folders: dict[str, list[dict[str, Any]]] = {}
+    order: list[str] = []
+    for case in cases:
+        folder = _structure_folder(case)
+        if folder not in folders:
+            folders[folder] = []
+            order.append(folder)
+        folders[folder].append(_structure_case(case))
+    return [{"name": name, "path": name, "cases": folders[name]} for name in order]
+
+
+def apply_case_edit(
+    case: TestCase,
+    *,
+    query: str | None,
+    fields: dict[str, Any],
+) -> TestCase:
+    target = case.target_input.model_dump(mode="json")
+    if query is not None:
+        cleaned = query.strip()
+        if not cleaned and not target.get("messages"):
+            raise ValueError("查询文本不能为空")
+        target["query"] = cleaned
+    options = dict(target.get("options") or {})
+    for key, value in fields.items():
+        if key in {"auditReport", "contentBase64", "expected", "evaluationContext"}:
+            raise ValueError("附件和评测字段不能在结构里修改")
+        previous = options.get(key)
+        if isinstance(previous, (dict, list)):
+            raise ValueError(f"{key} 不是可直接修改的文本字段")
+        options[key] = _coerce_edited_value(previous, value)
+    if options or "options" in target:
+        target["options"] = options
+    return case.model_copy(update={"target_input": TargetInput.model_validate(target)})
+
+
 def present_target_input(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
@@ -355,6 +455,76 @@ def present_target_input(value: Any) -> Any:
         next_options["auditReport"] = next_report
     presented["options"] = next_options
     return presented
+
+
+def _structure_folder(case: dict[str, Any]) -> str:
+    metadata = case.get("metadata") if isinstance(case.get("metadata"), dict) else {}
+    source = str(metadata.get("sourcePath") or "").replace("\\", "/")
+    if "/" in source:
+        return source.rsplit("/", 1)[0]
+    return str(case.get("caseKey") or "未分组")
+
+
+def _structure_case(case: dict[str, Any]) -> dict[str, Any]:
+    presented = present_target_input(case.get("targetInput"))
+    target = presented if isinstance(presented, dict) else {}
+    options = target.get("options") if isinstance(target.get("options"), dict) else {}
+    report = options.get("auditReport") if isinstance(options.get("auditReport"), dict) else None
+    metadata = case.get("metadata") if isinstance(case.get("metadata"), dict) else {}
+    fields = []
+    for key, value in options.items():
+        if key == "auditReport":
+            continue
+        fields.append(
+            {
+                "name": key,
+                "value": _structure_value(value),
+                "editable": not isinstance(value, (dict, list)),
+            }
+        )
+    names = case.get("evaluationFieldNames")
+    return {
+        "id": case.get("id"),
+        "caseKey": case.get("caseKey"),
+        "caseType": case.get("caseType"),
+        "path": str(metadata.get("sourcePath") or case.get("caseKey") or ""),
+        "query": target.get("query") or "",
+        "fields": fields,
+        "attachment": (
+            {
+                "filename": str(report.get("filename") or "未命名文件"),
+                "attached": report.get("attached") is True or bool(report.get("sha256")),
+            }
+            if report
+            else None
+        ),
+        "evaluationFieldNames": [str(item) for item in names] if isinstance(names, list) else [],
+    }
+
+
+def _structure_value(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, (str, int, float, bool)):
+        return str(value)
+    if isinstance(value, list):
+        return "、".join(_structure_value(item) for item in value)
+    if isinstance(value, dict):
+        return f"{len(value)} 个字段"
+    return ""
+
+
+def _coerce_edited_value(previous: Any, value: Any) -> Any:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if isinstance(previous, bool):
+        return text.lower() in {"1", "true", "yes", "是"}
+    if isinstance(previous, int) and not isinstance(previous, bool) and text.lstrip("-").isdigit():
+        return int(text)
+    if isinstance(previous, float):
+        return float(text)
+    return text
 
 
 def _json_field(value: Any) -> dict[str, Any]:

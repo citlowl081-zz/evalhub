@@ -5,6 +5,9 @@ import zipfile
 import pytest
 
 from evalhub.application.dataset_files import (
+    apply_case_edit,
+    build_dataset_structure,
+    describe_dataset_style,
     evaluation_field_names,
     parse_dataset_bundle,
     present_target_input,
@@ -112,6 +115,96 @@ def test_case_listing_names_expected_fields_and_hides_pdf_bytes() -> None:
     assert presented["options"]["companyName"] == "澜桥"
 
 
+def test_folder_imports_every_csv_and_json_and_ignores_loose_pdfs() -> None:
+    cases = parse_dataset_bundle(
+        [
+            ("notes.pdf", b"%PDF"),
+            ("a.csv", "query,expected\n第一问,答案甲\n".encode()),
+            (
+                "nested/b.json",
+                json.dumps([{"id": "b", "query": "第二问", "expected": "答案乙"}]).encode(),
+            ),
+        ],
+        CaseType.LLM,
+    )
+
+    assert [case.case_key for case in cases] == ["0", "b"]
+    assert cases[0].target_input.query == "第一问"
+    assert cases[0].metadata["sourceFormat"] == "csv"
+    assert cases[1].metadata["sourceFormat"] == "json"
+    assert cases[1].evaluation_context.expected.answer == "答案乙"
+    assert describe_dataset_style(["csv", "nested/b.json", "notes.pdf"]) == "JSON、CSV"
+
+
 def test_bundle_rejects_paths_that_escape_the_archive() -> None:
     with pytest.raises(ValueError, match="escapes"):
         parse_dataset_bundle([("../secret.json", b"{}")], CaseType.RAG)
+
+
+def test_structure_groups_source_folders_without_gold_or_pdf_bytes() -> None:
+    cases = parse_dataset_file("customs.zip", _zip_bytes(), CaseType.AGENT)
+    case = cases[0]
+    structure = build_dataset_structure(
+        [
+            {
+                "id": case.id,
+                "caseKey": case.case_key,
+                "caseType": case.case_type.value,
+                "targetInput": case.target_input.model_dump(mode="json"),
+                "evaluationFieldNames": ["finance", "profile"],
+                "metadata": case.metadata,
+            }
+        ]
+    )
+
+    rendered = json.dumps(structure)
+    assert structure[0]["name"] == "datasets/lq-resin"
+    assert structure[0]["cases"][0]["path"].endswith("lq-resin/case.json")
+    assert structure[0]["cases"][0]["attachment"]["attached"] is True
+    assert "97520000" not in rendered
+    assert "contentBase64" not in rendered
+
+
+def test_case_edit_changes_text_fields_and_keeps_attachment_and_expected() -> None:
+    case = parse_dataset_file(
+        "case.json",
+        json.dumps(_case_payload()).encode(),
+        CaseType.AGENT,
+    )[0]
+    edited = apply_case_edit(
+        case,
+        query="新的查询",
+        fields={"companyName": "新公司"},
+    )
+
+    assert edited.target_input.query == "新的查询"
+    assert edited.target_input.options["companyName"] == "新公司"
+    assert edited.target_input.options["auditReport"]["filename"].endswith(".pdf")
+    assert edited.evaluation_context.expected["finance"]["2024"]["financial_profit_statement"][
+        "operating_revenue"
+    ] == 97520000
+    with pytest.raises(ValueError, match="附件"):
+        apply_case_edit(case, query=None, fields={"auditReport": "replaced"})
+
+
+def _zip_bytes() -> bytes:
+    pdf = b"%PDF-1.4 audit"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "datasets/manifest.json",
+            json.dumps(
+                {
+                    "cases": [
+                        {
+                            "id": "lq-resin",
+                            "path": "lq-resin/case.json",
+                            "auditReport": "lq-resin/青岛澜桥新材料有限公司_2024年度审计报告.pdf",
+                        }
+                    ]
+                }
+            ),
+        )
+        archive.writestr("datasets/lq-resin/case.json", json.dumps(_case_payload()))
+        archive.writestr("datasets/lq-resin/青岛澜桥新材料有限公司_2024年度审计报告.pdf", pdf)
+    return buffer.getvalue()

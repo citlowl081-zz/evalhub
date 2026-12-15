@@ -6,8 +6,8 @@ import {
   DatabaseOutlined,
   ExperimentOutlined,
   FileSearchOutlined,
+  FormOutlined,
   NodeIndexOutlined,
-  PlayCircleOutlined,
   SettingOutlined,
   ShareAltOutlined,
   ThunderboltOutlined,
@@ -25,7 +25,7 @@ const groups: { label: string; items: { key: string; icon: ReactNode; label: str
     label: "工作台",
     items: [
       { key: "/", icon: <DashboardOutlined />, label: "项目总览" },
-      { key: "/runs/new", icon: <PlayCircleOutlined />, label: "创建评测" },
+      { key: "/runs", icon: <ThunderboltOutlined />, label: "测评流水线" },
     ],
   },
   {
@@ -37,11 +37,8 @@ const groups: { label: string; items: { key: string; icon: ReactNode; label: str
       { key: "/benchmarks", icon: <ClusterOutlined />, label: "Benchmark" },
       { key: "/evaluators", icon: <ExperimentOutlined />, label: "评测指标" },
       { key: "/models", icon: <SettingOutlined />, label: "模型配置" },
+      { key: "/standards", icon: <FormOutlined />, label: "提示词管理" },
     ],
-  },
-  {
-    label: "评测执行",
-    items: [{ key: "/runs", icon: <ThunderboltOutlined />, label: "评测任务" }],
   },
   {
     label: "评测分析",
@@ -54,9 +51,6 @@ const groups: { label: string; items: { key: string; icon: ReactNode; label: str
 ];
 
 function selectedKey(pathname: string): string {
-  if (pathname.startsWith("/runs/new")) {
-    return "/runs/new";
-  }
   if (pathname.startsWith("/runs")) {
     return "/runs";
   }

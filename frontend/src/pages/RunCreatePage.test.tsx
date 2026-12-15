@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
-import { RunCreatePage } from "./RunCreatePage";
+import { RunCreateForm } from "./RunCreatePage";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -39,7 +39,7 @@ function renderPage() {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <RunCreatePage />
+        <RunCreateForm onCreated={vi.fn()} onCancel={vi.fn()} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -50,7 +50,11 @@ describe("run create page", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows what must be selected before a dependent version", async () => {
+  it("keeps Benchmark optional in the dataset-first form and previews imported candidates", async () => {
+    vi.spyOn(api, "listDatasets").mockResolvedValue({ data: [], pagination: { page: 1, pageSize: 20, hasMore: false, total: 0 } });
+    vi.spyOn(api, "listEvaluators").mockResolvedValue([]);
+    vi.spyOn(api, "listModelProviders").mockResolvedValue([]);
+    vi.spyOn(api, "listEvaluationStandards").mockResolvedValue([]);
     vi.spyOn(api, "listBenchmarks").mockResolvedValue([
       { id: "benchmark-1", name: "Benchmark A" },
     ]);
@@ -60,14 +64,12 @@ describe("run create page", () => {
 
     renderPage();
 
-    expect(await screen.findByText("请选择 Benchmark")).toBeTruthy();
-    expect(screen.getByText("请先选择 Benchmark")).toBeTruthy();
-    expect(await screen.findByRole("combobox", { name: "被测系统" })).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "被测系统版本" })).toBeTruthy();
+    expect(await screen.findByText("选择被测系统")).toBeTruthy();
+    fireEvent.click(screen.getByText("高级选项"));
+    expect(await screen.findByText("Benchmark（可不填）")).toBeTruthy();
     vi.spyOn(api,"bootstrap").mockResolvedValue({caseCount:40});
     fireEvent.click(screen.getByText("载入 RAG 未审核候选集"));
-    await waitFor(()=>expect(api.listBenchmarks).toHaveBeenCalledTimes(2));
-    expect(api.listTargets).toHaveBeenCalledTimes(2);
-    expect(await screen.findByText(/已载入 40/)).toBeTruthy();
+    await waitFor(()=>expect(api.bootstrap).toHaveBeenCalledWith("token", "project-1", "rag"));
+    expect(await screen.findByText(/caseCount/)).toBeTruthy();
   });
 });
