@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evalhub.application.dataset_files import (
     apply_case_edit,
     build_dataset_structure,
+    describe_dataset_style,
     evaluation_field_names,
     present_target_input,
 )
@@ -518,6 +519,7 @@ class PostgresRepository:
         standard_text: str,
     ) -> dict[str, Any]:
         with self.session_factory() as session, session.begin():
+            self._ensure_one_standard(session, case_type, None)
             row = EvaluationStandardRow(
                 id=str(uuid4()),
                 project_id=self.project_id,
@@ -545,7 +547,8 @@ class PostgresRepository:
                 raise RepositoryError("evaluation standard not found")
             if name is not None:
                 row.name = name
-            if case_type is not None:
+            if case_type is not None and case_type != row.case_type:
+                self._ensure_one_standard(session, case_type, row.id)
                 row.case_type = case_type
             if prompt_template is not None:
                 row.prompt_template = prompt_template
@@ -600,11 +603,22 @@ class PostgresRepository:
     def _standard_payload(row: EvaluationStandardRow) -> dict[str, Any]:
         return {
             "id": row.id,
+            "projectId": row.project_id,
             "name": row.name,
             "caseType": row.case_type,
             "promptTemplate": row.prompt_template,
             "standard": row.standard_text,
         }
+
+    def _ensure_one_standard(self, session: Session, case_type: str, except_id: str | None) -> None:
+        rows = session.scalars(
+            select(EvaluationStandardRow).where(
+                EvaluationStandardRow.project_id == self.project_id,
+                EvaluationStandardRow.case_type == case_type,
+            )
+        ).all()
+        if any(row.id != except_id for row in rows):
+            raise RepositoryError("这一类已经有提示词标准")
 
     def get_model_provider(self, provider_id: str) -> dict[str, Any]:
         with self.session_factory() as session:
@@ -1951,21 +1965,51 @@ class PostgresRepository:
             versions = session.scalars(
                 select(DatasetVersionRow).where(DatasetVersionRow.project_id == self.project_id)
             ).all()
-            latest_count: dict[str, tuple[int, int]] = {}
+            latest_count: dict[str, tuple[int, str, int]] = {}
             for version in versions:
                 current = latest_count.get(version.dataset_id)
                 if current is None or version.version_no > current[0]:
-                    latest_count[version.dataset_id] = (version.version_no, version.case_count)
-            return [
-                {
-                    "id": row.id,
-                    "name": row.name,
-                    "kind": row.kind,
-                    "description": row.description,
-                    "caseCount": latest_count.get(row.id, (0, 0))[1],
+                    latest_count[version.dataset_id] = (
+                        version.version_no,
+                        version.id,
+                        version.case_count,
+                    )
+            version_ids = [item[1] for item in latest_count.values()]
+            markers: dict[str, list[str]] = {}
+            if version_ids:
+                case_rows = session.execute(
+                    select(TestCaseRow.dataset_version_id, TestCaseRow.metadata_json).where(
+                        TestCaseRow.dataset_version_id.in_(version_ids)
+                    )
+                ).all()
+                version_to_dataset = {
+                    item[1]: dataset_id for dataset_id, item in latest_count.items()
                 }
-                for row in rows
-            ]
+                for version_id, metadata in case_rows:
+                    dataset_id = version_to_dataset.get(version_id)
+                    if dataset_id is None or not isinstance(metadata, dict):
+                        continue
+                    marker = str(metadata.get("sourceFormat") or metadata.get("sourcePath") or "")
+                    if marker:
+                        markers.setdefault(dataset_id, []).append(marker)
+            listed = []
+            for row in rows:
+                _version_no, _version_id, case_count = latest_count.get(row.id, (0, "", 0))
+                listed.append(
+                    {
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": row.kind,
+                        "description": row.description,
+                        "caseCount": case_count,
+                        "dataType": (
+                            "未导入"
+                            if case_count == 0
+                            else describe_dataset_style(markers.get(row.id, []))
+                        ),
+                    }
+                )
+            return listed
 
     def update_dataset(
         self,
@@ -2231,6 +2275,9 @@ class PostgresRepository:
                 case_count = getattr(row, "case_count", None)
                 if isinstance(case_count, int):
                     item["caseCount"] = case_count
+                adapter_name = getattr(row, "adapter_name", None)
+                if isinstance(adapter_name, str):
+                    item["adapterName"] = adapter_name
                 listed.append(item)
             return listed
 

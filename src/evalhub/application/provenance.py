@@ -11,6 +11,7 @@ EXTERNAL_ADAPTERS = frozenset(
         "configurable-http",
         "openai-compatible-agent",
         "advanced-rag",
+        "customs-gateway",
     }
 )
 LIBRARY_ONLY_ADAPTERS = frozenset(

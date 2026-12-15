@@ -13,6 +13,57 @@ from evalhub.domain.models import CaseType, EvaluationContext, TargetInput, Test
 
 BUNDLE_LIMIT_BYTES = 10 * 1024 * 1024
 MAX_BUNDLE_FILES = 100
+_STYLE_ORDER = ("json", "jsonl", "csv", "transfer-pricing-case")
+_STYLE_LABELS = {
+    "json": "JSON",
+    "jsonl": "JSONL",
+    "csv": "CSV",
+    "zip": "ZIP",
+    "transfer-pricing-case": "海关用例",
+}
+
+
+def describe_dataset_style(markers: list[str]) -> str:
+    seen: list[str] = []
+    for marker in markers:
+        key = _style_key(marker)
+        if key and key not in seen:
+            seen.append(key)
+    ordered = [item for item in _STYLE_ORDER if item in seen]
+    ordered.extend(item for item in seen if item not in ordered)
+    labels = [_STYLE_LABELS[item] for item in ordered]
+    return "、".join(labels) if labels else "未记录"
+
+
+def _style_key(marker: str) -> str:
+    key = marker.strip().lower().replace("\\", "/")
+    if key in _STYLE_LABELS:
+        return key
+    name = key.rsplit("/", 1)[-1]
+    if name in {"case.json", "manifest.json"}:
+        return "transfer-pricing-case"
+    if name.endswith(".jsonl"):
+        return "jsonl"
+    if name.endswith(".json"):
+        return "json"
+    if name.endswith(".csv"):
+        return "csv"
+    return ""
+
+
+def _stamp_source_format(cases: list[TestCase], filename: str) -> list[TestCase]:
+    style = _style_key(filename)
+    if not style or style == "transfer-pricing-case":
+        return cases
+    stamped: list[TestCase] = []
+    for case in cases:
+        if case.metadata.get("sourceFormat"):
+            stamped.append(case)
+            continue
+        stamped.append(
+            case.model_copy(update={"metadata": {**case.metadata, "sourceFormat": style}})
+        )
+    return stamped
 
 
 def parse_uploaded_dataset(
@@ -46,15 +97,22 @@ def parse_dataset_bundle(
         return [
             _case_from_file(key, indexed, case_type, require_attachment=True) for key in case_keys
         ]
-    documents = [
+    documents = sorted(
         (key, value)
         for key, value in indexed.items()
         if key.lower().endswith((".json", ".jsonl", ".csv"))
-    ]
-    if len(documents) == 1:
-        name, payload = documents[0]
-        return parse_text_dataset(name, payload, case_type)
-    raise ValueError("压缩包里没有 manifest.json、case.json 或 JSON/JSONL/CSV")
+    )
+    if not documents:
+        raise ValueError(
+            "没有可解析的 JSON、JSONL 或 CSV。PDF 等附件需要和 case.json 或 manifest.json 放在一起"
+        )
+    cases: list[TestCase] = []
+    for name, payload in documents:
+        try:
+            cases.extend(parse_text_dataset(name, payload, case_type))
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+    return cases
 
 
 def parse_text_dataset(
@@ -118,7 +176,7 @@ def parse_text_dataset(
                 metadata=_json_field(record.get("metadata_json")),
             )
         )
-    return cases
+    return _stamp_source_format(cases, filename)
 
 
 def read_zip_entries(content: bytes) -> list[tuple[str, bytes]]:

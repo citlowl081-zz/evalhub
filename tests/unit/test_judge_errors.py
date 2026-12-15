@@ -269,16 +269,9 @@ def test_worker_judge_provider_uses_frozen_provider_version() -> None:
             assert provider_version_id == provider.id
             return provider
 
-    class Run:
-        spec = type(
-            "Spec",
-            (),
-            {"judge_config_version_ids": [judge.id]},
-        )()
-
     result = _create_judge_provider(
         Repository(),
-        Run(),
+        [judge.id],
         Settings(
             allowed_model_hosts=frozenset({"judge.example"}),
             judge_base_url=None,

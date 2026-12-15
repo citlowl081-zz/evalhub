@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: f9213556e28564ab0b39463b970d3ac302c0ba9e
-worktree_fingerprint: ccaf0801e4c2049b054ffd674b79237ce73eecb2ffb0fe0b54d02284a05a789e
+git_head: c4abe617cc0725919cc7335e7fcf6dde8e6c9123
+worktree_fingerprint: 11ed67140fd434d847b303e82b7beedad7608ed0b4bdcf45347d54a0be967c18
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-14T08:13:31.699365+00:00
+last_verified_at: 2026-12-15T02:45:32.390648+00:00
 -->
 
 ## 1. 项目目标
@@ -56,6 +56,7 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 进入项目后的首页是项目总览。标题和右上角项目下拉在同一行。上半是评估能力效果图，标明不是本次评分。左下是数据集预览，有条目时显示输入问题。右下是当前测评流程的全部步骤。完整轨迹在 Trace 分析。创建评测在左侧工作台。原先的「会话记录」就是已保存的评测任务，已从导航去掉，列表仍在「评测任务」。
 - 模型配置页只按被测、评分两张管理表展示，没配过的表也会留着。向量和重排不再作为工作台分类。添加时在悬浮框里选择 OpenAI、Claude、智谱 GLM、通义 Qwen，并填写环境变量名、最大输出和温度。评分模型可以选择综合符合度、答案正确性、回答完整性或自定义提示词。提示词占位符只有 input、expected、output，返回字段是 score 和 reason。上下文窗口只显示为目录参考。明文密钥仍然拒绝。网关协议没有改。
 - 创建评测先按智能体输入输出建任务。输入可以是一个问题、多轮消息或业务字段；评分可以看最终回复、工具与终态或结构化字段。样本对不上时不提交。示例流程默认不套用。Runner 没有改。
+- 外部项目按同一条五步接入：选择接法、接口地址、鉴权、字段对照、登记。HTTP 会保存字段对照和 `env://` 密钥引用；本机地址改写为 `host.docker.internal`；登录页不能登记。OpenAI 兼容接法只绑定已有被测模型。换项目时复用这五步。Runner 没有改。
 - 数据集页上方是数据集表，并显示项目合计条数。点开后，下方管理目录、解冻、添加和删除，右侧预览选中的一条。已发布版本可以解冻后再加数据；被评测基准引用时不能解冻或删除。普通预览仍不返回参考答案。
 - 评测资产增加 Trace 记录。列表和详情读取已经保存的执行轨迹，按时间、输入、输出、观测和时间轴展示。未采集的 Token 保持为空。没有并入 Langfuse Runner 或上游。
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
@@ -102,7 +103,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 - 前端：`frontend` 下 `npm ci` 已完成。
 - API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`。
 - OpenAPI：`http://127.0.0.1:58000/docs`
-- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200，当前包是 `index-75qDaG2V.js`。模型配置只有 RAG、LLM、Agent 三类打分模型，评测标准单独成页。Vite `http://127.0.0.1:5173` 仍是同一套源码。
+- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200，当前包是 `index-LCnqeReY.js`。提示词页恢复原来的分表，每条标明所属项目。创建评测时，如果该项目这一类已有提示词和正在使用的打分模型，会自动带上。评测指标按 RAG、Agent 和通用分表，并有中文说明。Vite `http://127.0.0.1:5173` 仍是同一套源码。
 - Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
 - PostgreSQL：`127.0.0.1:55432`，库内 Alembic 版本 `c8e1a4b72d09`。
 - Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 只改宿主机端口。
@@ -305,6 +306,12 @@ cd frontend && npm run lint                             passed
 
 2026-12-14 登录后不再停留在项目选择页。有名为「海关」的项目时直接进入它，否则进入列表里的第一个。切换仍用右上角下拉框。`cd frontend && npm test -- src/projects/groupProjects.test.ts` 为 2 passed，`npm run lint` passed。打包页 `http://127.0.0.1:58080/` 登录后打开的是项目总览，项目是「海关 / 海关」。没有 Quality Gate，没有进入 Phase 5。
 
+2026-12-14 数据集页去掉右侧管理栏。点一行打开「评测查看侧 · 参考答案与预期终态」，展示用例名、审核状态和参考内容，并标明不会发给被测系统。`cd frontend && npx tsc -b --pretty false` 与 `npm run lint` passed。打包页 `http://127.0.0.1:58080/datasets` 点「报关问答」打开的是这张评测查看。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 项目「海关」的打分模型补上 Qwen3.6-27B。公网 `http://113.128.201.101:8000/v1`，模型名必须是 `Qwen3.6-27B`。RAG 与通用 LLM 新建并标为使用中，并发 8；Agent 沿用已有的「Qwen3.6-27B 评分」，同一公网地址，并发 4。密钥只在未跟踪的 `compose.override.yaml` 里，变量名 `EVALHUB_QWEN27_API_KEY`。内网 `172.16.0.61` 没有启用。三类提示词都写入「海关可比分析」。RAG 连接测试返回 `MODEL_STRUCTURED_OUTPUT_INVALID`：评分连接测试要求 32 token 内返回 `{"ok":true}`，这个模型会先消耗推理 token，不能当成真实模型验收。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 「海关可比分析」改回上一版，仍只在 Agent。上一版按画像、财务、关联交易、行业分类、可比公司和报告打分。按收集五项重写的那一版已撤回。`cd frontend && npm test -- src/models/scorePrompts.test.ts` 为 3 passed。项目「海关」的 Agent 标准已写回这份提示词。没有 Quality Gate，没有进入 Phase 5。
+
 2026-12-14 数据集页。列表按数据类别分组，类别可以沿用黄金集、候选集，也可以自己写。悬停卡片选择 RAG、Agent 或通用 LLM，并填写要接收的文件格式。JSON、JSONL、CSV 会导入；其他格式会标明暂不能解析。普通预览只显示输入，参考答案仍在评测查看侧。核对时在项目「海关」创建了「候选问答」和「报关问答」，并为前者导入了一条草稿样本。实际执行：
 
 ```text
@@ -408,6 +415,33 @@ cd frontend && npm run lint      passed
 
 浏览器打开 Vite `http://127.0.0.1:5173/runs/new`，能看到发给智能体的三种输入和用来评分的三种输出。切换到多轮消息后说明改为 `targetInput.messages`；切换到最终回复后说明改为评分看最终文字。随后 `docker compose build web` 与 `docker compose up -d --no-deps web` 成功，`http://127.0.0.1:58080/assets/index-CcGoKIUk.js` 含「智能体接口」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
+2026-12-14 外部接入做成同一条五步，换项目只改地址和字段对照。登录页不能进入下一步。本机地址在确认页改写为 `host.docker.internal`，并带上私网开关和字段对照。没有点击登记，所以没有新建被测系统。实际执行：
+
+```text
+cd frontend && npm test -- --pool=forks --maxWorkers=1
+  14 files, 40 passed
+cd frontend && npm run typecheck
+  passed
+cd frontend && npx eslint src/targets/connectFlow.ts src/targets/ConnectWizard.tsx src/pages/TargetsPage.tsx src/pages/RunCreatePage.tsx
+  passed
+```
+
+浏览器在 Vite `http://127.0.0.1:5173/targets` 走完五步。`http://localhost:3000/login` 停在接口地址并提示这是登录页。改成 `http://localhost:3000/api/chat` 后，套用业务字段，确认页预览含 `host.docker.internal`、`options.companyName` 和 `data.reply`。创建评测页有「接入流程」链接。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。Compose 的 `58080` 仍是旧包。
+
+2026-12-14 创建评测在「一个问题」且 RAG 模式留空时，兼容性检查仍提交 `ragMode: null`，智能体检查接口拒绝多余字段，页面显示 request validation failed。现已改为只有检索评测才提交 `ragMode`。没有运行 `scripts/quality_gate.py`。
+
+2026-12-14 新增 `customs-gateway` 被测系统（`src/evalhub/adapters/customs.py`）。Worker 每条用例按海关现有接口登录、建会话、读 SSE，回答写入输出，`agent_log` 写成 Trace、步骤和工具记录，海关会话编号写入 `external_trace_id`。账号和密码只收 `env://`/`secret://`。新增 `POST /dataset-executions`，整份数据集各跑一次，不挂指标。前端加了被测系统的「连接海关后台」和数据集的「送到海关」。`uv run pytest -q tests/unit/test_customs_gateway.py tests/unit/test_workspace_contracts.py` 为 7 passed，ruff 和 `npm run typecheck` 通过。本机直连 Gateway 跑一条，状态 SUCCEEDED，带 9 个步骤，属于 EXTERNAL_UNVALIDATED。api、worker、web 没有用新代码重建，Worker 里也还没有 `CUSTOMS_USERNAME`/`CUSTOMS_PASSWORD`，任务页整批没有跑过。没有运行 `scripts/quality_gate.py`。
+
+同日补了「从海关导入」：Trace 记录页按钮，`GET /target-versions/{id}/customs-cases` 列出海关最近会话，`POST /customs-imports` 把一条会话放进「海关会话导入」数据集（AGENT，无参考答案），建一条单 Trial 任务。Worker 用同一个适配器读 `GET /api/agent/cases/{id}/messages`，不重新提问，输出带 `source: customs-import`。批量和导入都做了外层幂等。api 也要有 `CUSTOMS_USERNAME`/`CUSTOMS_PASSWORD`，未提交的 `compose.override.yaml` 已为 api 和 worker 透传这两个变量。`pytest` 11 passed，ruff、`architecture_check.py`、`npm run typecheck`、eslint 通过。重建时 Docker Desktop 崩溃（containerd SIGBUS）：Docker 数据盘 `D:\Docker\wsl\disk\docker_data.vhdx` 约 63 GB，D 盘剩余 0 GB。API 58000 当前不可用，新代码没有部署，页面没有在浏览器里验证。
+
+同日 Docker 重建：旧数据盘已被替换，原镜像和 Postgres 卷（项目「海关」、数据集、运行记录）全部丢失。已停 Docker 和 WSL，把 `D:\Docker\wsl\disk` 移到 `E:\Docker\wsl\disk`，`%LOCALAPPDATA%\Docker\wsl\disk` 目录链接改指 E 盘。`docker compose up -d --build` 成功，7 个服务运行，`/api/v1/health` 返回 ok，admin/admin 能登录，58080 前端包含「从海关导入」「送到海关」「连接海关后台」「评测模块」（SOURCE_VERIFIED，按包内容检查，未在浏览器点击）。新库是空库，需重新建项目和海关连接。容器启动时 shell 里没有 `CUSTOMS_USERNAME`/`CUSTOMS_PASSWORD`，海关批量和导入尚不能跑。Quality Gate 未运行。
+
+同日打通海关数据传输（真实海关本地后台 8888，非模型验收）：用本地 admin 账号重建 api/worker 后，经 EvalHub 接口新建项目「海关」（`ee2ce9fa-1553-40d7-bfca-63eaf2efa82c`）、连接「海关智能体」（target version `ccaa0526-…`）、数据集「海关批量冒烟」两条用例。批量 run `c77bb8b6-…` 两条 Trial 都 SUCCEEDED，海关会话 5852/5851，trace 17/9 个 span，`source: customs-run`。导入会话 5852 先后暴露两个缺陷并已修：一是 span 主键直接用海关日志 id，同一会话第二次入库主键冲突，改为平台生成 span id、日志 id 放 `attributes.logId`；二是同名「·执行记录」benchmark 第二次创建违反唯一约束返回 500，改为复用同名 benchmark 只加新版本。修后导入 run `26464d02-…` SUCCEEDED，17 个 span，`source: customs-import`，没有调用 `/chat`。这类 run 不配指标，summary `incompleteCount` 等于 Trial 数，所以状态是 `COMPLETED_WITH_ERRORS`（评测不完整，按约束不当成完成）。新增单测 `test_the_same_case_can_be_traced_twice`、Postgres 集成测试 `test_the_same_dataset_can_be_sent_to_customs_twice`；customs 相关单测 12 passed，`-m postgres tests/integration/test_api.py` 9 passed，ruff 通过。在新库里建了 `evalhub_test` 测试库。浏览器自动登录两次 401，页面没有在浏览器里验证。Quality Gate 未运行。
+
+同日加了「点一下用 Qwen 打分」。重新评分可以带 `judgeConfigVersionId`：outbox payload、dispatcher、`rescore_execution_task`、`create_worker_runner` 和 `EvaluationRunner.rescore_execution` 都透传这一项，批次和每条结果记录实际使用的 Judge；不带时仍用运行配置里的 Judge。运行配置本身不改，不重新调用 Target，旧批次不覆盖。新增 `POST /runs/{id}/judge-scores`：按用例类型找使用中的打分模型和该类评测标准（可传 `standardId`），按模型版本加提示词复用或新建 Judge 配置，给每条已有执行结果排一个 `rubric_judge` 重新评分；`GET /runs/{id}/judge-scores` 返回每个 Trial 最新一个带 Judge 的批次的分数和理由。运行详情页新增「打分」页签，可选评测标准，点击后轮询到出分。评分提示词预设新增「回答质量（无标准答案）」。海关项目新库里登记了打分模型 Qwen3.6-27B（`http://113.128.201.101:8000/v1`，Agent 类，使用中），连接测试 PASSED；评测标准「回答质量（无标准答案）」。批量 run `c77bb8b6-…` 实测出分：q1 0.1（海关回了资料收集表，答非所问），q2 1.0。在 58080 浏览器里点「用打分模型评分」，导入 run `26464d02-…` 出分 0.1，理由显示正常。这是真实调用 Qwen 打分，不是对海关智能体的模型验收。测试：新增 `test_rescore_with_a_judge_records_that_judge_without_rerunning_target`，API 集成测试补了没配打分模型时的 422 提示；`tests/unit` 128 passed，`tests/integration/test_runner.py` 18 passed，`-m postgres tests/integration/test_api.py` 9 passed，ruff 通过，前端 typecheck、eslint、`scorePrompts`/`client` 测试 7 passed。之后把未评分的分数栏从「不适用」改成「—」，重建 web 时 `tsc` 报错，报错文件是 09:45 被其他人改动的 `frontend/src/pages/EvaluatorsPage.tsx`（不是本次改动），所以 web 镜像停在改「—」之前那版。Quality Gate 未运行。
+
+2026-12-14 创建评测先选 RAG、通用 LLM 或 Agent。只把该模块的指标送去检查和提交。不兼容时写明指标名、缺少的能力和结果字段。校验错误会带上被拒绝的字段。`cd frontend && npx vitest run src/flows/runModules.test.ts src/api/client.test.ts` 为 7 passed，`npm run typecheck` passed。随后 `docker compose up -d --build web` 成功，`http://127.0.0.1:58080/assets/index-DtzTF-AJ.js` 含「评测模块」和「通用 LLM」。没有运行 `scripts/quality_gate.py`。
+
 2026-12-14 模型分类。工作台模型配置去掉向量和重排，只留被测模型和评分模型。厂商目录里的向量模型预设一并去掉。已保存的被测模型仍在被测栏。网关里的向量和重排调用没有改。实际执行：
 
 ```text
@@ -446,6 +480,80 @@ docker compose up -d --build api worker web             exit 0
 ```
 
 库内 Alembic 版本是 `c8e1a4b72d09`。打包页是 `index-75qDaG2V.js`，含「评测标准」和「使用中」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 新建数据集改为悬浮框。可以勾选 RAG、Agent、通用 LLM，以及 JSON、JSONL、CSV、ZIP，再选一个文件或整个文件夹。文件夹里的多个表格会合并导入，单独的 PDF 不会当成用例；PDF 仍要和 case.json 或 manifest.json 放在一起。表里的「导入」打开同一个框。导入失败时，刚创建的空数据集会删掉。右侧预览和下方的解冻、添加、删除仍在。实际执行：
+
+```text
+uv run pytest -q tests/unit/test_dataset_files.py --basetemp .pytest-tmp
+                                                         8 passed
+cd frontend && npx eslint src/pages/DatasetsPage.tsx src/datasets/DatasetSetupModal.tsx src/datasets/catalog.ts
+                                                         passed
+cd frontend && npx tsc --noEmit                          passed
+cd frontend && npm test -- src/datasets/catalog.test.ts
+                                                         4 passed
+```
+
+对运行中的 API 用一个 CSV、一个 JSON 和一个 PDF 做了导入，得到 2 条用例后删除了这次临时数据集，没有改报关问答和候选问答。在 Vite `http://127.0.0.1:5173/datasets` 打开了新建框和报关问答的导入框。随后 `docker compose up -d --build web` 退出码为 0。中间有一次 Docker 内存不足，重启 web 后页面恢复。`http://127.0.0.1:58080/` 现在返回 `index-C57CzuZx.js`，包内有「选择文件夹」和「解冻」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 数据集文件格式改为单选。单个文件必须是所选的 JSON、JSONL、CSV 或 ZIP。选择文件夹时，悬浮框会写出里面是 JSON、CSV 还是海关用例。列表增加「数据类型」，来自最新一版用例上的来源格式；空数据集是「未导入」，旧数据没有记录时是「未记录」。实际执行：
+
+```text
+uv run pytest -q tests/unit/test_dataset_files.py --basetemp .pytest-tmp
+                                                         8 passed
+cd frontend && npm test -- src/datasets/catalog.test.ts
+                                                         5 passed
+cd frontend && npx eslint 相关前端文件                    passed
+cd frontend && npx tsc --noEmit                          passed
+docker compose up -d --build api web                 exit 0
+```
+
+`http://127.0.0.1:58080/` 现在返回 `index-DsdqSX86.js`，包内有「数据类型」和「选择文件夹」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 点数据集后从右侧弹出参考答案和预期终态，页面不再预留预览栏。在 Vite `http://127.0.0.1:5173/datasets` 点开报关问答，弹出的是 `expected` 内容。随后 `docker compose up -d --build web` 退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-CnpHJ0VC.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-14 侧栏和页面「评测标准」改成「提示词管理」。评分模型仍在模型配置。在 Vite `http://127.0.0.1:5173/standards` 上看过：侧栏是提示词管理，Agent 下仍是「海关可比分析」，修改框标题是「修改提示词」。模型配置页指向「提示词管理」。第一次 `docker compose up -d --build web` 因 Docker EOF 失败，重试退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-B56rJooZ.js`，包内有「提示词管理」，没有「评测标准」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 评测指标按 RAG、Agent 和通用分表，每条有中文名称、分类和说明。没有中文说明的仍显示原名。在 Vite `http://127.0.0.1:5173/evaluators` 上看过海关项目：RAG 有召回率等，Agent 有任务完成、工具选择，通用有评分模型、精确匹配和 JSON 结构。实际执行：
+
+```text
+cd frontend && npm test -- src/evaluators/catalog.test.ts
+                                                         3 passed
+cd frontend && npm run typecheck                        passed
+cd frontend && npx eslint src/evaluators/catalog.ts src/evaluators/catalog.test.ts src/pages/EvaluatorsPage.tsx
+                                                         passed
+```
+
+前两次 `docker compose up -d --build web` 因页面类型错误失败。类型收紧后重试退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-Bryo5UoL.js`，包内有「召回率」和「任务完成」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 提示词管理改成一个系统一条。列表最前面是项目主键和打分时调用的模型。同一类再添加会返回 409。打分不再另选标准，发给模型的提示词最前面写项目主键、系统和打分模型。在 Vite `http://127.0.0.1:5173/standards` 上看过海关项目：Agent 一行是项目主键、Qwen3.6-27B 评分和「海关可比分析」。修改框最前面也是项目主键和打分模型。实际执行：
+
+```text
+uv run pytest -q tests/unit/test_scoring_standards.py tests/integration/test_api.py::test_scoring_models_can_be_selected_and_standards_stay_separate --basetemp .pytest-tmp
+                                                         4 passed
+cd frontend && npm test -- src/models/promptStandards.test.ts
+                                                         1 passed
+cd frontend && npm run typecheck                        passed
+```
+
+第一次 `docker compose up -d --build api web` 因 Docker EOF 失败，重试退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-BwW-dDfM.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 提示词页改回原来的 RAG、LLM、Agent 分表，只在每条前面加上所属项目。发给模型的提示词正文不再加项目主键。创建评测时，如果这一类已有一条提示词和正在使用的打分模型，任务会自动带上它们。在 Vite `http://127.0.0.1:5173/standards` 上看过：Agent 提示词第一列是「海关」，名称仍是「海关可比分析」。实际执行：
+
+```text
+uv run pytest -q tests/unit/test_scoring_standards.py --basetemp .pytest-tmp
+                                                         3 passed
+cd frontend && npm run typecheck                        passed
+```
+
+Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d --build api web` 退出码为 0。`http://127.0.0.1:58080/` 现在返回 `index-LCnqeReY.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 海关专用接口去掉，测评统一从「创建测评」开始。删掉 `POST /dataset-executions`、`GET /target-versions/{id}/customs-cases`、`POST /customs-imports` 及对应服务方法、Schema、前端 client 函数、「送到海关」「从海关导入」弹窗。`customs-gateway` 适配器保留，只是被测系统的一种。`POST /runs` 现在 `datasetVersionId` 与 `benchmarkVersionId` 二选一：只给数据集时，`start_run` 复用或新建「数据集 {id8}·自动」Benchmark（无指标，每条一次），再走原 `create_run`；打分沿用 `create_run` 里已有的自动挂载（该类有提示词和使用中的打分模型时带上 `rubric_judge` 和 Judge）。创建页主路径只有任务名称、数据集、被测系统，并提示跑完用哪个模型和提示词打分；Benchmark、评测模块、接口契约、并发、超时收进「高级选项」。数据集表的按钮改成「去测评」，跳到创建页并预选数据集。详情页「打分」页签在运行中每 3 秒刷新。浏览器 58080 实测：从「去测评」进入，选海关智能体，run `1c51068f-…` COMPLETED 2/2，Qwen3.6-27B 自动给出 q1、q2 分数和理由（都是 0，提示词「海关可比分析」按转让定价六环节评分，与这两条问题不对题）。这是真实调用 Qwen 打分，不是海关智能体的模型验收。`test_api.py` 的海关用例改为 `test_a_run_can_start_from_a_dataset_without_a_benchmark`（含二者都不给 422、同数据集复用 Benchmark、配好模型后自动挂 Judge）。`-m postgres tests/integration/test_api.py` 9 passed，`tests/unit`+`test_runner.py` 147 passed，ruff、前端 typecheck、eslint、vitest 49 passed。宿主机连 55432 一度被断开，`docker restart evalhub-postgres-1` 后恢复。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+同日「评测任务」改名「测评流水线」，挪到侧栏「工作台」，单独的「创建评测」页去掉。流水线页右上角「创建测评」打开悬浮框（`RunCreateForm`，数据集和被测系统左右两栏，取消/开始测评在底部）。`/runs/new` 跳到 `/runs?create=1`，数据集页「去测评」带 `datasetId` 打开同一个悬浮框。详情页标题改为「测评详情」。前端 typecheck、eslint 通过，`docker compose up -d --build --no-deps web` 后在 58080 看过悬浮框。没有运行 `scripts/quality_gate.py`。
+
+同日测评流水线管理。新增只读 `GET /runs/board`（`EvalHubService.run_board`）：每条测评带类别（按用例类型 AGENT/RAG/LLM）、数据集名与版本、被测系统名、是否挂 Judge、平均分与已评分条数、创建/结束时间和用时；支持 `lane`、`status`（可逗号多选）、`q`、`order=asc|desc`，并返回各类别和各状态计数。平均分只算有分数的 Trial，没有分数为 null。`evaluation_runs.started_at` 从未写入，用时按创建到结束计算（含排队）。前端流水线页：状态计数卡、类别页签、搜索、最新/最早排序、取消、再跑一次（按原 spec 新建 run，会重新调用被测系统）、重新打分。board 断言加在 `test_a_run_can_start_from_a_dataset_without_a_benchmark`，1 passed；ruff、typecheck、eslint 通过。部署时 Docker 引擎崩溃重启，构建缓存里的 evalhub wheel 损坏（`Invalid Wheel-Version`），`docker builder prune --filter type=exec.cachemount` 后重建成功，58080 返回 200。没有运行 `scripts/quality_gate.py`。
+
+同日测评流水线管理。新增只读 `GET /runs/board`（`EvalHubService.run_board`）：每条测评带类别（按用例类型 AGENT/RAG/LLM）、数据集名与版本、被测系统名、是否挂 Judge、平均分与已评分条数、创建/结束时间和用时；支持 `lane`、`status`（可逗号多选）、`q`、`order=asc|desc`，并返回各类别和各状态计数。平均分只算有分数的 Trial，没有分数为 null。`evaluation_runs.started_at` 从未写入，用时按创建到结束计算（含排队）。前端流水线页：状态计数卡（全部/进行中/已完成/需要关注/已取消，可点选筛选）、类别页签、搜索、最新/最早排序、取消、再跑一次（按原 spec 重新建 run，会重新调用被测系统）、重新打分。`test_a_run_can_start_from_a_dataset_without_a_benchmark` 补了 board 断言，1 passed；ruff、typecheck、eslint 通过。部署时 Docker 引擎崩溃重启，构建缓存里的 evalhub wheel 损坏（`Invalid Wheel-Version`），已 `docker builder prune --filter type=exec.cachemount` 后重建。没有运行 `scripts/quality_gate.py`。
 
 ## 13. 当前已知问题
 

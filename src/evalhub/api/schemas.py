@@ -152,7 +152,8 @@ class RunCreateRequest(StrictModel):
     name: str = Field(min_length=1, max_length=200)
     experimentName: str | None = None
     experimentAllowedChanges: list[str] | None = None
-    benchmarkVersionId: str
+    datasetVersionId: str | None = None
+    benchmarkVersionId: str | None = None
     targetVersionId: str
     evaluatorVersionIds: list[str] | None = None
     judgeConfigVersionIds: list[str] | None = None
@@ -175,6 +176,11 @@ class RunCreateResponse(StrictModel):
 class RescoreRequest(StrictModel):
     executionResultId: str
     evaluatorVersionIds: list[str] = Field(min_length=1)
+    judgeConfigVersionId: str | None = None
+
+
+class JudgeScoreRequest(StrictModel):
+    standardId: str | None = None
 
 
 class RagCompatibilityRequest(StrictModel):

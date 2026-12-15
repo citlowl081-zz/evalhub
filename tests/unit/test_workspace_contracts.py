@@ -42,5 +42,7 @@ def test_adapter_provenance_does_not_infer_a_real_model() -> None:
     assert execution_class_for_adapter("python-function") == "LIBRARY_ONLY"
     assert worker_can_execute("python-function") is False
     assert worker_can_execute("deterministic-bm25-rag") is True
+    assert execution_class_for_adapter("customs-gateway") == "EXTERNAL_UNVALIDATED"
+    assert worker_can_execute("customs-gateway") is True
     assert public_secret_ref("env://EVALHUB_JUDGE_API_KEY") == "env://EVALHUB_JUDGE_API_KEY"
     assert public_secret_ref("plaintext-secret-value") == "<redacted>"

@@ -4,6 +4,15 @@ import re
 
 SCORING_CASE_TYPES = frozenset({"RAG", "LLM", "AGENT"})
 _PLACEHOLDERS = ("input", "expected", "output")
+SCORE_RESPONSE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["score", "reason"],
+    "properties": {
+        "score": {"type": "number", "minimum": 0, "maximum": 1},
+        "reason": {"type": "string"},
+    },
+}
 
 
 def require_scoring_case_type(case_type: str | None) -> str:
@@ -32,3 +41,12 @@ def require_prompt(template: str) -> str:
     if problem:
         raise ValueError(problem)
     return template.strip()
+
+
+def one_standard(rows: list[dict[str, object]], case_type: str) -> dict[str, object]:
+    matched = [row for row in rows if row.get("caseType") == case_type]
+    if not matched:
+        raise ValueError(f"提示词管理里还没有 {case_type} 的提示词标准")
+    if len(matched) > 1:
+        raise ValueError(f"{case_type} 有多条提示词标准，一个系统只能保留一条")
+    return matched[0]

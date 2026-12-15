@@ -12,6 +12,7 @@ export function StandardsPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const projectName = session?.projectName || projectId;
   const [form] = Form.useForm();
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -46,8 +47,8 @@ export function StandardsPage() {
     <div className="page">
       <div className="page-heading">
         <div>
-          <h1>评测标准</h1>
-          <p>每个项目单独管理评分提示词和标准。模型配置只记录打分模型的接口，不保存提示词。</p>
+          <h1>提示词管理</h1>
+          <p>每个项目单独管理评分提示词。模型配置只记录打分模型的接口，不保存提示词。运行时自动调用本项目对应的提示词。</p>
         </div>
       </div>
       {notice ? <Alert type="success" showIcon message={notice} /> : null}
@@ -60,8 +61,8 @@ export function StandardsPage() {
             <section key={lane.value} className="manage-block">
               <div className="panel-head">
                 <div>
-                  <h2>{lane.label.replace("打分模型", "标准")}</h2>
-                  <p className="muted">这一类评测使用的提示词和给分标准。</p>
+                  <h2>{lane.label.replace("打分模型", "提示词")}</h2>
+                  <p className="muted">这一类评测使用的提示词。</p>
                 </div>
                 <Button type="link" onClick={() => openCreate(lane.value)}>
                   添加
@@ -72,8 +73,9 @@ export function StandardsPage() {
                 pagination={false}
                 rowKey={(row) => text(row.id)}
                 dataSource={rows}
-                locale={{ emptyText: "还没有标准" }}
+                locale={{ emptyText: "还没有提示词" }}
                 columns={[
+                  { title: "项目", width: 160, render: () => projectName },
                   { title: "名称", dataIndex: "name" },
                   { title: "标准", dataIndex: "standard" },
                   {
@@ -99,7 +101,7 @@ export function StandardsPage() {
                           修改
                         </Button>
                         <Popconfirm
-                          title="删除这条标准？"
+                          title="删除这条提示词？"
                           onConfirm={async () => {
                             setError(null);
                             try {
@@ -125,7 +127,7 @@ export function StandardsPage() {
         })}
       </div>
       <Modal
-        title={editingId ? "修改评测标准" : "添加评测标准"}
+        title={editingId ? "修改提示词" : "添加提示词"}
         open={open}
         onCancel={() => setOpen(false)}
         footer={null}
@@ -159,7 +161,7 @@ export function StandardsPage() {
               } else {
                 await api.createEvaluationStandard(token, projectId, body);
               }
-              setNotice(editingId ? "已保存标准。" : "已添加标准。");
+              setNotice(editingId ? "已保存提示词。" : "已添加提示词。");
               setOpen(false);
               await refresh();
             } catch (caught) {
@@ -167,11 +169,14 @@ export function StandardsPage() {
             }
           }}
         >
+          <Form.Item label="项目">
+            <Input value={projectName} disabled />
+          </Form.Item>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
             <Input placeholder="例如 海关可比分析" />
           </Form.Item>
           <Form.Item name="caseType" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-            <Select options={SCORING_LANES.map((item) => ({ value: item.value, label: item.label.replace("打分模型", "评测") }))} />
+            <Select options={SCORING_LANES.map((item) => ({ value: item.value, label: item.label.replace("打分模型", "提示词") }))} />
           </Form.Item>
           <Form.Item label="从模板填入">
             <Select

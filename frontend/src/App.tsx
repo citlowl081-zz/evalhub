@@ -10,7 +10,7 @@ import { StandardsPage } from "./pages/StandardsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
 import { ReportsPage } from "./pages/ReportsPage";
-import { RunCreatePage } from "./pages/RunCreatePage";
+import { RunCreateRedirect } from "./pages/RunCreatePage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
@@ -54,7 +54,7 @@ export function App() {
         <Route path="evaluators" element={<EvaluatorsPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="standards" element={<StandardsPage />} />
-        <Route path="runs/new" element={<RunCreatePage />} />
+        <Route path="runs/new" element={<RunCreateRedirect />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
         <Route path="reports" element={<ReportsPage />} />

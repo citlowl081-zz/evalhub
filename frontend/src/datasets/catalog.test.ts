@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { categoryOf, datasetLane, fileDecision, groupDatasets, kindForCategory, parseFormatList } from "./catalog";
+import { categoryOf, datasetLane, fileDecision, folderShape, groupDatasets, kindForCategory, parseFormatList } from "./catalog";
 
 describe("dataset catalog", () => {
   it("groups datasets by category and keeps preset order", () => {
@@ -36,5 +36,17 @@ describe("dataset catalog", () => {
       reason: "平台目前只解析 JSON、JSONL、CSV，以及包含用例的 ZIP 或文件夹",
     });
     expect(fileDecision("customs.zip", ["zip"])).toEqual({ ok: true, extension: "zip" });
+  });
+
+  it("names the files inside a folder", () => {
+    expect(folderShape(["notes.pdf", "a.csv", "nested/b.json"])).toEqual({
+      label: "JSON、CSV，另有 PDF 附件",
+      parseable: true,
+    });
+    expect(folderShape(["ny-terminal/case.json", "ny-terminal/report.pdf"])).toEqual({
+      label: "海关用例（case.json 和 PDF）",
+      parseable: true,
+    });
+    expect(folderShape(["readme.txt"]).parseable).toBe(false);
   });
 });

@@ -65,6 +65,7 @@ def _celery_sender(event: OutboxEvent) -> None:
                 "run_id": payload["runId"],
                 "execution_id": payload["executionId"],
                 "evaluator_version_ids": payload["evaluatorVersionIds"],
+                "judge_config_version_id": payload.get("judgeConfigVersionId"),
             }
         )
     else:

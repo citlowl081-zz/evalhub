@@ -21,7 +21,11 @@ from evalhub.application.provenance import (
     worker_can_execute,
 )
 from evalhub.application.rag_attribution import attribute_rag_trial
-from evalhub.application.scoring_standards import require_scoring_case_type
+from evalhub.application.scoring_standards import (
+    SCORE_RESPONSE_SCHEMA,
+    one_standard,
+    require_scoring_case_type,
+)
 from evalhub.application.trace_records import (
     matches_trace_query,
     trace_record_detail,
@@ -249,14 +253,21 @@ class EvalHubService:
             endpoint = adapter_config.get("endpoint")
             if not endpoint:
                 raise ValueError("configurable-http requires endpoint")
-            allowed = effective_allowed_hosts(
-                adapter_config.get("allowed_hosts", []),
-                self.settings.allowed_target_hosts,
-            )
-            EndpointPolicy(
-                allowed_hosts=allowed,
-                allow_private_networks=self.settings.allow_private_targets,
-            ).validate(endpoint, adapter_config)
+            self._validate_target_url(endpoint, adapter_config)
+        if adapter_name == "customs-gateway":
+            gateway = str(adapter_config.get("gateway_url") or "").strip()
+            if not gateway:
+                raise ValueError("customs-gateway requires gateway_url")
+            for key in ("username_secret_ref", "password_secret_ref"):
+                ref = str(adapter_config.get(key) or "")
+                if not ref.startswith(("env://", "secret://")):
+                    raise ValueError(f"{key} must be an env:// or secret:// reference")
+            mode = str(adapter_config.get("agent_execution_mode", "")).upper()
+            if mode not in {"MOCK", "TEST", "SANDBOX"}:
+                raise ValueError(
+                    "海关后台必须声明 agent_execution_mode 为 MOCK、TEST 或 SANDBOX"
+                )
+            self._validate_target_url(gateway, adapter_config)
         target = TargetVersion(
             target_id=target_id,
             version=self.repository.next_version_no("target", target_id),
@@ -270,6 +281,8 @@ class EvalHubService:
     def test_target_connection(self, target_version_id: str) -> dict[str, Any]:
         target = self.repository.get_target(target_version_id)
         endpoint = target.adapter_config.get("endpoint")
+        if not endpoint and target.adapter_config.get("gateway_url"):
+            endpoint = str(target.adapter_config["gateway_url"]).rstrip("/") + "/api/auth/me"
         if not endpoint:
             return {
                 "status": "NOT_APPLICABLE",
@@ -294,6 +307,16 @@ class EvalHubService:
             }
         except httpx.HTTPError as exc:
             return {"status": "FAILED", "error": type(exc).__name__}
+
+    def _validate_target_url(self, url: str, adapter_config: dict[str, Any]) -> None:
+        allowed = effective_allowed_hosts(
+            adapter_config.get("allowed_hosts", []),
+            self.settings.allowed_target_hosts,
+        )
+        EndpointPolicy(
+            allowed_hosts=allowed,
+            allow_private_networks=self.settings.allow_private_targets,
+        ).validate(url, adapter_config)
 
     def create_benchmark(self, *, name: str, benchmark_type: str, description: str | None) -> str:
         return self.repository.create_benchmark(name, benchmark_type, description)
@@ -605,6 +628,13 @@ class EvalHubService:
         selected_evaluators = list(evaluator_version_ids or benchmark.evaluator_version_ids)
         if len(selected_evaluators) != len(set(selected_evaluators)):
             raise ValueError("evaluatorVersionIds must not contain duplicates")
+        if not judge_ids:
+            attached = self._project_judge(dataset.id)
+            if attached is not None:
+                rubric_id, judge_id = attached
+                if rubric_id not in selected_evaluators:
+                    selected_evaluators.append(rubric_id)
+                judge_ids = [judge_id]
         compatibility = self.rag_compatibility(
             benchmark_version_id=benchmark_version_id,
             target_version_id=target_version_id,
@@ -675,6 +705,101 @@ class EvalHubService:
             response_json={"id": run.id},
         )
         return run, trials
+
+    def start_run(
+        self,
+        *,
+        name: str,
+        benchmark_version_id: str | None,
+        dataset_version_id: str | None,
+        target_version_id: str,
+        idempotency_key: str,
+        **options: Any,
+    ) -> tuple[EvaluationRun, list[Trial]]:
+        """Create a run from a dataset or a Benchmark; the Benchmark is optional."""
+        if (benchmark_version_id is None) == (dataset_version_id is None):
+            raise ValueError("请选择一份数据集，或者在高级选项里选一个 Benchmark")
+        if benchmark_version_id is not None:
+            return self.create_run(
+                name=name,
+                benchmark_version_id=benchmark_version_id,
+                target_version_id=target_version_id,
+                idempotency_key=idempotency_key,
+                **options,
+            )
+        request_hash = content_hash(
+            {
+                "name": name,
+                "datasetVersionId": dataset_version_id,
+                "targetVersionId": target_version_id,
+                "options": {
+                    key: value.value if isinstance(value, RagEvaluationMode) else value
+                    for key, value in options.items()
+                },
+            }
+        )
+        existing = self.repository.get_idempotency(idempotency_key, request_hash)
+        if existing:
+            return self.repository.get_run(existing["id"]), self.repository.list_trials(
+                existing["id"]
+            )
+        if not self.repository.get_dataset(dataset_version_id).cases:
+            raise ValueError("这份数据集没有用例")
+        run, trials = self.create_run(
+            name=name,
+            benchmark_version_id=self._dataset_benchmark(dataset_version_id),
+            target_version_id=target_version_id,
+            idempotency_key=f"{idempotency_key}:run"[:200],
+            **options,
+        )
+        self.repository.save_idempotency(idempotency_key, request_hash, {"id": run.id})
+        return run, trials
+
+    def _dataset_benchmark(self, dataset_version_id: str) -> str:
+        benchmark_name = f"数据集 {dataset_version_id[:8]}·自动"
+        reusable = next(
+            (
+                version["id"]
+                for row in self.repository.list_benchmarks()
+                if row.get("name") == benchmark_name
+                for version in self.repository.list_versions("benchmark", str(row["id"]))
+                if version["status"] == "PUBLISHED"
+                and self.repository.get_benchmark(version["id"]).dataset_version_id
+                == dataset_version_id
+            ),
+            None,
+        )
+        if reusable is not None:
+            return str(reusable)
+        benchmark_id = next(
+            (
+                str(row["id"])
+                for row in self.repository.list_benchmarks()
+                if row.get("name") == benchmark_name
+            ),
+            None,
+        ) or self.create_benchmark(
+            name=benchmark_name,
+            benchmark_type="MIXED",
+            description="创建测评时按数据集自动生成；指标在任务里选。",
+        )
+        benchmark = self.create_benchmark_version(
+            benchmark_id=benchmark_id,
+            dataset_version_id=dataset_version_id,
+            evaluator_names=[],
+            trials_per_case=1,
+            threshold_policy={},
+            rag_mode=None,
+            publish=True,
+        )
+        return benchmark.id
+
+    def _evaluator_id(self, name: str) -> str:
+        return next(
+            str(row["id"])
+            for row in self.repository.list_evaluator_versions()
+            if row["name"] == name
+        )
 
     def rag_compatibility(
         self,
@@ -874,16 +999,20 @@ class EvalHubService:
         execution_result_id: str,
         evaluator_version_ids: list[str],
         idempotency_key: str,
+        judge_config_version_id: str | None = None,
     ) -> dict[str, Any]:
         self.repository.get_run(run_id)
         self.repository.get_execution(execution_result_id)
         for evaluator_id in evaluator_version_ids:
             self.repository.get_evaluator(evaluator_id)
+        if judge_config_version_id:
+            self.repository.get_judge_config(judge_config_version_id)
         request_hash = content_hash(
             {
                 "runId": run_id,
                 "executionResultId": execution_result_id,
                 "evaluatorVersionIds": evaluator_version_ids,
+                "judgeConfigVersionId": judge_config_version_id,
             }
         )
         response = {
@@ -891,17 +1020,20 @@ class EvalHubService:
             "executionResultId": execution_result_id,
             "eventId": new_id(),
         }
+        payload: dict[str, Any] = {
+            "runId": run_id,
+            "executionId": execution_result_id,
+            "evaluatorVersionIds": evaluator_version_ids,
+        }
+        if judge_config_version_id:
+            payload["judgeConfigVersionId"] = judge_config_version_id
         event = OutboxEvent(
             id=response["eventId"],
             project_id=self.repository.project_id,
             event_type="RESCORE_EXECUTION",
             aggregate_type="EXECUTION_RESULT",
             aggregate_id=execution_result_id,
-            payload={
-                "runId": run_id,
-                "executionId": execution_result_id,
-                "evaluatorVersionIds": evaluator_version_ids,
-            },
+            payload=payload,
             status=OutboxEventStatus.READY,
             idempotency_key=f"rescore:{run_id}:{execution_result_id}:{idempotency_key}",
         )
@@ -911,6 +1043,245 @@ class EvalHubService:
             request_hash=request_hash,
             response_json=response,
         )
+
+    def judge_score_run(
+        self,
+        *,
+        run_id: str,
+        standard_id: str | None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Score every executed trial with the active scoring model of the run's lane."""
+        run = self.repository.get_run(run_id)
+        model, standard, judge_id = self._scoring_judge(run.spec.dataset_version_id, standard_id)
+        self.ensures_builtin_evaluators()
+        rubric_id = self._evaluator_id("rubric_judge")
+        executions = [
+            trial.execution_result_id
+            for trial in self.repository.list_trials(run_id)
+            if trial.execution_result_id
+        ]
+        if not executions:
+            raise ValueError("这次运行没有可评分的执行结果")
+        for execution_id in executions:
+            self.rescore(
+                run_id=run_id,
+                execution_result_id=execution_id,
+                evaluator_version_ids=[rubric_id],
+                idempotency_key=f"{idempotency_key}:{execution_id}"[:200],
+                judge_config_version_id=judge_id,
+            )
+        return {
+            "runId": run_id,
+            "judgeConfigVersionId": judge_id,
+            "model": model.get("modelId"),
+            "modelName": model.get("name"),
+            "standard": standard["name"],
+            "queued": len(executions),
+        }
+
+    def _scoring_judge(
+        self,
+        dataset_version_id: str,
+        standard_id: str | None,
+    ) -> tuple[dict[str, Any], dict[str, Any], str]:
+        lane = self._scoring_lane(dataset_version_id)
+        model = next(
+            (
+                row
+                for row in self.repository.list_model_provider_versions()
+                if row.get("purpose") == ModelProviderPurpose.JUDGE.value
+                and row.get("caseType") == lane
+                and row.get("active")
+            ),
+            None,
+        )
+        if model is None:
+            raise ValueError(f"模型配置里还没有使用中的 {lane} 打分模型")
+        standard = one_standard(self.repository.list_evaluation_standards(), lane)
+        if standard_id is not None and standard_id != standard["id"]:
+            raise ValueError("打分只能使用这一系统对应的那一条提示词")
+        return model, standard, self._judge_config_for(model, standard)
+
+    def _project_judge(self, dataset_version_id: str) -> tuple[str, str] | None:
+        """The project's prompt and active model for this dataset, when both exist."""
+        try:
+            _model, _standard, judge_id = self._scoring_judge(dataset_version_id, None)
+        except ValueError:
+            return None
+        self.ensures_builtin_evaluators()
+        return self._evaluator_id("rubric_judge"), judge_id
+
+    def judge_scores(self, run_id: str) -> list[dict[str, Any]]:
+        """Latest judge-backed batch of every trial, newest first."""
+        rows = []
+        for trial in self.repository.list_trials(run_id):
+            row: dict[str, Any] = {
+                "trialId": trial.id,
+                "caseKey": trial.case_key,
+                "executionResultId": trial.execution_result_id,
+                "batchId": None,
+                "status": None,
+                "score": None,
+                "reason": None,
+                "judgeConfigVersionId": None,
+                "error": None,
+            }
+            if trial.execution_result_id:
+                batches = [
+                    batch
+                    for batch in self.repository.list_batches(trial.execution_result_id)
+                    if batch.judge_config_version_ids
+                ]
+                if batches:
+                    batch = max(batches, key=lambda item: item.created_at)
+                    results = self.repository.list_results(batch.id)
+                    row.update(
+                        batchId=batch.id,
+                        status=batch.status.value,
+                        judgeConfigVersionId=batch.judge_config_version_ids[0],
+                    )
+                    if results:
+                        result = results[0]
+                        row.update(
+                            status=result.status.value,
+                            score=result.score.normalized,
+                            reason=result.score.reason,
+                            error=result.error.message if result.error else None,
+                        )
+            rows.append(row)
+        return rows
+
+    def run_board(
+        self,
+        *,
+        lane: str | None,
+        status: str | None,
+        query: str | None,
+        newest_first: bool,
+        page: int,
+        page_size: int,
+    ) -> dict[str, Any]:
+        """Runs of the project with their lane, dataset, target and judge score summary."""
+        dataset_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
+        }
+        target_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_targets()
+        }
+        datasets: dict[str, tuple[str | None, str | None, int]] = {}
+        targets: dict[str, str | None] = {}
+        rows = []
+        for run in self.repository.list_runs(limit=1000):
+            dataset_id = run.spec.dataset_version_id
+            if dataset_id not in datasets:
+                try:
+                    dataset = self.repository.get_dataset(dataset_id)
+                    kinds = {case.case_type.value for case in dataset.cases}
+                    run_lane = next(
+                        (item for item in ("AGENT", "RAG", "LLM") if item in kinds), None
+                    )
+                    datasets[dataset_id] = (
+                        run_lane,
+                        dataset_names.get(dataset.dataset_id),
+                        dataset.version,
+                    )
+                except Exception:  # noqa: BLE001
+                    datasets[dataset_id] = (None, None, 0)
+            target_id = run.spec.target_version_id
+            if target_id not in targets:
+                try:
+                    targets[target_id] = target_names.get(
+                        self.repository.get_target(target_id).target_id
+                    )
+                except Exception:  # noqa: BLE001
+                    targets[target_id] = None
+            run_lane, dataset_name, dataset_version = datasets[dataset_id]
+            finished = run.finished_at
+            started = run.started_at
+            rows.append(
+                {
+                    "id": run.id,
+                    "name": run.spec.name,
+                    "status": run.status.value,
+                    "lane": run_lane,
+                    "datasetName": dataset_name,
+                    "datasetVersion": dataset_version or None,
+                    "targetName": targets[target_id],
+                    "judged": bool(run.spec.judge_config_version_ids),
+                    "createdAt": run.created_at.isoformat(),
+                    "startedAt": started.isoformat() if started else None,
+                    "finishedAt": finished.isoformat() if finished else None,
+                    "durationSeconds": (finished - (started or run.created_at)).total_seconds()
+                    if finished
+                    else None,
+                    "spec": run.spec.model_dump(mode="json"),
+                }
+            )
+        lane_counts = {"ALL": len(rows)}
+        for row in rows:
+            key = row["lane"] or "OTHER"
+            lane_counts[key] = lane_counts.get(key, 0) + 1
+        status_counts: dict[str, int] = {}
+        for row in rows:
+            status_counts[row["status"]] = status_counts.get(row["status"], 0) + 1
+        needle = (query or "").strip().lower()
+        statuses = {item for item in (status or "").split(",") if item}
+        selected = [
+            row
+            for row in rows
+            if (not lane or (row["lane"] or "OTHER") == lane)
+            and (not statuses or row["status"] in statuses)
+            and (
+                not needle
+                or needle in str(row["name"]).lower()
+                or needle in str(row["datasetName"] or "").lower()
+                or needle in str(row["targetName"] or "").lower()
+                or needle in row["id"]
+            )
+        ]
+        selected.sort(key=lambda row: row["createdAt"], reverse=newest_first)
+        start = (page - 1) * page_size
+        items = selected[start : start + page_size]
+        for row in items:
+            scores = [
+                item["score"]
+                for item in self.judge_scores(row["id"])
+                if item["score"] is not None
+            ]
+            row["scoredCount"] = len(scores)
+            row["averageScore"] = sum(scores) / len(scores) if scores else None
+            row["totalTrials"] = len(self.repository.list_trials(row["id"]))
+        return {
+            "data": items,
+            "pagination": {"page": page, "pageSize": page_size, "total": len(selected)},
+            "laneCounts": lane_counts,
+            "statusCounts": status_counts,
+        }
+
+    def _scoring_lane(self, dataset_version_id: str) -> str:
+        dataset = self.repository.get_dataset(dataset_version_id)
+        kinds = {case.case_type.value for case in dataset.cases}
+        for lane in ("AGENT", "RAG", "LLM"):
+            if lane in kinds:
+                return lane
+        raise ValueError("这次运行的用例没有 RAG、LLM 或 Agent 类型")
+
+    def _judge_config_for(self, model: dict[str, Any], standard: dict[str, Any]) -> str:
+        prompt = str(standard["promptTemplate"])
+        for row in self.repository.list_judge_configs():
+            if row.get("providerVersionId") == model["id"] and row.get("promptTemplate") == prompt:
+                return str(row["id"])
+        fingerprint = content_hash({"model": model["id"], "prompt": prompt})[:8]
+        config = self.create_judge_config(
+            name=f"{model.get('name')}·{standard['name']}·{fingerprint}"[:200],
+            provider_version_id=model["id"],
+            model="",
+            prompt_template=prompt,
+            generation_params={},
+            response_schema=SCORE_RESPONSE_SCHEMA,
+        )
+        return config.id
 
     def run_progress(self, run_id: str) -> dict[str, Any]:
         run = self.repository.get_run(run_id)

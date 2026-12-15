@@ -760,6 +760,165 @@ def test_dataset_unfreeze_adds_cases_and_reports_the_total(client: TestClient) -
 
 
 @pytest.mark.postgres
+def test_a_run_can_start_from_a_dataset_without_a_benchmark(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "evalhub.adapters.http.socket.getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(
+        deps,
+        "settings",
+        replace(
+            settings,
+            allowed_target_hosts=frozenset({"customs.example"}),
+            allowed_model_hosts=frozenset({"judge.example"}),
+        ),
+    )
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+    target = client.post(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=headers,
+        json={"name": "customs", "targetType": "AGENT"},
+    ).json()
+    version = client.post(
+        f"/api/v1/projects/{project_id}/targets/{target['id']}/versions",
+        headers=headers,
+        json={
+            "adapterName": "customs-gateway",
+            "adapterConfig": {
+                "gateway_url": "https://customs.example",
+                "username_secret_ref": "env://CUSTOMS_USERNAME",
+                "password_secret_ref": "env://CUSTOMS_PASSWORD",
+                "allowed_hosts": ["customs.example"],
+                "agent_execution_mode": "TEST",
+            },
+            "capabilities": ["TOOLS", "TRACE"],
+            "publish": True,
+        },
+    )
+    assert version.status_code == 200, version.text
+    dataset = client.post(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=headers,
+        json={"name": "customs-cases", "kind": "AGENT"},
+    ).json()
+    added = client.post(
+        f"/api/v1/projects/{project_id}/datasets/{dataset['id']}/cases",
+        headers=headers,
+        json={"caseKey": "q1", "caseType": "AGENT", "query": "进口需要哪些单证"},
+    )
+    assert added.status_code == 200, added.text
+    dataset_version_id = client.get(
+        f"/api/v1/projects/{project_id}/datasets/{dataset['id']}/versions",
+        headers=headers,
+    ).json()[-1]["id"]
+
+    neither = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "customs-neither"},
+        json={"name": "customs smoke", "targetVersionId": version.json()["id"]},
+    )
+    assert neither.status_code == 422, neither.text
+
+    runs = []
+    for key in ("customs-first", "customs-second"):
+        response = client.post(
+            f"/api/v1/projects/{project_id}/runs",
+            headers={**headers, "Idempotency-Key": key},
+            json={
+                "name": "customs smoke",
+                "datasetVersionId": dataset_version_id,
+                "targetVersionId": version.json()["id"],
+            },
+        )
+        assert response.status_code == 202, response.text
+        runs.append(response.json()["id"])
+    assert runs[0] != runs[1]
+    benchmarks = [
+        client.get(f"/api/v1/projects/{project_id}/runs/{run_id}", headers=headers).json()
+        for run_id in runs
+    ]
+    assert benchmarks[0]["spec"]["benchmarkVersionId"] == benchmarks[1]["spec"][
+        "benchmarkVersionId"
+    ]
+
+    no_model = client.post(
+        f"/api/v1/projects/{project_id}/runs/{runs[0]}/judge-scores",
+        headers={**headers, "Idempotency-Key": "judge-first"},
+        json={},
+    )
+    assert no_model.status_code == 422, no_model.text
+    assert "使用中的 AGENT 打分模型" in no_model.text
+    scores = client.get(
+        f"/api/v1/projects/{project_id}/runs/{runs[0]}/judge-scores",
+        headers=headers,
+    )
+    assert scores.status_code == 200, scores.text
+    assert scores.json()["data"][0]["score"] is None
+    assert benchmarks[0]["spec"]["judgeConfigVersionIds"] == []
+
+    model = client.post(
+        f"/api/v1/projects/{project_id}/model-providers",
+        headers=headers,
+        json={"name": "Qwen 打分", "purpose": "JUDGE", "caseType": "AGENT"},
+    )
+    assert model.status_code == 200, model.text
+    model_version = client.post(
+        f"/api/v1/projects/{project_id}/model-providers/{model.json()['id']}/versions",
+        headers=headers,
+        json={
+            "baseUrl": "https://judge.example/v1",
+            "modelId": "Qwen3.6-27B",
+            "secretRef": "env://EVALHUB_QWEN_API_KEY",
+            "allowedHosts": ["judge.example"],
+            "capabilities": ["CHAT"],
+        },
+    )
+    assert model_version.status_code == 200, model_version.text
+    standard = client.post(
+        f"/api/v1/projects/{project_id}/evaluation-standards",
+        headers=headers,
+        json={
+            "name": "回答质量",
+            "caseType": "AGENT",
+            "standard": "答到点上接近 1。",
+            "promptTemplate": "输入 {input}\n标准 {expected}\n输出 {output}",
+        },
+    )
+    assert standard.status_code == 200, standard.text
+    scored = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "customs-scored"},
+        json={
+            "name": "customs scored",
+            "datasetVersionId": dataset_version_id,
+            "targetVersionId": version.json()["id"],
+        },
+    )
+    assert scored.status_code == 202, scored.text
+    spec = client.get(
+        f"/api/v1/projects/{project_id}/runs/{scored.json()['id']}", headers=headers
+    ).json()["spec"]
+    assert len(spec["judgeConfigVersionIds"]) == 1
+    assert spec["benchmarkVersionId"] == benchmarks[0]["spec"]["benchmarkVersionId"]
+    board = client.get(
+        f"/api/v1/projects/{project_id}/runs/board",
+        headers=headers,
+        params={"lane": "AGENT", "order": "asc"},
+    )
+    assert board.status_code == 200, board.text
+    listed = board.json()
+    assert listed["laneCounts"]["AGENT"] == 3
+    assert [row["id"] for row in listed["data"]] == [*runs, scored.json()["id"]]
+    assert listed["data"][0]["datasetName"] == "customs-cases"
+    assert listed["data"][0]["averageScore"] is None
+
+
+@pytest.mark.postgres
 def test_scoring_models_can_be_selected_and_standards_stay_separate(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -842,7 +1001,19 @@ def test_scoring_models_can_be_selected_and_standards_stay_separate(
         },
     )
     assert created.status_code == 200, created.text
+    assert created.json()["projectId"] == project_id
     assert "promptTemplate" in created.json()
+    duplicate = client.post(
+        f"/api/v1/projects/{project_id}/evaluation-standards",
+        headers=headers,
+        json={
+            "name": "另一条 Agent 标准",
+            "caseType": "AGENT",
+            "standard": "另一条标准。",
+            "promptTemplate": "输入 {input}\n标准 {expected}\n输出 {output}",
+        },
+    )
+    assert duplicate.status_code == 409, duplicate.text
     deleted = client.delete(
         f"/api/v1/projects/{project_id}/evaluation-standards/{created.json()['id']}",
         headers=headers,

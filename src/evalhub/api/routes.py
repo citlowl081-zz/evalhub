@@ -35,6 +35,7 @@ from evalhub.api.schemas import (
     EvaluationStandardRequest,
     EvaluationStandardUpdateRequest,
     JudgeConfigRequest,
+    JudgeScoreRequest,
     LoginRequest,
     LoginResponse,
     ModelProviderCreateRequest,
@@ -761,6 +762,12 @@ def list_agent_environments(
     )
 
 
+def _standard_http_error(exc: RepositoryError) -> HTTPException:
+    if str(exc) == "这一类已经有提示词标准":
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=404, detail="evaluation standard not found")
+
+
 @router.get("/projects/{project_id}/evaluation-standards")
 def list_evaluation_standards(
     repository: PostgresRepository = Depends(get_repository),
@@ -784,6 +791,8 @@ def create_evaluation_standard(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        raise _standard_http_error(exc) from exc
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail="同一类下已有同名标准") from exc
 
@@ -808,7 +817,7 @@ def update_evaluation_standard(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RepositoryError as exc:
-        raise HTTPException(status_code=404, detail="evaluation standard not found") from exc
+        raise _standard_http_error(exc) from exc
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail="同一类下已有同名标准") from exc
 
@@ -925,11 +934,12 @@ def create_run(
     service: EvalHubService = Depends(get_service),
 ) -> RunCreateResponse:
     try:
-        run, trials = service.create_run(
+        run, trials = service.start_run(
             name=payload.name,
             experiment_name=payload.experimentName,
             experiment_allowed_changes=payload.experimentAllowedChanges,
             benchmark_version_id=payload.benchmarkVersionId,
+            dataset_version_id=payload.datasetVersionId,
             target_version_id=payload.targetVersionId,
             evaluator_version_ids=payload.evaluatorVersionIds,
             judge_config_version_ids=payload.judgeConfigVersionIds,
@@ -970,6 +980,26 @@ def list_runs(
         page,
         page_size,
         total,
+    )
+
+
+@router.get("/projects/{project_id}/runs/board")
+def run_board(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+    lane: str | None = Query(default=None, pattern="^(AGENT|RAG|LLM|OTHER)$"),
+    status_filter: str | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, max_length=200),
+    order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return service.run_board(
+        lane=lane,
+        status=status_filter,
+        query=q,
+        newest_first=order == "desc",
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -1130,9 +1160,41 @@ def rescore_run(
             execution_result_id=payload.executionResultId,
             evaluator_version_ids=payload.evaluatorVersionIds,
             idempotency_key=idempotency_key,
+            judge_config_version_id=payload.judgeConfigVersionId,
         )
     except (RepositoryError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/judge-scores",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def judge_score_run(
+    run_id: str,
+    payload: JudgeScoreRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8)],
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.judge_score_run(
+            run_id=run_id,
+            standard_id=payload.standardId,
+            idempotency_key=idempotency_key,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/judge-scores")
+def list_judge_scores(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return {"data": sanitize_value(service.judge_scores(run_id))}
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/report")

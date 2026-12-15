@@ -1,4 +1,4 @@
-export type ScorePromptId = "rubric" | "correctness" | "completeness" | "customs" | "custom";
+export type ScorePromptId = "rubric" | "correctness" | "completeness" | "reference_free" | "customs" | "custom";
 
 export type ScorePrompt = {
   id: ScorePromptId;
@@ -73,6 +73,28 @@ export const SCORE_PROMPTS: ScorePrompt[] = [
       "先按标准答案拆出必须回答的要点，再看实际输出是否逐条覆盖。无关的额外内容不额外加分。",
       "分数使用 0 到 1，按覆盖比例取值。理由列出已覆盖和未覆盖的要点。",
       "只返回一个 JSON 对象，字段是 score 和 reason。材料不足以判断时在 reason 里说明，不要猜一个分数。",
+      "",
+      "任务输入：",
+      "{input}",
+      "",
+      "标准答案：",
+      "{expected}",
+      "",
+      "实际输出：",
+      "{output}",
+    ].join("\n"),
+  },
+  {
+    id: "reference_free",
+    name: "回答质量（无标准答案）",
+    summary: "没有标准答案时，只看问题和回答本身：是否切题、准确、完整、可执行。",
+    standard: "切题、无明显错误、要点齐全且能直接指导操作时接近 1。答非所问或有明显错误时接近 0。",
+    template: [
+      "你是评测评分员。只根据下面的材料打分，不要补充材料里没有的事实。",
+      "标准答案可能为空（null 或 {{}}）。为空时不要因为缺少标准答案扣分，只根据任务输入判断实际输出的质量；不为空时把它当作参考。",
+      "按这几方面判断：是否回答了所问的问题；事实和规定有没有明显错误；关键要点是否齐全；是否清楚、能直接指导下一步。",
+      "回答只是在追问或索要资料时，判断这样追问对这个问题是否合理，合理时不要给 0 分。",
+      "分数使用 0 到 1。只返回一个 JSON 对象，字段是 score 和 reason。reason 用中文，写清扣分原因。",
       "",
       "任务输入：",
       "{input}",

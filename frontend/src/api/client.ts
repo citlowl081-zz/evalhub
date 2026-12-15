@@ -1,3 +1,5 @@
+import { validationDetails } from "../flows/runModules";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -58,7 +60,9 @@ export function errorFromResponse(response: Response, payload: unknown): ApiErro
   const body = record(payload);
   const error = record(body?.error);
   const code = typeof error?.code === "string" ? error.code : `HTTP_${response.status}`;
-  const message = typeof error?.message === "string" ? error.message : response.statusText || "request failed";
+  const baseMessage = typeof error?.message === "string" ? error.message : response.statusText || "request failed";
+  const details = validationDetails(error?.details);
+  const message = details ? `${baseMessage}：${details}` : baseMessage;
   const requestId = typeof error?.requestId === "string" ? error.requestId : undefined;
   return new ApiError(message, response.status, code, requestId);
 }
@@ -328,6 +332,12 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     apiRequest<Page<JsonRecord>>("GET", projectPath(projectId, "/runs"), { token, signal, query }),
+  runBoard: (token: string, projectId: string, query: Query, signal?: AbortSignal) =>
+    apiRequest<Page<JsonRecord> & { laneCounts: Record<string, number>; statusCounts: Record<string, number> }>(
+      "GET",
+      projectPath(projectId, "/runs/board"),
+      { token, signal, query },
+    ),
   getRun: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}`), { token, signal }),
   progress: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
@@ -387,6 +397,17 @@ export const api = {
       token,
       body,
       idempotencyKey,
+    }),
+  judgeScoreRun: (token: string, projectId: string, runId: string, body: JsonRecord, idempotencyKey: string) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/judge-scores`), {
+      token,
+      body,
+      idempotencyKey,
+    }),
+  listJudgeScores: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
+    apiRequest<{ data: JsonRecord[] }>("GET", projectPath(projectId, `/runs/${runId}/judge-scores`), {
+      token,
+      signal,
     }),
   report: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/report`), { token, signal }),

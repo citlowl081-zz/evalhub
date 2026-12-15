@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Descriptions, Select, Space, Table, Tabs, Tag } from "antd";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { MetricBars } from "../components/MetricBars";
@@ -33,7 +33,7 @@ export function RunDetailPage() {
     <div className="page">
       <div className="page-heading">
         <div>
-          <h1>评测任务 {runId}</h1>
+          <h1>测评详情 {runId}</h1>
           <p>报告、Trace 和重新评分都读取真实接口。缺失指标保持为空，不会显示成 0 分。</p>
         </div>
         <Button
@@ -58,6 +58,7 @@ export function RunDetailPage() {
       </QueryState>
       <Tabs
         items={[
+          { key: "judge", label: "打分", children: <JudgeScorePanel projectId={projectId} token={token} runId={runId} active={active} /> },
           { key: "rag", label: "RAG 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="rag" /> },
           { key: "agent", label: "Agent 报告", children: <ReportPanel projectId={projectId} token={token} runId={runId} kind="agent" /> },
           { key: "trials", label: "样本", children: <TrialsPanel projectId={projectId} token={token} runId={runId} /> },
@@ -297,6 +298,137 @@ function FailurePanel({ projectId, token, runId }: PanelProps) {
       />
     </QueryState>
   );
+}
+
+const JUDGE_STATUS: Record<string, string> = {
+  PASSED: "已评分",
+  FAILED: "已评分",
+  JUDGE_ERROR: "打分模型出错",
+  EVALUATOR_ERROR: "评分器出错",
+  DATA_MISSING: "缺少数据",
+  NOT_APPLICABLE: "不适用",
+  INCOMPLETE: "评分中",
+};
+
+function JudgeScorePanel({ projectId, token, runId, active }: PanelProps & { active: boolean }) {
+  const [staleBatches, setStaleBatches] = useState<Set<string> | null>(null);
+  const [submittedAt, setSubmittedAt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const scores = useQuery({
+    queryKey: ["judge-scores", projectId, runId],
+    queryFn: ({ signal }) => api.listJudgeScores(token, projectId, runId, signal),
+    refetchInterval: (query) => {
+      if (active) {
+        return 3000;
+      }
+      if (!staleBatches || Date.now() - submittedAt > 180000) {
+        return false;
+      }
+      const rows = query.state.data?.data ?? [];
+      return rows.some((row) => waitingForScore(row, staleBatches)) ? 3000 : false;
+    },
+  });
+  const rows = scores.data?.data ?? [];
+  const waiting = staleBatches !== null && rows.some((row) => waitingForScore(row, staleBatches));
+  const { refetch } = scores;
+  useEffect(() => {
+    if (!active) {
+      void refetch();
+    }
+  }, [active, refetch]);
+
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Alert
+        type="info"
+        showIcon
+        message="运行时会自动用本项目对应的提示词和正在使用的打分模型评分。这里可以再评一次。只读已有回答，不会重新调用被测系统，旧分数保留。"
+      />
+      {notice ? <Alert type="success" message={notice} /> : null}
+      {error ? <Alert type="error" message={error} /> : null}
+      <Space wrap>
+        <Button
+          type="primary"
+          loading={busy || waiting}
+          onClick={async () => {
+            setError(null);
+            setNotice(null);
+            setBusy(true);
+            try {
+              const before = new Set(rows.map((row) => text(row.batchId)).filter(Boolean));
+              const result = await api.judgeScoreRun(
+                token,
+                projectId,
+                runId,
+                { standardId: null },
+                idempotencyKey(),
+              );
+              setStaleBatches(before);
+              setSubmittedAt(Date.now());
+              setNotice(
+                `已提交 ${text(result.queued)} 条，用 ${text(result.modelName)}（${text(result.model)}）按「${text(result.standard)}」打分。`,
+              );
+              await scores.refetch();
+            } catch (caught) {
+              setError(errorPresentation(caught).detail);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {waiting ? "评分中" : "用打分模型评分"}
+        </Button>
+      </Space>
+      <QueryState isLoading={scores.isLoading} error={scores.error}>
+        <Table
+          size="small"
+          rowKey={(row) => text(row.trialId)}
+          dataSource={rows}
+          pagination={false}
+          columns={[
+            { title: "用例", dataIndex: "caseKey", width: 180 },
+            {
+              title: "状态",
+              width: 120,
+              render: (_value, row) => {
+                if (!row.executionResultId) {
+                  return <Tag>没有回答</Tag>;
+                }
+                if (!row.batchId || (staleBatches && waitingForScore(row, staleBatches))) {
+                  return <Tag>{staleBatches ? "评分中" : "未评分"}</Tag>;
+                }
+                const status = text(row.status);
+                return <Tag color={status === "PASSED" || status === "FAILED" ? "green" : "orange"}>{JUDGE_STATUS[status] ?? status}</Tag>;
+              },
+            },
+            {
+              title: "分数",
+              dataIndex: "score",
+              width: 90,
+              render: (value) => (numberOrNull(value) === null ? "—" : formatMetric(numberOrNull(value))),
+            },
+            {
+              title: "理由",
+              render: (_value, row) => <SafeText value={row.reason ?? row.error ?? ""} />,
+            },
+          ]}
+        />
+      </QueryState>
+    </Space>
+  );
+}
+
+function waitingForScore(row: JsonRecord, staleBatches: Set<string>): boolean {
+  if (!row.executionResultId) {
+    return false;
+  }
+  const batchId = text(row.batchId);
+  if (!batchId || staleBatches.has(batchId)) {
+    return true;
+  }
+  return text(row.status) === "INCOMPLETE" && !row.reason && !row.error;
 }
 
 function RescorePanel({ projectId, token, runId }: PanelProps) {

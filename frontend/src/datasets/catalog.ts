@@ -39,7 +39,29 @@ export type DatasetListItem = {
   kind: string;
   description: string;
   caseCount: number;
+  dataType?: string;
 };
+
+export function folderShape(names: string[]): { label: string; parseable: boolean } {
+  const files = names.map((name) => name.replace(/\\/g, "/").toLowerCase()).filter((name) => name && !name.endsWith("/"));
+  if (files.some((name) => name === "manifest.json" || name.endsWith("/manifest.json"))) {
+    return { label: "海关用例（manifest.json）", parseable: true };
+  }
+  if (files.some((name) => name === "case.json" || name.endsWith("/case.json"))) {
+    const pdf = files.some((name) => name.endsWith(".pdf"));
+    return { label: pdf ? "海关用例（case.json 和 PDF）" : "海关用例（case.json）", parseable: true };
+  }
+  const kinds = [
+    files.some((name) => name.endsWith(".json")) ? "JSON" : "",
+    files.some((name) => name.endsWith(".jsonl")) ? "JSONL" : "",
+    files.some((name) => name.endsWith(".csv")) ? "CSV" : "",
+  ].filter(Boolean);
+  if (kinds.length === 0) {
+    return { label: "没有可解析的 JSON、JSONL 或 CSV", parseable: false };
+  }
+  const pdf = files.some((name) => name.endsWith(".pdf"));
+  return { label: `${kinds.join("、")}${pdf ? "，另有 PDF 附件" : ""}`, parseable: true };
+}
 
 export type DatasetGroup = {
   key: string;
@@ -123,7 +145,7 @@ export function fileDecision(
     return { ok: false, reason: "文件需要带扩展名" };
   }
   if (!formats.includes(extension)) {
-    return { ok: false, reason: `当前卡片只接收 ${formats.join("、")}` };
+    return { ok: false, reason: `当前只接收 ${formats.join("、")}` };
   }
   if (!PARSEABLE_FORMATS.includes(extension as (typeof PARSEABLE_FORMATS)[number])) {
     return { ok: false, reason: "平台目前只解析 JSON、JSONL、CSV，以及包含用例的 ZIP 或文件夹" };

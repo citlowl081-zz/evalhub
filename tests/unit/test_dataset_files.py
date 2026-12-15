@@ -7,6 +7,7 @@ import pytest
 from evalhub.application.dataset_files import (
     apply_case_edit,
     build_dataset_structure,
+    describe_dataset_style,
     evaluation_field_names,
     parse_dataset_bundle,
     present_target_input,
@@ -112,6 +113,27 @@ def test_case_listing_names_expected_fields_and_hides_pdf_bytes() -> None:
     assert "contentBase64" not in json.dumps(presented)
     assert presented["options"]["auditReport"]["attached"] is True
     assert presented["options"]["companyName"] == "澜桥"
+
+
+def test_folder_imports_every_csv_and_json_and_ignores_loose_pdfs() -> None:
+    cases = parse_dataset_bundle(
+        [
+            ("notes.pdf", b"%PDF"),
+            ("a.csv", "query,expected\n第一问,答案甲\n".encode()),
+            (
+                "nested/b.json",
+                json.dumps([{"id": "b", "query": "第二问", "expected": "答案乙"}]).encode(),
+            ),
+        ],
+        CaseType.LLM,
+    )
+
+    assert [case.case_key for case in cases] == ["0", "b"]
+    assert cases[0].target_input.query == "第一问"
+    assert cases[0].metadata["sourceFormat"] == "csv"
+    assert cases[1].metadata["sourceFormat"] == "json"
+    assert cases[1].evaluation_context.expected.answer == "答案乙"
+    assert describe_dataset_style(["csv", "nested/b.json", "notes.pdf"]) == "JSON、CSV"
 
 
 def test_bundle_rejects_paths_that_escape_the_archive() -> None:
