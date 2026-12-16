@@ -1,12 +1,14 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：完成 Qwen3.6-27B 三类打分模型配置、电气知识库 `electric-kb` 真实接入和共享知识库报告展示；状态 `READY_FOR_REVIEW`。代码提交 `0ffecf6`、`47bed8c`（HANDOFF 文档提交位于代码 HEAD 之后），主库迁移 `c8e1a4b72d09`，无新增迁移。
+
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 1fcbf703b4e543f03000a25f04a3c86f7061e84f
-worktree_fingerprint: 95a51fc1666682c2a9b18cf0393c45ab96421c284e326b884d0e49d07de2c615
-db_head: f4b2d0e5c813
-last_verified_at: 2026-12-16T03:14:41.833650+00:00
+git_head: 47bed8c66e4a3c0d7907b70f6c6e54d04fbb6b84
+worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+db_head: c8e1a4b72d09
+last_verified_at: 2026-12-16T03:51:59.860906+00:00
 -->
 
 ## 1. 项目目标
@@ -25,8 +27,20 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - P4-GOLDEN-PATH-01-FIX-01：`READY_FOR_REVIEW`
 - P4-F02：`NEEDS FIX`（原独立复核结论，补修待独立复核）
 - P4-F02-FIX-01：`READY_FOR_REVIEW`
+- 2026-12-16 模型配置与电气知识库 RAG 接入：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 模型配置与电气知识库 RAG 接入 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`，基线 `c3a73c86f8e3e89847827c40437c00ad068a91d8`（包含 `ljc` 最新提交）；实现提交 `0ffecf6`、`47bed8c`。不推送、不创建 PR。
+- 在项目“phase1b-e2e-1796901975”和“电气知识库检索评测”分别配置并激活 RAG、LLM、Agent 三类 `Qwen3.6-27B` 评分模型；均使用 `env://EVALHUB_QWEN_API_KEY`、`allowedHosts=["113.128.201.101"]`、`capabilities=["CHAT","STRUCTURED_OUTPUT","USAGE"]`、`maxConcurrency=8`、`extraParams={"chat_template_kwargs":{"enable_thinking":false},"max_response_bytes":2000000}`。两个项目均建立三类“综合符合度”提示词标准。`REAL_MODEL_VERIFIED`：6 个 Provider 真实连接测试和真实 Judge 结构化输出测试均为 `PASSED`。
+- 电气知识库接入已改为真实 HTTP API：登录、新建会话、绑定知识库、验证独占会话、知识问答。目标 `电气知识库 · 质量管理` 的版本 `8ab4160a-1586-4df7-a674-fe9991c4ca41` 连接测试 `PASSED`。配置只引用 `env://ELECTRIC_KB_USERNAME`、`env://ELECTRIC_KB_PASSWORD`。`SOURCE_VERIFIED`：电气后端会复用默认标题空会话，适配器通过唯一标题和搜索确认取得独占会话，最多重试 3 次，冲突时失败关闭，记录见 LL-036。
+- 检索字段按真实响应映射：优先 `local_doc_id`、切片 `id`、`similarity`、`document_name`、`local_kb_id`、`positions`；空 `chunks=[]` 保留为已采集空检索，缺版本/坏结构失败关闭。`knowledgeReview` 已接入 `LaneReport`，电气检索与既有知识库展示共用同一组件。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short` 293 passed / 36 deselected；`uv run pytest -q -m postgres --tb=short`（清空本地环境变量后）32 passed / 297 deselected；`uv run ruff check .`、架构检查、安全检查、`uv lock --check`、`uv build` 通过。前端 `npm test` 40 文件 / 111 项通过，`npm run lint`、`npm run build` 通过（保留既有大包警告）。
+- `TEST_VERIFIED` 真实 RAG 联调：质量管理 50 题未审诊断集，Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` `COMPLETED`；50/50 Trial、50 ExecutionResult、50 Trace、50 个不同 conversation id。Recall@3=0.740、Precision@3=0.247、MRR=0.673、NDCG@3=0.690；`knowledgeReview` 37 命中 / 13 未命中，50 条均有 Trace。运行墙钟 6 分 15.16 秒（并发 2），50 条 Worker Trial 用时均值 14.961 秒、P95 21.918 秒、最大 25.398 秒。
+- 浏览器实测：`/models` 显示三类 Qwen 模型、使用中标签、`extraParams.enable_thinking=false`，编辑表单“关闭思考模式”已勾选；`/targets` 显示新目标；`/runs/{runId}?tab=overview` 显示共享知识库检索报告、37/50 命中与 13 未命中、四项冻结指标；`/traces?runId=...` 和 Trace 详情可打开。
+- `NOT_VERIFIED`：50 题仍是 `UNREVIEWED` 诊断集，数值只证明真实链路可用，不是业务正式验收成绩；没有进行 32 并发的压力测试。无交付阻塞。
 
 ### 2026-12-15 RAG-REAL-01 电气知识库接入 · IN_PROGRESS
 
@@ -165,6 +179,8 @@ Domain、Repository 或 API Route。
 
 ## 5. 正在进行
 
+2026-12-16 `codex/rag-evaluation` 已完成模型配置、`electric-kb` 真实接入、共享知识库报告与真实 50 题联调，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
 P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
 P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情只在
@@ -205,6 +221,14 @@ P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情�
 
 ## 8. 环境与服务状态
 
+2026-12-16 当前运行状态：
+
+- API `127.0.0.1:58000` `/api/v1/health` 返回 `{"status":"ok"}`；Worker、Dispatcher、Recovery 均为 healthy；PostgreSQL `127.0.0.1:55432`、Redis `127.0.0.1:56379` healthy。
+- 工作台由宿主机 Vite `http://127.0.0.1:58080/` 提供当前源码；Compose `web` 容器因 58080 被该 Vite 占用保持 Created，不影响页面验证。
+- 本机电气知识库后端运行在 `127.0.0.1:9000`（Worker 通过 `host.docker.internal:9000` 访问）。Qwen 兼容接口为 `http://113.128.201.101:8000/v1`，模型 `Qwen3.6-27B`；API 与 Worker 均已加载当前源码镜像。
+- 本地运行配置保存在仓库外 `~/.config/evalhub/local.env`，只包含变量名与本地占位/默认值；不得提交到仓库。Compose 需使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
+- 当前数据库主库 Alembic `c8e1a4b72d09`，与当前分支 head 一致。
+
 2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`。工作台提交是 `7ea1f4f`。下面的运行状态仍不是 Quality Gate 结果。
 
 - Python：`uv sync --group ragas --group deepeval` 已完成，虚拟环境在 `.venv`。`uv run evalhub --help` 可执行。
@@ -226,6 +250,8 @@ c8e1a4b72d09
 ```
 
 `c8e1a4b72d09` 给评分模型增加类别和正在使用标记，并增加项目级评测标准表。`d4f8a1c63b20` 为项目增加分类和本地登录会话。Phase 3 的评测负载仍使用既有 JSONB。
+
+2026-12-16 未新增迁移；`uv run alembic current` 与 `uv run alembic heads` 均为 `c8e1a4b72d09`。
 
 ## 10. 启动命令
 
@@ -278,6 +304,42 @@ EVALHUB_PROVIDER_MOCK_URL=http://host.docker.internal:59090 \
 ```
 
 ## 12. 最近验证结果
+
+2026-12-16 `codex/rag-evaluation` 本轮实际执行：
+
+```text
+uv run ruff check .                                      All checks passed
+uv run pytest -q -m 'not postgres and not e2e' --tb=short
+  293 passed, 36 deselected, 8 warnings
+EVALHUB_ALLOWED_TARGET_HOSTS= EVALHUB_ALLOWED_MODEL_HOSTS= \
+EVALHUB_ALLOW_PRIVATE_TARGETS=false EVALHUB_QWEN_API_KEY= \
+ELECTRIC_KB_USERNAME= ELECTRIC_KB_PASSWORD= \
+  uv run pytest -q -m postgres --tb=short
+  32 passed, 297 deselected
+uv run python scripts/architecture_check.py              PASS
+uv run python scripts/security_check.py                  PASS
+uv lock --check                                          resolved 163 packages
+uv build                                                 wheel + sdist built
+uv run alembic current && uv run alembic heads            c8e1a4b72d09 (head)
+cd frontend && npm test                                  40 files, 111 passed
+cd frontend && npm run lint                              passed
+cd frontend && npm run build                             passed (existing chunk warning)
+uv run python scripts/quality_gate.py --level task       PASS 10/10 (0 FAIL/SKIP/BLOCKED)
+```
+
+真实联调：
+
+```text
+Qwen3.6-27B Provider/RAG、LLM、AGENT 两类项目连接测试      6/6 PASSED
+Qwen3.6-27B JudgeConfig 真实结构化输出测试                 PASSED (675ms)
+electric-kb /conversations 3 路并发验证                     3/3 SUCCEEDED, 3 unique conversation ids
+Run 52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71                   COMPLETED, 50/50 trials
+  Recall@3=0.740  Precision@3=0.247  MRR=0.673  NDCG@3=0.690（均 50 valid）
+  knowledgeReview: 37 hit / 13 miss, 50 traces
+  wall time: 00:06:15.159; trial mean=14.961s, p95=21.918s, max=25.398s
+```
+
+浏览器核对：`/models` 显示三类 Qwen 模型与使用中标签、扩展参数 `enable_thinking=false`、编辑表单关闭思考模式已勾选；`/targets` 显示“电气知识库 · 质量管理”；`/runs/52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71?tab=overview` 显示共享知识库报告；`/traces?runId=...` 和 Trace 详情显示登录/新建会话/绑定知识库/知识问答。50 题仍是未审诊断集，未作为正式业务成绩发布。
 
 2026-12-11 工作区冻结轮次，只记录本轮实际执行的命令：
 
@@ -766,6 +828,8 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 ## 14. 阻塞项
 
+2026-12-16 本轮无交付阻塞。50 题质量数据集未业务审核，正式验收结论仍需人工审核后才能发布；这与本轮接入交付分开记录。
+
 真实模型验收 BLOCKED。当前缺少：
 
 ```text
@@ -780,6 +844,15 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 真实模型验收仍然 BLOCKED。2026-12-14 工作台已提交到本地 `main`：`7ea1f4f`，交接记录是 `ecd75e5`。推送到 `https://github.com/citlowl081-zz/evalhub` 时被项目 Hook 拦住，远程 `main` 仍停在 `58a6206`。
 
 ## 15. 最近 Git 基线
+
+2026-12-16 当前分支 `codex/rag-evaluation`，基线 `c3a73c86f8e3e89847827c40437c00ad068a91d8`；代码提交：
+
+```text
+0ffecf6 fix: harden electric knowledge base RAG integration
+47bed8c feat(web): unify RAG knowledge review and model settings
+```
+
+`HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
 
 当前开发分支为 `wz`，Golden Path 前端实现提交：
 
@@ -831,6 +904,22 @@ fix(web): prevent stale golden-path bootstrap reuse
 - `docs/20-agent-evaluation-implementation.md`
 - `docs/21-agent-experiment-and-validation.md`
 - `docs/adr/ADR-008-agent-observability-and-evidence-first-failure-attribution.md`
+- `src/evalhub/adapters/electric.py`
+- `src/evalhub/judges/openai_compatible.py`
+- `src/evalhub/api/routes.py`
+- `src/evalhub/persistence/postgres.py`
+- `src/evalhub/services/evalhub.py`
+- `frontend/src/reports/LaneReport.tsx`
+- `frontend/src/pages/ModelsPage.tsx`
+- `frontend/src/targets/ConnectWizard.tsx`
+- `frontend/src/targets/connectFlow.ts`
+- `tests/unit/test_electric_adapter.py`
+- `tests/unit/test_judge_errors.py`
+- `tests/unit/test_kb_review.py`
+- `tests/integration/test_api.py`
+- `docs/22-frontend-workspace.md`
+- `docs/23-electric-kb-retrieval.md`
+- `docs/engineering/LESSONS_LEARNED.md`
 
 ## 17. 下一会话恢复说明
 
@@ -858,3 +947,5 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
 `langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务仍是等待 F-01 复核。
 电气知识库适配器是 `electric-kb`。项目「dianqi」里的「电气知识库」登录连接测试已通过。问答执行还没有跑。不要把这次登录写成评测通过。
+
+2026-12-16 更新：`electric-kb` 已完成真实问答和 50 题诊断 Run（`52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`），当前状态 `READY_FOR_REVIEW`；正式业务成绩仍待 50 题审核。运行 Compose 时使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
