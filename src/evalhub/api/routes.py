@@ -528,6 +528,7 @@ def list_model_providers(
     for row in rows:
         if row.get("secretRef"):
             row["secretRef"] = public_secret_ref(str(row["secretRef"]))
+        row["extraParams"] = sanitize_value(row.get("extraParams") or {})
     return rows
 
 
@@ -574,7 +575,6 @@ def get_model_provider_version(
     except RepositoryError as exc:
         raise HTTPException(status_code=404, detail="model provider version not found") from exc
     payload["secretRef"] = public_secret_ref(str(payload["secretRef"]))
-    payload["extraParams"] = None
     return sanitize_value(payload)
 
 

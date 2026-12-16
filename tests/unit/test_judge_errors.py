@@ -83,6 +83,10 @@ async def test_judge_forwards_provider_request_params_and_keeps_local_keys() -> 
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["max_tokens"] == 2048
     assert "timeout_seconds" not in body
+    prompt = body["messages"][0]["content"]
+    assert isinstance(prompt, str)
+    assert "JSON Schema" in prompt
+    assert '"required":["score","reason"]' in prompt
     await provider._client.aclose()
 
 

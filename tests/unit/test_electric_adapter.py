@@ -7,6 +7,7 @@ import pytest
 
 from evalhub.adapters.electric import (
     ElectricKbAdapter,
+    electric_kb_ids,
     login_access_token,
     login_failure_message,
 )
@@ -37,13 +38,30 @@ def test_login_token_comes_from_the_nested_access_token() -> None:
     )
 
 
+def test_electric_kb_ids_are_required_and_deduplicated() -> None:
+    assert electric_kb_ids([" kb-1 ", "kb-1", "kb-2"]) == ["kb-1", "kb-2"]
+    with pytest.raises(ValueError, match="kb_ids"):
+        electric_kb_ids([])
+    with pytest.raises(ValueError, match="kb_ids"):
+        electric_kb_ids("kb-1")
+
+
 @pytest.mark.asyncio
 async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> None:
-    seen: list[tuple[str, dict, str]] = []
+    seen: list[tuple[str, str, dict, str]] = []
+    patched_title = ""
 
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patched_title
         payload = json.loads(request.content.decode() or "{}")
-        seen.append((request.url.path, payload, request.headers.get("authorization", "")))
+        seen.append(
+            (
+                request.method,
+                request.url.path,
+                payload,
+                request.headers.get("authorization", ""),
+            )
+        )
         if request.url.path.endswith("/auth/login"):
             return httpx.Response(
                 200,
@@ -55,6 +73,17 @@ async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> N
             )
         if request.url.path.endswith("/conversations/"):
             return httpx.Response(200, json={"code": 0, "data": {"id": "conv-1"}})
+        if request.method == "PATCH":
+            patched_title = str(payload.get("title") or "")
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"id": "conv-1", "kb_ids": ["kb-1"]}},
+            )
+        if request.url.path.endswith("/conversations/search"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": [{"id": "conv-1", "title": patched_title}]},
+            )
         return httpx.Response(
             200,
             json={
@@ -62,11 +91,176 @@ async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> N
                 "data": {
                     "answer": "绝缘电阻应大于规定值",
                     "chunks": [
-                        {"id": "c1", "document_id": "doc-1", "content": "绝缘电阻", "score": 0.8}
+                        {
+                            "id": "chunk-1",
+                            "document_id": "ragflow-doc",
+                            "local_doc_id": "doc-1",
+                            "document_name": "绝缘电阻测试规程.pdf",
+                            "similarity": 0.8,
+                            "term_similarity": 0.2,
+                            "vector_similarity": 0.9,
+                            "local_kb_id": "kb-1",
+                            "positions": [[1, 2, 3]],
+                            "content": "绝缘电阻" * 160,
+                        }
                     ],
                 },
             },
         )
+
+    adapter = ElectricKbAdapter(
+        policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
+        secret_resolver=_Resolver(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        claim_verify_delay_seconds=0,
+    )
+    observation = await adapter.execute(
+        TargetExecutionRequest(
+            run_id="run",
+            trial_id="trial",
+            attempt_id="attempt",
+            target_version=TargetVersion(
+                version=1,
+                adapter_name="electric-kb",
+                adapter_config={
+                    "gateway_url": "http://127.0.0.1:9000",
+                    "username_secret_ref": "env://ELECTRIC_KB_USERNAME",
+                    "password_secret_ref": "env://ELECTRIC_KB_PASSWORD",
+                    "agent_execution_mode": "TEST",
+                    "allow_private_networks": True,
+                    "allowed_hosts": ["127.0.0.1"],
+                    "kb_ids": ["kb-1"],
+                    "document_version": "1",
+                },
+            ),
+            target_input=TargetInput(
+                query="绝缘电阻怎么测",
+                options={"expected": {"answer": "不应发给电气系统"}},
+            ),
+        ),
+        TargetRuntime(timeout_seconds=5),
+    )
+
+    assert observation.status == ExecutionStatus.SUCCEEDED
+    assert observation.output == {
+        "answer": "绝缘电阻应大于规定值",
+        "conversationId": "conv-1",
+        "source": "electric-kb",
+    }
+    assert seen[0][0:2] == ("POST", "/application/knowledge/api/v1/auth/login")
+    assert seen[0][2] == {"username": "demo-user", "password": "demo-secret"}
+    assert seen[0][3] == ""
+    assert seen[1][0:2] == ("POST", "/application/knowledge/api/v1/conversations/")
+    assert seen[1][3] == "Bearer session-token"
+    assert seen[2][0:2] == ("PATCH", "/application/knowledge/api/v1/conversations/conv-1")
+    assert seen[2][2]["kb_ids"] == ["kb-1"]
+    assert seen[2][2]["title"] == "EvalHub run trial attempt"
+    assert seen[2][3] == "Bearer session-token"
+    assert seen[3][0:2] == ("GET", "/application/knowledge/api/v1/conversations/search")
+    assert seen[4][0:2] == ("POST", "/application/knowledge/api/v1/chat/completions")
+    assert seen[4][2] == {"conversation_id": "conv-1", "question": "绝缘电阻怎么测"}
+    assert "expected" not in json.dumps(seen, ensure_ascii=False)
+    dumped = observation.model_dump(mode="json")
+    assert "session-token" not in json.dumps(dumped)
+    assert "demo-secret" not in json.dumps(dumped)
+    assert observation.retrieval is not None
+    item = observation.retrieval.items[0]
+    assert item.document_id == "doc-1"
+    assert item.document_version == "1"
+    assert item.chunk_id == "chunk-1"
+    assert item.score == 0.8
+    assert item.content == "绝缘电阻" * 160
+    assert item.metadata["documentName"] == "绝缘电阻测试规程.pdf"
+    assert item.metadata["kbId"] == "kb-1"
+    assert item.metadata["positions"] == [[1, 2, 3]]
+    assert "绑定知识库" in {span.name for span in observation.trace.spans}
+
+
+@pytest.mark.asyncio
+async def test_empty_chunk_list_is_a_collected_empty_retrieval() -> None:
+    patched_title = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patched_title
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"token": {"access_token": "token"}}},
+            )
+        if request.url.path.endswith("/conversations/"):
+            return httpx.Response(200, json={"code": 0, "data": {"id": "conv-1"}})
+        if request.method == "PATCH":
+            patched_title = str(
+                json.loads(request.content.decode() or "{}").get("title") or ""
+            )
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"id": "conv-1", "kb_ids": ["kb-1"]}},
+            )
+        if request.url.path.endswith("/conversations/search"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": [{"id": "conv-1", "title": patched_title}]},
+            )
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": {"answer": "未找到相关资料", "chunks": []}},
+        )
+
+    adapter = ElectricKbAdapter(
+        policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
+        secret_resolver=_Resolver(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        claim_verify_delay_seconds=0,
+    )
+    observation = await adapter.execute(
+        TargetExecutionRequest(
+            run_id="run",
+            trial_id="trial",
+            attempt_id="attempt",
+            target_version=TargetVersion(
+                version=1,
+                adapter_name="electric-kb",
+                adapter_config={
+                    "gateway_url": "http://127.0.0.1:9000",
+                    "username_secret_ref": "env://ELECTRIC_KB_USERNAME",
+                    "password_secret_ref": "env://ELECTRIC_KB_PASSWORD",
+                    "agent_execution_mode": "TEST",
+                    "allow_private_networks": True,
+                    "allowed_hosts": ["127.0.0.1"],
+                    "kb_ids": ["kb-1"],
+                    "document_version": "1",
+                },
+            ),
+            target_input=TargetInput(query="不存在的问题"),
+        ),
+        TargetRuntime(timeout_seconds=5),
+    )
+
+    assert observation.status == ExecutionStatus.SUCCEEDED
+    assert observation.retrieval is not None
+    assert observation.retrieval.items == []
+
+
+@pytest.mark.asyncio
+async def test_failed_kb_binding_does_not_ask_the_question() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"token": {"access_token": "token"}}},
+            )
+        if request.url.path.endswith("/conversations/"):
+            return httpx.Response(200, json={"code": 0, "data": {"id": "conv-1"}})
+        if request.method == "PATCH":
+            return httpx.Response(
+                200,
+                json={"code": 403, "message": "无权使用该知识库"},
+            )
+        return httpx.Response(200, json={"code": 0, "data": {"answer": "不应调用"}})
 
     adapter = ElectricKbAdapter(
         policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
@@ -88,31 +282,189 @@ async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> N
                     "agent_execution_mode": "TEST",
                     "allow_private_networks": True,
                     "allowed_hosts": ["127.0.0.1"],
+                    "kb_ids": ["kb-1"],
+                    "document_version": "1",
                 },
             ),
-            target_input=TargetInput(
-                query="绝缘电阻怎么测",
-                options={"expected": {"answer": "不应发给电气系统"}},
+            target_input=TargetInput(query="绝缘电阻怎么测"),
+        ),
+        TargetRuntime(timeout_seconds=5),
+    )
+
+    assert observation.status == ExecutionStatus.TARGET_FAILED
+    assert observation.error.code == "ELECTRIC_KB_BIND"
+    assert ("POST", "/application/knowledge/api/v1/chat/completions") not in seen
+
+
+@pytest.mark.asyncio
+async def test_shared_conversation_is_replaced_before_asking_the_question() -> None:
+    conversations = 0
+    patched_titles: dict[str, str] = {}
+    searches: list[str] = []
+    chat_conversations: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal conversations
+        payload = json.loads(request.content.decode() or "{}")
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"token": {"access_token": "token"}}},
+            )
+        if request.url.path.endswith("/conversations/") and request.method == "POST":
+            conversations += 1
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"id": f"conv-{conversations}"}},
+            )
+        if request.method == "PATCH":
+            conversation_id = request.url.path.rsplit("/", 1)[-1]
+            patched_titles[conversation_id] = str(payload.get("title") or "")
+            if conversation_id == "conv-1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {
+                            "id": conversation_id,
+                            "title": payload.get("title"),
+                            "kb_ids": ["kb-1"],
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "id": conversation_id,
+                        "title": payload["title"],
+                        "kb_ids": ["kb-1"],
+                    },
+                },
+            )
+        if request.url.path.endswith("/conversations/search"):
+            query = request.url.params["q"]
+            searches.append(query)
+            if query == patched_titles.get("conv-1"):
+                patched_titles["conv-1"] = "另一个 Trial"
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": [{"id": "conv-1", "title": "另一个 Trial"}]},
+                )
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": [{"id": "conv-2", "title": query}]},
+            )
+        chat_conversations.append(str(payload.get("conversation_id")))
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": {"answer": "回答", "chunks": []}},
+        )
+
+    adapter = ElectricKbAdapter(
+        policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
+        secret_resolver=_Resolver(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        claim_verify_delay_seconds=0,
+    )
+    observation = await adapter.execute(
+        TargetExecutionRequest(
+            run_id="run-1",
+            trial_id="trial-1",
+            attempt_id="attempt-1",
+            target_version=TargetVersion(
+                version=1,
+                adapter_name="electric-kb",
+                adapter_config={
+                    "gateway_url": "http://127.0.0.1:9000",
+                    "username_secret_ref": "env://ELECTRIC_KB_USERNAME",
+                    "password_secret_ref": "env://ELECTRIC_KB_PASSWORD",
+                    "agent_execution_mode": "TEST",
+                    "allow_private_networks": True,
+                    "allowed_hosts": ["127.0.0.1"],
+                    "kb_ids": ["kb-1"],
+                    "document_version": "1",
+                },
             ),
+            target_input=TargetInput(query="绝缘电阻怎么测"),
         ),
         TargetRuntime(timeout_seconds=5),
     )
 
     assert observation.status == ExecutionStatus.SUCCEEDED
-    assert observation.output == {
-        "answer": "绝缘电阻应大于规定值",
-        "conversationId": "conv-1",
-        "source": "electric-kb",
-    }
-    assert seen[0][0] == "/application/knowledge/api/v1/auth/login"
-    assert seen[0][1] == {"username": "demo-user", "password": "demo-secret"}
-    assert seen[0][2] == ""
-    assert seen[1][0] == "/application/knowledge/api/v1/conversations/"
-    assert seen[1][2] == "Bearer session-token"
-    assert seen[2][1] == {"conversation_id": "conv-1", "question": "绝缘电阻怎么测"}
-    assert "expected" not in json.dumps(seen, ensure_ascii=False)
-    dumped = observation.model_dump(mode="json")
-    assert "session-token" not in json.dumps(dumped)
-    assert "demo-secret" not in json.dumps(dumped)
-    assert observation.retrieval is not None
-    assert observation.retrieval.items[0].document_id == "doc-1"
+    assert observation.output["conversationId"] == "conv-2"
+    assert chat_conversations == ["conv-2"]
+    assert conversations == 2
+    assert len(searches) == 2
+    assert patched_titles["conv-1"] != patched_titles["conv-2"]
+
+
+@pytest.mark.asyncio
+async def test_missing_document_version_fails_closed() -> None:
+    patched_title = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patched_title
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"token": {"access_token": "token"}}},
+            )
+        if request.url.path.endswith("/conversations/"):
+            return httpx.Response(200, json={"code": 0, "data": {"id": "conv-1"}})
+        if request.method == "PATCH":
+            patched_title = str(
+                json.loads(request.content.decode() or "{}").get("title") or ""
+            )
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"id": "conv-1", "kb_ids": ["kb-1"]}},
+            )
+        if request.url.path.endswith("/conversations/search"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": [{"id": "conv-1", "title": patched_title}]},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "answer": "回答",
+                    "chunks": [{"id": "c1", "local_doc_id": "doc-1", "content": "正文"}],
+                },
+            },
+        )
+
+    adapter = ElectricKbAdapter(
+        policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
+        secret_resolver=_Resolver(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        claim_verify_delay_seconds=0,
+    )
+    observation = await adapter.execute(
+        TargetExecutionRequest(
+            run_id="run",
+            trial_id="trial",
+            attempt_id="attempt",
+            target_version=TargetVersion(
+                version=1,
+                adapter_name="electric-kb",
+                adapter_config={
+                    "gateway_url": "http://127.0.0.1:9000",
+                    "username_secret_ref": "env://ELECTRIC_KB_USERNAME",
+                    "password_secret_ref": "env://ELECTRIC_KB_PASSWORD",
+                    "agent_execution_mode": "TEST",
+                    "allow_private_networks": True,
+                    "allowed_hosts": ["127.0.0.1"],
+                    "kb_ids": ["kb-1"],
+                },
+            ),
+            target_input=TargetInput(query="绝缘电阻怎么测"),
+        ),
+        TargetRuntime(timeout_seconds=5),
+    )
+
+    assert observation.status == ExecutionStatus.TARGET_FAILED
+    assert observation.error.code == "ELECTRIC_RETRIEVAL_SHAPE"

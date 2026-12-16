@@ -3,7 +3,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from evalhub.domain.models import RetrievalItem, TargetVersion
+from evalhub.config import Settings
+from evalhub.domain.models import (
+    CaseType,
+    EvidenceLocator,
+    RagEvaluationMode,
+    RagExpected,
+    RelevantEvidence,
+    RetrievalItem,
+    RetrievalObservation,
+    TargetVersion,
+)
+from evalhub.services.evalhub import EvalHubService
 from evalhub.services.kb_review import preview, review_row
 
 
@@ -60,3 +71,97 @@ def test_review_incomplete_rank():
     row = review_row(case, execution)
     assert row['items'] == []
     assert row['status'] == '采集不完整'
+
+
+def test_electric_kb_report_uses_the_shared_knowledge_review(monkeypatch):
+    locator = EvidenceLocator(document_id="doc-1", document_version="1", chunk_id="c1")
+    case = NS(
+        case_key="case-1",
+        case_type=CaseType.RAG,
+        target_input=NS(query="绝缘电阻怎么测"),
+        evaluation_context=NS(
+            expected=RagExpected(
+                evidence=[RelevantEvidence(locator=locator, relevance_grade=1)]
+            )
+        ),
+    )
+    execution = NS(
+        status="SUCCEEDED",
+        trace=NS(trace_id="trace-1"),
+        retrieval=RetrievalObservation(
+            items=[
+                RetrievalItem(
+                    item_id="c1",
+                    document_id="doc-1",
+                    document_version="1",
+                    chunk_id="c1",
+                    content="绝缘电阻",
+                    rank=1,
+                    metadata={"documentName": "规程.pdf"},
+                )
+            ]
+        ),
+    )
+    trial = NS(
+        case_key="case-1",
+        id="trial-1",
+        execution_result_id="execution-1",
+        evaluation_batch_id=None,
+    )
+    run = NS(
+        spec=NS(
+            dataset_version_id="dataset-version-1",
+            target_version_id="target-version-1",
+            rag_mode=RagEvaluationMode.RETRIEVAL_ONLY,
+        )
+    )
+    dataset = NS(cases=[case])
+    target = TargetVersion(
+        version=1,
+        adapter_name="electric-kb",
+        adapter_config={"kb_ids": ["kb-1"], "document_version": "1"},
+    )
+
+    class Repository:
+        def get_run(self, run_id):
+            assert run_id == "run-1"
+            return run
+
+        def get_summary(self, run_id):
+            assert run_id == "run-1"
+            return NS(model_dump=lambda mode: {"status": "COMPLETED"})
+
+        def get_dataset(self, dataset_version_id):
+            assert dataset_version_id == "dataset-version-1"
+            return dataset
+
+        def list_trials(self, run_id):
+            assert run_id == "run-1"
+            return [trial]
+
+        def report_executions(self, trials):
+            assert trials == [trial]
+            return {"execution-1": execution}
+
+        def report_results(self, batch_ids):
+            return {}
+
+        def get_target(self, target_version_id):
+            assert target_version_id == "target-version-1"
+            return target
+
+        def list_model_provider_versions(self):
+            return []
+
+    service = EvalHubService(Repository(), settings=Settings())
+    monkeypatch.setattr(service, "_rag_attributions", lambda *_: [])
+    monkeypatch.setattr(service, "run_agent_attributions", lambda *_: [])
+    monkeypatch.setattr(service, "run_agent_stability", lambda *_: {})
+
+    report = service.run_report("run-1")
+
+    review = report["knowledgeReview"]
+    assert review["mode"] == "在线检索"
+    assert review["rows"][0]["caseKey"] == "case-1"
+    assert review["rows"][0]["items"][0]["hit"] is True
+    assert review["rows"][0]["items"][0]["documentName"] == "规程.pdf"

@@ -10,7 +10,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
-from evalhub.adapters.electric import login_access_token, login_failure_message
+from evalhub.adapters.electric import (
+    electric_kb_ids,
+    login_access_token,
+    login_failure_message,
+)
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
 from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.application.agent_attribution import attribute_agent_trial
@@ -274,6 +278,8 @@ class EvalHubService:
             gateway = str(adapter_config.get("gateway_url") or "").strip()
             if not gateway:
                 raise ValueError(f"{adapter_name} requires gateway_url")
+            if adapter_name == "electric-kb":
+                electric_kb_ids(adapter_config.get("kb_ids"))
             for key in ("username_secret_ref", "password_secret_ref"):
                 ref = str(adapter_config.get(key) or "")
                 if not ref.startswith(("env://", "secret://")):
@@ -1890,16 +1896,21 @@ class EvalHubService:
             counts[category] = counts.get(category, 0) + 1
         if run.spec.rag_mode == RagEvaluationMode.RETRIEVAL_ONLY:
             target = self.repository.get_target(run.spec.target_version_id)
-            if target.adapter_name == RETRIEVAL_REPLAY or (
+            review_mode = None
+            if target.adapter_name == RETRIEVAL_REPLAY:
+                review_mode = "离线回放"
+            elif target.adapter_name == "electric-kb" or (
                 target.adapter_name == "configurable-http"
                 and target.adapter_config.get("static_fields", {}).get("top_k") == KB_TOP_K
                 and target.adapter_config.get("static_fields", {}).get("kb_id")
             ):
+                review_mode = "在线检索"
+            if review_mode:
                 summary["knowledgeReview"] = {
                     "topK": KB_TOP_K,
                     "questionCount": len({t.case_key for t in trials}),
                     "trialCount": len(trials),
-                    "mode": "离线回放" if target.adapter_name == RETRIEVAL_REPLAY else "在线检索",
+                    "mode": review_mode,
                     "rows": [
                         {
                             **review_row(cases[t.case_key], executions.get(t.execution_result_id)),

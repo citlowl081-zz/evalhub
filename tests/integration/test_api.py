@@ -210,6 +210,10 @@ def test_api_project_auth_pagination_and_hidden_context(
         "settings",
         replace(settings, allowed_model_hosts=frozenset({"judge.example"})),
     )
+    model_extra_params = {
+        "chat_template_kwargs": {"enable_thinking": False},
+        "max_response_bytes": 1_000_000,
+    }
     provider_version = client.post(
         f"/api/v1/projects/{project_id}/model-providers/{provider_id}/versions",
         headers=auth_headers(token),
@@ -219,10 +223,12 @@ def test_api_project_auth_pagination_and_hidden_context(
             "secretRef": "env://EVALHUB_JUDGE_API_KEY",
             "allowedHosts": ["judge.example"],
             "capabilities": ["CHAT", "STRUCTURED_OUTPUT"],
+            "extraParams": model_extra_params,
         },
     )
     assert provider_version.status_code == 200, provider_version.text
     assert provider_version.json()["purpose"] == "JUDGE"
+    assert provider_version.json()["extraParams"] == model_extra_params
     mismatched_judge_model = client.post(
         f"/api/v1/projects/{project_id}/judge-configs",
         headers=auth_headers(token),
@@ -241,6 +247,17 @@ def test_api_project_auth_pagination_and_hidden_context(
         headers=auth_headers(token),
     ).json()
     assert any(item["id"] == provider_version.json()["id"] for item in providers)
+    created_row = next(
+        item for item in providers if item["id"] == provider_version.json()["id"]
+    )
+    assert created_row["extraParams"] == model_extra_params
+    detail = client.get(
+        f"/api/v1/projects/{project_id}/model-provider-versions/"
+        f"{provider_version.json()['id']}",
+        headers=auth_headers(token),
+    )
+    assert detail.status_code == 200
+    assert detail.json()["extraParams"] == model_extra_params
 
 
 @pytest.mark.postgres

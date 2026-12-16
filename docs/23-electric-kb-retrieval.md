@@ -105,3 +105,22 @@ uv run python scripts/electric_kb.py replay --project <EvalHub项目UUID> --snap
 ### 2026-12-15 检索修订
 
 自动检索要求非空 query。knowledgeReview 返回 topK、questionCount、trialCount；rows 以 caseKey、trialId、executionResultId 关联。按 1 起连续名次截取，重复 rank 拒收，断档标记采集不完整。文档和版本须一致；切片 ID 同时存在时只比 ID，否则只接受标准 quote 经空白和大小写规范化后在正文中出现。不可判断返回 DATA_MISSING。按定位键取最高正相关等级，重复召回不再贡献增益。正常空列表保留零分，Precision 分母为 K。副本需人工核验。历史冻结评分待复核，须另建评分批次，禁止重调目标或覆盖旧分。
+
+## 电气知识库 HTTP Adapter（2026-12-16）
+
+`electric-kb` 直接调用电气知识库自有接口：登录、新建会话、绑定知识库、验证独占会话、知识问答。账号和密码只通过 `env://` 或 `secret://` SecretRef 解析；会话令牌不进入 Trace。目标配置必须提供 `gateway_url`、`username_secret_ref`、`password_secret_ref`、非空 `kb_ids` 和 `agent_execution_mode`，并遵守 Target 主机白名单及私网双层开关。知识库返回不携带文档版本时，用目标配置的 `document_version` 对齐标准证据。
+
+电气后端的 `POST /conversations/` 会复用默认标题且无消息的空会话。为避免并发 Trial 共享上下文，适配器在绑定知识库时写入包含本次执行标识的唯一标题，稳定窗口后通过会话搜索确认该会话仍归本 Trial 所有；冲突时重新创建，最多 3 次，否则失败关闭。该外部系统行为与修复记录见 `docs/engineering/LESSONS_LEARNED.md` 的 LL-036。
+
+检索观测优先映射真实字段 `local_doc_id`（兼容 `local_document_id`、`document_id`）、切片 `id`、`similarity`（兼容 `score`）、`document_name`、`local_kb_id` 和 `positions`，不再截断为前 8 条或前 500 字。明确 `chunks=[]` 保留为已采集空列表，`chunks` 缺失为未采集；响应结构错误或无法确定文档版本时 Target 失败，不伪造成 0 分。
+
+`RETRIEVAL_ONLY` 的 `electric-kb` Run 复用现有 `knowledgeReview` 报告和 Trace 分析展示。工作台“接入外部系统”中的电气知识库表单要求填写知识库 ID（多个用逗号分隔）和文档版本；连接测试只验证登录，不发送用例。
+
+工作台模型配置的 `extraParams` 现在由版本列表和详情接口回读，并由编辑请求原样保留；评分模型默认声明 `STRUCTURED_OUTPUT`。Qwen3 等思考模型可配置 `chat_template_kwargs.enable_thinking=false`。OpenAI-compatible Judge 会在提示词中附带冻结的 JSON Schema 并要求只返回一个 JSON 对象；非法 JSON、超时和 Schema 错误继续分别建模，不转为 0 分。
+
+### 2026-12-16 真实联调验证
+
+- `REAL_MODEL_VERIFIED`：`Qwen3.6-27B` 的 `JUDGE` Provider（RAG/LLM/Agent 三类）在“phase1b-e2e-1796901975”和“电气知识库检索评测”两个项目均已激活；真实的 OpenAI-compatible 连接测试和 Judge 结构化输出连接测试均为 `PASSED`。配置只通过 `env://EVALHUB_QWEN_API_KEY` 引用密钥。
+- `TEST_VERIFIED`：`tests/unit/test_electric_adapter.py` 覆盖登录、会话绑定、真实字段映射、空检索、失败关闭和并发会话冲突重建；`tests/unit/test_kb_review.py` 覆盖 `electric-kb` 报告；前端覆盖接入表单、思考模式开关、模型扩展参数回读与共享 `KnowledgeReview` 展示。
+- `TEST_VERIFIED` + 真实后端联调：质量管理 50 题未审诊断集以 `electric-kb` 真实执行，Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` 为 `COMPLETED`，50/50 Trial 成功、50 ExecutionResult、50 Trace、50 个不同 conversation id。Recall@3=0.740、Precision@3=0.247、MRR=0.673、NDCG@3=0.690；`knowledgeReview` 为 37 命中 / 13 未命中，且逐题均有关联 Trace。运行墙钟 6 分 15.16 秒（并发 2），Worker 记录的 50 个 Trial 用时均值 14.961 秒、P95 21.918 秒、最大值 25.398 秒。
+- 该 50 题集仍是 `UNREVIEWED` 诊断集，以上数值仅证明真实链路与报告读路径可用，不是公司正式验收成绩。

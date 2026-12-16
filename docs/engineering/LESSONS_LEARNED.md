@@ -422,3 +422,15 @@
 - 回归测试：`tests/unit/test_rescore_coverage.py`。
 - 防复发规则：后补的分数必须替换同一指标的旧结果，不能另算一套覆盖率，也不能改试用状态。
 - 当前状态：已解决。
+
+## LL-036 外部知识库空会话复用导致并发 Trial 串话
+
+- 发生阶段：电气知识库 RAG 真实联调。
+- 问题描述：电气知识库 `POST /conversations/` 会复用标题为默认值且尚无消息的空会话；两个 Worker 并发创建 Trial 会话时拿到同一 conversation id，后续问答可能共享上下文。
+- 触发条件：同一账号并发执行多个 `electric-kb` Trial，且首次创建与绑定知识库之间发生重叠。
+- 根本原因：外部会话接口的“复用空会话”语义与评测要求的 Trial 隔离冲突；只绑定知识库不改变默认标题，下一次创建仍可复用该会话。
+- 修复措施：适配器把会话标题改为包含 `run_id`、`trial_id`、`attempt_id` 的唯一标题，绑定后等待稳定窗口并通过会话搜索确认标题仍归本 Trial 所有；冲突时重新创建，最多 3 次，无法取得独占会话则失败关闭。
+- 涉及文件：`src/evalhub/adapters/electric.py`、`tests/unit/test_electric_adapter.py`。
+- 回归测试：`test_shared_conversation_is_replaced_before_asking_the_question`；真实后端 3 路并发验证得到 3 个不同 conversation id。
+- 防复发规则：外部系统提供“获取或复用”对象语义时，评测适配器必须在发送业务输入前验证对象为本次 Trial 独占；不得假定创建接口每次都返回新对象。
+- 当前状态：已解决。

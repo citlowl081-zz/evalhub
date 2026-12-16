@@ -720,6 +720,7 @@ class PostgresRepository:
                     "maxTokens": row.max_tokens,
                     "temperature": row.temperature,
                     "capabilities": row.capabilities,
+                    "extraParams": row.extra_params,
                     "maxConcurrency": row.max_concurrency,
                     "embeddingDimensions": row.embedding_dimensions,
                     "configSha256": row.config_sha256,
@@ -2469,6 +2470,7 @@ class PostgresRepository:
                 "embeddingDimensions": row.embedding_dimensions,
                 "allowedHosts": row.allowed_hosts,
                 "capabilities": sorted(row.capabilities),
+                "extraParams": row.extra_params,
                 "configSha256": row.config_sha256,
                 "createdAt": _utc(row.created_at).isoformat(),
             }
