@@ -1,5 +1,7 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名与旧“评测报告 / Trace 分析”重定向，并重构“实验对比”的 A/B 自动配对、固定条件摘要、中文不可比原因、指标差异和逐题对比；状态 `READY_FOR_REVIEW`。实现提交 `2bd2b5f`，主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或后端变更。
+
 2026-12-16 `codex/rag-evaluation`：完成工作台导航收敛、全局项目顶栏、移动端导航抽屉和评测方案双栏布局，删除重复的“评测报告 / 评测指标 / Trace 分析”页面并保留旧 URL 重定向；状态 `READY_FOR_REVIEW`。实现提交 `415074e`，主库迁移 `c8e1a4b72d09`，无新增迁移。
 
 2026-12-16 `codex/rag-evaluation`：完成 Modular RAG 本地桥接、三个 MCP Skill 与原生阶段 Trace 接入，修复通用评测 Trace/用例输入输出和检索证据展示，以及历史 EvaluatorVersion 集合顺序兼容。状态 `READY_FOR_REVIEW`。实现提交 `194940f`、`d42e416`、`328cd9e`；主库迁移 `c8e1a4b72d09`，无新增迁移。
@@ -9,10 +11,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 415074e2e34f46b10a691ad0822b2b55ce388a75
-worktree_fingerprint: d894f77ef79a7ac78ffef1969ed74174d718f0806bba79a4f7d2161572031d44
+git_head: 2bd2b5f66d10153b59bd695b510f7d115294ba81
+worktree_fingerprint: 384638708434ca7ea8c3f3982148ba87b393ac1664a53595a0d5f8e3256d6f2b
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T05:43:19.659343+00:00
+last_verified_at: 2026-12-16T06:03:53.735678+00:00
 -->
 
 ## 1. 项目目标
@@ -34,8 +36,20 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 2026-12-16 模型配置与电气知识库 RAG 接入：`READY_FOR_REVIEW`
 - 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示：`READY_FOR_REVIEW`
 - 2026-12-16 工作台界面收敛与交互优化：`READY_FOR_REVIEW`
+- 2026-12-16 评测指标恢复与实验对比重构：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 评测指标恢复与实验对比重构 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `2bd2b5f`（文档提交位于其后）。本任务只修改 `frontend/` 与工作台实现文档，不改后端、数据库、依赖、设计规格、任务书、ADR、审查结论和门禁脚本；不推送、不创建 PR、不进入 Phase 5。
+- `SOURCE_VERIFIED`：保留“评测方案”命名，恢复“评测指标”独立页面和导航项，`/evaluators` 不再重定向。导航为 10 项，仍按“工作台 / 评测配置 / 评测分析”分组；旧“评测报告”和“Trace 分析”页面保持移除，`/reports` → `/runs`、`/traces` → `/trace-records` 重定向不变。
+- `SOURCE_VERIFIED`：实验对比改为读取流水线看板数据。页面自动优先选择同一类别、同一配置的已完成运行对，并排列为 A 旧、B 新；提供 A/B 选择、交换和打开运行，两侧摘要卡展示流水号、名称、状态、类别、数据集版本、被测系统、执行进度、打分数量和创建时间。
+- `SOURCE_VERIFIED`：不可比原因改为中文标签，包括数据集版本、评测方案、被测系统版本、指标集合、评分模型或提示词、执行条件、RAG 模式和任务流程。不可比时不显示分数差值或“提升/下降”结论；可比时并行读取两侧报告，显示指标中文名、metricKey、A/B 值、`B - A`、有效数和不适用数，并支持两侧评分批次的逐题对比，不再直接展示原始比较 JSON。
+- `TEST_VERIFIED`：`cd frontend && npm test -- --run` 42 文件 / 121 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。`ExperimentsPage.test.tsx` 4 项覆盖空状态、自动配对、不可比中文原因、指标差值和同配置优先；`AppShell.test.tsx` 覆盖评测指标恢复。另将 `RagQuickRunPage.test.tsx` 的按钮查询改为等待加载态结束，消除全量并发运行时的时序抖动。
+- `TEST_VERIFIED`：`uv run python scripts/quality_gate.py --level task` 为 PASS（10/10），包含 Python 语法、Ruff、安全检查、架构检查、后端 `301 passed / 37 deselected`、前端 typecheck/lint/test/build 和 handoff 检查。
+- `SOURCE_VERIFIED` 浏览器核对：桌面 1462×836 的 `/experiments` 自动选中 `PL-0002`（A）与 `PL-0003`（B），显示两侧运行摘要和不可比原因标签，交换 A/B 可用且页面无横向溢出；`/evaluators` 标题为“评测指标”，显示 3 个指标分组和“召回率”。665px 视口下实验对比改为单列，文档与壳层均无横向溢出。
+- `MOCK_VERIFIED`：组件测试使用确定性 API 夹具验证自动配对与指标差值；浏览器核对连接当前本地 API。`NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 扫描，也未在真实触屏设备上测试。无交付阻塞，等待技术负责人独立复核。
 
 ### 2026-12-16 工作台界面收敛与交互优化 · READY_FOR_REVIEW
 
@@ -958,6 +972,8 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 ## 14. 阻塞项
 
+2026-12-16 评测指标恢复与实验对比重构无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
+
 2026-12-16 工作台界面收敛与交互优化无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
 
 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示无交付阻塞；API、Worker、PostgreSQL、Redis、Qwen Judge 和本地桥接均可用。RAG 金标缺失只阻塞正式检索成绩，不阻塞本次 Trace 与证据展示交付。
@@ -1002,6 +1018,12 @@ d42e416 feat: bridge Modular RAG skills with native traces
 
 ```text
 415074e feat(web): streamline workspace navigation and evaluation plans
+```
+
+2026-12-16 评测指标恢复与实验对比重构实现 HEAD `2bd2b5f`，提交：
+
+```text
+2bd2b5f feat(web): restore metric catalog and rework experiment comparison
 ```
 
 `HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
@@ -1084,6 +1106,10 @@ fix(web): prevent stale golden-path bootstrap reuse
 - `frontend/src/App.tsx`
 - `frontend/src/layout/AppShell.tsx`
 - `frontend/src/pages/BenchmarksPage.tsx`
+- `frontend/src/pages/EvaluatorsPage.tsx`
+- `frontend/src/pages/ExperimentsPage.tsx`
+- `frontend/src/pages/ExperimentsPage.test.tsx`
+- `frontend/src/pages/RagQuickRunPage.test.tsx`
 - `frontend/src/pages/RunsPage.tsx`
 - `frontend/src/styles.css`
 - `frontend/src/layout/AppShell.test.tsx`
@@ -1123,3 +1149,5 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 2026-12-16 Modular RAG 追加：截图项目已登记 `Modular RAG · 知识库查询` 和 `Modular RAG · MCP Skills`；流水线保留两次成功运行：PL-0003 `95104ed1-5948-44bd-8881-399fdc6d5370`（5 题检索 Trace，未标金标、指标不适用）和 PL-0002 `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（三技能 Trace，Qwen 3/3）。打开 Run 详情的“用例”或“Trace”即可查看输入、输出、检索阶段、Skill 调用与完整观测。桥接启动命令见本文件第 3 节；当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
 2026-12-16 界面优化追加：导航已收敛为 9 项，旧“评测报告 / 评测指标 / Trace 分析”页面删除但保留 URL 重定向；项目切换栏在所有页面可见，窄屏使用抽屉导航。评测方案页改为双栏并带实时配置摘要，打开 `http://127.0.0.1:58080/benchmarks` 即可查看。当前状态 `READY_FOR_REVIEW`。
+
+2026-12-16 追加：根据用户确认，恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名，以及旧“评测报告 / Trace 分析”页面移除和 URL 重定向。实验对比已改为自动选择 A/B 运行对，展示固定条件摘要、中文不可比原因、指标差值及逐题对比；打开 `http://127.0.0.1:58080/experiments` 和 `http://127.0.0.1:58080/evaluators` 可查看。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
