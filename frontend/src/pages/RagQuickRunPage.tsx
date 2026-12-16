@@ -180,7 +180,7 @@ function QuickRun({ token, projectId }: { token: string; projectId: string }) {
                 Target · {text(assets.targetName)} · {text(assets.targetVersionId)}
               </p>
               <p>
-                Benchmark · {text(assets.benchmarkName)} ·{" "}
+                评测方案 · {text(assets.benchmarkName)} ·{" "}
                 {text(extended ? assets.ragasBenchmarkVersionId : assets.benchmarkVersionId)}
               </p>
             </Card>

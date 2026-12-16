@@ -67,6 +67,7 @@ export function StandardsPage() {
               <Table
                 size="small"
                 pagination={false}
+                scroll={{ x: 680 }}
                 rowKey={(row) => text(row.id)}
                 dataSource={rows}
                 locale={{ emptyText: "还没有提示词" }}

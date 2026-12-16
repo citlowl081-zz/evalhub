@@ -158,6 +158,7 @@ export function ModelsPage() {
               <Table
                 size="small"
                 pagination={false}
+                scroll={{ x: 760 }}
                 rowKey="key"
                 dataSource={laneRows}
                 locale={{ emptyText: `还没有${item.label}` }}

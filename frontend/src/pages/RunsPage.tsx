@@ -209,6 +209,7 @@ export function RunsPage() {
       <QueryState isLoading={board.isLoading} error={board.error} empty={false}>
         <Table
           rowKey={(row) => text(row.id)}
+          scroll={{ x: 1150 }}
           dataSource={board.data?.data ?? []}
           locale={{ emptyText: query || status || lane ? "没有符合条件的测评" : `还没有测评，点右上角「${platform ? `创建${platformLabel(platform)}测评` : "创建测评"}」开始` }}
           onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}

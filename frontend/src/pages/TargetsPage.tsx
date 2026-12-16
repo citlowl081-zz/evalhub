@@ -118,6 +118,7 @@ export function TargetsPage() {
           <QueryState isLoading={targets.isLoading} error={targets.error} empty={listed.length === 0}>
             <Table
               rowKey={(row) => text(row.id)}
+              scroll={{ x: 1050 }}
               dataSource={listed}
               pagination={false}
               columns={[

@@ -284,7 +284,7 @@ export function KnowledgeReview({
         />
       )}
       <p>
-        <Link to={"/traces?runId=" + runId}>分析本次检索 Trace</Link>
+        <Link to={`/runs/${encodeURIComponent(runId)}?tab=trace`}>查看本次检索 Trace</Link>
       </p>
       {valid < rows.length && (
         <Alert

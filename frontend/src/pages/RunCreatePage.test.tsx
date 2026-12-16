@@ -50,7 +50,7 @@ describe("run create page", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps Benchmark optional in the dataset-first form and previews imported candidates", async () => {
+  it("keeps the evaluation plan optional in the dataset-first form and previews imported candidates", async () => {
     vi.spyOn(api, "listDatasets").mockResolvedValue({ data: [], pagination: { page: 1, pageSize: 20, hasMore: false, total: 0 } });
     vi.spyOn(api, "listEvaluators").mockResolvedValue([]);
     vi.spyOn(api, "listModelProviders").mockResolvedValue([]);
@@ -66,7 +66,7 @@ describe("run create page", () => {
 
     expect(await screen.findByText("选择被测系统")).toBeTruthy();
     fireEvent.click(screen.getByText("高级选项"));
-    expect(await screen.findByText("Benchmark（可不填）")).toBeTruthy();
+    expect(await screen.findByText("评测方案（可不填）")).toBeTruthy();
     vi.spyOn(api,"bootstrap").mockResolvedValue({caseCount:40});
     fireEvent.click(screen.getByText("载入 RAG 未审核候选集"));
     await waitFor(()=>expect(api.bootstrap).toHaveBeenCalledWith("token", "project-1", "rag"));

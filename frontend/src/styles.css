@@ -126,7 +126,9 @@ body {
 }
 
 .sidenav button.nav-item,
-.sidenav button.nav-quiet {
+.sidenav button.nav-quiet,
+.drawer-nav button.nav-item,
+.drawer-nav button.nav-quiet {
   width: 100%;
   display: flex;
   align-items: center;
@@ -143,14 +145,25 @@ body {
 
 .sidenav button.nav-item:hover,
 .sidenav button.nav-quiet:hover,
+.drawer-nav button.nav-item:hover,
+.drawer-nav button.nav-quiet:hover,
 .project-switch:hover {
   background: #eef4ff;
 }
 
-.sidenav button.nav-item.active {
+.sidenav button.nav-item.active,
+.drawer-nav button.nav-item.active {
   background: var(--mark);
   color: var(--accent);
   font-weight: 600;
+}
+
+.sidenav button.nav-item:focus-visible,
+.sidenav button.nav-quiet:focus-visible,
+.drawer-nav button.nav-item:focus-visible,
+.drawer-nav button.nav-quiet:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .sidenav-foot {
@@ -160,26 +173,94 @@ body {
 }
 
 .shell-main {
-  --workspace-bar: 48px;
+  --workspace-bar: 60px;
   position: relative;
   min-width: 0;
+  min-height: 0;
   height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.shell-content {
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
 }
 
 .workspace-bar {
+  flex: none;
   display: flex;
-  justify-content: flex-end;
-  align-items: flex-start;
-  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
   box-sizing: border-box;
   height: var(--workspace-bar);
-  padding: 16px 28px 0;
+  padding: 0 28px;
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+  z-index: 3;
+}
+
+.workspace-context,
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.workspace-context {
+  flex: 1;
+}
+
+.workspace-actions {
+  flex: none;
+}
+
+.workspace-label,
+.workspace-page-label {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .project-picker {
-  width: 168px;
+  width: 320px;
+  max-width: 100%;
+}
+
+.workspace-category {
+  margin-inline-end: 0;
+  flex: none;
+}
+
+.mobile-nav-toggle {
+  display: none;
+}
+
+.mobile-nav-drawer .ant-drawer-body {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 12px;
+}
+
+.drawer-nav {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.drawer-nav .nav-groups {
+  flex-direction: column;
+  overflow: visible;
+}
+
+.drawer-nav .sidenav-foot {
+  margin-top: auto;
 }
 
 .panel-head {
@@ -195,6 +276,10 @@ body {
 }
 
 .page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1680px;
+  margin: 0 auto;
   padding: 28px 28px 40px;
 }
 
@@ -278,6 +363,10 @@ body {
 .muted {
   margin: 6px 0 0;
   color: var(--muted);
+}
+
+.page-heading p {
+  max-width: 860px;
 }
 
 .report-section {
@@ -536,8 +625,8 @@ body {
 .overview-page {
   box-sizing: border-box;
   height: 100%;
-  margin-top: calc(var(--workspace-bar) * -1);
-  padding: 16px 28px 16px;
+  margin-top: 0;
+  padding: 20px 28px 18px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -547,7 +636,7 @@ body {
   align-items: center;
   min-height: 32px;
   margin-bottom: 14px;
-  padding-right: 280px;
+  padding-right: 0;
 }
 
 .overview-heading h1 {
@@ -2502,6 +2591,179 @@ p.score-points {
   background: #faf7f2;
 }
 
+.benchmark-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.75fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.benchmark-layout .panel {
+  margin-top: 0;
+}
+
+.benchmark-form-panel {
+  padding: 20px 22px;
+}
+
+.benchmark-form {
+  margin-top: 14px;
+}
+
+.benchmark-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+}
+
+.benchmark-section-label {
+  margin: 4px 0 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.benchmark-actions {
+  margin-top: 4px;
+}
+
+.benchmark-aside {
+  position: sticky;
+  top: 14px;
+  display: grid;
+  gap: 14px;
+}
+
+.benchmark-summary-panel,
+.benchmark-list-panel {
+  padding: 18px;
+}
+
+.benchmark-summary-list {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.benchmark-summary-list > div {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding-top: 9px;
+  border-top: 1px solid #eef2f7;
+}
+
+.benchmark-summary-list > div:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.benchmark-summary-list dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.benchmark-summary-list dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.benchmark-metric-list {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.benchmark-metric-list li {
+  display: grid;
+  gap: 2px;
+}
+
+.benchmark-metric-list strong {
+  font-size: 12px;
+}
+
+.benchmark-metric-list span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.benchmark-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.benchmark-list-item {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.benchmark-list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.benchmark-list-head strong {
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.benchmark-list-head .ant-tag {
+  margin-inline-end: 0;
+  flex: none;
+}
+
+.benchmark-list-item p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.benchmark-result-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+@media (max-width: 1180px) {
+  .benchmark-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .benchmark-aside {
+    position: static;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .benchmark-form-grid,
+  .benchmark-aside {
+    grid-template-columns: 1fr;
+  }
+
+  .benchmark-form-panel {
+    padding: 16px;
+  }
+}
+
 @media (max-width: 1280px) {
   .model-lanes {
     grid-template-columns: 1fr 1fr;
@@ -2511,49 +2773,52 @@ p.score-points {
 @media (max-width: 960px) {
   .shell {
     display: block;
-    height: auto;
-    overflow: visible;
+    height: 100dvh;
+    overflow: hidden;
   }
 
   .shell-main {
-    height: auto;
-    overflow: visible;
+    height: 100dvh;
+    overflow: hidden;
+    --workspace-bar: 56px;
   }
 
   .sidenav {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    height: auto;
-    overflow: visible;
-    padding: 10px;
+    display: none;
   }
 
-  .nav-groups {
-    flex-direction: row;
-    flex-wrap: nowrap;
-    overflow-x: auto;
+  .workspace-bar {
+    padding: 0 14px;
+    gap: 8px;
   }
 
-  .nav-groups > div {
-    display: flex;
-    flex-direction: row;
-    flex: none;
-    align-items: center;
+  .workspace-context {
     gap: 6px;
   }
 
-  .sidenav button.nav-item,
-  .sidenav button.nav-quiet {
-    width: auto;
-    flex: none;
-    white-space: nowrap;
+  .workspace-label,
+  .workspace-page-label,
+  .workspace-category {
+    display: none;
   }
 
-  .nav-label,
-  .project-switch span,
-  .brand-copy small {
-    display: none;
+  .mobile-nav-toggle {
+    display: inline-flex;
+    flex: none;
+  }
+
+  .project-picker {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .workspace-actions .ant-btn {
+    padding-inline: 10px;
+  }
+
+  .page {
+    padding: 18px 16px 28px;
   }
 
   .model-lanes {
@@ -2561,9 +2826,9 @@ p.score-points {
   }
 
   .overview-page {
-    height: auto;
-    margin-top: 0;
-    overflow: visible;
+    height: 100%;
+    padding: 16px;
+    overflow: auto;
   }
 
   .overview-heading {
@@ -2782,7 +3047,7 @@ p.score-points {
 
 .page.trace-fit {
   box-sizing: border-box;
-  height: 100dvh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2796,6 +3061,12 @@ p.score-points {
 
 .page.trace-fit .lf-trace {
   flex: 1;
+}
+
+.page.trace-fit .lf-workspace {
+  flex: 1;
+  height: auto;
+  min-height: 0;
 }
 
 .page.trace-fit .lf-workspace,

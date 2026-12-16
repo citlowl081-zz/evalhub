@@ -366,6 +366,7 @@ function DatasetTable({
         rowKey="id"
         size="small"
         pagination={false}
+        scroll={{ x: 860 }}
         dataSource={rows}
         locale={{ emptyText }}
         rowClassName={(row) => (row.id === selectedId ? "dataset-row-selected" : "")}
@@ -394,7 +395,7 @@ function DatasetTable({
                 </Button>
                 <Popconfirm
                   title="删除这个数据集？"
-                  description="草稿和未引用的版本会一起删除。已被评测基准引用时会拒绝。"
+                  description="草稿和未引用的版本会一起删除。已被评测方案引用时会拒绝。"
                   onConfirm={() => onDelete(row)}
                 >
                   <Button size="small" danger>

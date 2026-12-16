@@ -6,7 +6,6 @@ import { AppShell } from "./layout/AppShell";
 import { AccessPage } from "./pages/AccessPage";
 import { BenchmarksPage } from "./pages/BenchmarksPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
-import { EvaluatorsPage } from "./pages/EvaluatorsPage";
 import { ExperimentsPage } from "./pages/ExperimentsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { StandardsPage } from "./pages/StandardsPage";
@@ -17,11 +16,7 @@ import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
 import { useSession } from "./session";
 
-const ReportsPage = lazy(() => import("./pages/ReportsPage").then(m => ({default: m.ReportsPage})));
-
 const RunDetailPage = lazy(() => import("./pages/RunDetailPage").then(m => ({default: m.RunDetailPage})));
-
-const TracePage = lazy(() => import("./pages/TracePage").then(m => ({default: m.TracePage})));
 
 const TraceRecordsPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceRecordsPage})));
 
@@ -63,14 +58,14 @@ export function App() {
         <Route path="trace-records/:traceId" element={<TraceRecordPage />} />
         <Route path="targets" element={<TargetsPage />} />
         <Route path="benchmarks" element={<BenchmarksPage />} />
-        <Route path="evaluators" element={<EvaluatorsPage />} />
+        <Route path="evaluators" element={<Navigate to="/benchmarks" replace />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="standards" element={<StandardsPage />} />
         <Route path="runs/new" element={<RunCreateRedirect />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
-        <Route path="reports" element={<ReportsPage />} />
-        <Route path="traces" element={<TracePage />} />
+        <Route path="reports" element={<Navigate to="/runs" replace />} />
+        <Route path="traces" element={<Navigate to="/trace-records" replace />} />
         <Route path="experiments" element={<ExperimentsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

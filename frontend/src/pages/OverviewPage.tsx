@@ -180,8 +180,8 @@ export function OverviewPage() {
         <section className="panel overview-panel">
           <div className="panel-head">
             <h2>结果</h2>
-            <Button type="link" onClick={() => navigate("/reports")}>
-              报告
+            <Button type="link" onClick={() => navigate("/runs")}>
+              全部测评
             </Button>
           </div>
           <div className="overview-pulse">
@@ -234,8 +234,8 @@ export function OverviewPage() {
             <div className="panel-head">
               <h2>{platform === "AGENT" ? "测评流程" : "评测方式"}</h2>
               {platform === "AGENT" ? (
-                <Button type="link" onClick={() => navigate("/traces")}>
-                  完整轨迹
+                <Button type="link" onClick={() => navigate("/trace-records")}>
+                  Trace 记录
                 </Button>
               ) : null}
             </div>

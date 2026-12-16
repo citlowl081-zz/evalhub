@@ -132,6 +132,7 @@ export function TraceRecordsPage() {
           <Table
             className="lf-table trace-run-table"
             rowKey={(row) => text(row.runId)}
+            scroll={{ x: 980 }}
             dataSource={records.data?.data ?? []}
             pagination={pagination}
             onRow={(row) => ({ onClick: () => openGroup(row) })}
@@ -141,6 +142,7 @@ export function TraceRecordsPage() {
           <Table
             className="lf-table"
             rowKey={(row) => text(row.id)}
+            scroll={{ x: 1080 }}
             dataSource={records.data?.data ?? []}
             pagination={pagination}
             onRow={(row) => ({ onClick: () => openTrace(row) })}

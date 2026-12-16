@@ -1,22 +1,104 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Form, Input, InputNumber, Select, Space } from "antd";
-import { useState } from "react";
-import { api } from "../api/client";
-import { SafeJson } from "../components/States";
-import { errorPresentation, text } from "../lib/display";
+import { Alert, Button, Empty, Form, Input, InputNumber, Segmented, Select, Space, Tag } from "antd";
+import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, type JsonRecord } from "../api/client";
+import { categoryOf } from "../datasets/catalog";
+import { describeMetric } from "../evaluators/catalog";
+import { asRecord, errorPresentation, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import { useSession } from "../session";
 
+const BENCHMARK_TYPES = [
+  { value: "RAG", label: "RAG" },
+  { value: "AGENT", label: "Agent" },
+  { value: "MIXED", label: "混合" },
+];
+
+const RAG_MODES = [
+  { value: "RETRIEVAL_ONLY", label: "只评检索" },
+  { value: "GENERATION_ONLY", label: "只评生成" },
+  { value: "END_TO_END", label: "检索加生成" },
+];
+
+const EMPTY_METRICS: string[] = [];
+
+type ResultState =
+  | { kind: "created"; name: string; detail: JsonRecord }
+  | { kind: "compatibility"; name: string; detail: JsonRecord };
+
+type BenchmarkFormValues = {
+  name: string;
+  benchmarkType: string;
+  datasetId: string;
+  datasetVersionId: string;
+  evaluatorNames: string[];
+  trialsPerCase: number;
+  ragMode?: string;
+  targetVersionId?: string;
+};
+
+export function benchmarkMetricOptions(rows: JsonRecord[] | undefined, benchmarkType: string) {
+  const byName = new Map<
+    string,
+    { value: string; label: string; version: number; summary: string }
+  >();
+  for (const row of rows ?? []) {
+    const name = text(row.name);
+    const appliesTo = Array.isArray(row.appliesTo) ? row.appliesTo.map(text) : [];
+    if (!name || (benchmarkType !== "MIXED" && !appliesTo.includes(benchmarkType))) {
+      continue;
+    }
+    const version = numberOrNull(row.version) ?? 0;
+    const previous = byName.get(name);
+    if (previous && previous.version >= version) {
+      continue;
+    }
+    const copy = describeMetric(name);
+    byName.set(name, {
+      value: name,
+      label: `${copy.title} · ${copy.kind}`,
+      version,
+      summary: copy.summary,
+    });
+  }
+  return [...byName.values()].sort((left, right) => left.label.localeCompare(right.label, "zh"));
+}
+
+function typeLabel(value: unknown): string {
+  const raw = text(value);
+  return BENCHMARK_TYPES.find((item) => item.value === raw)?.label ?? (raw || "未分类");
+}
+
+function ragModeLabel(value: unknown): string {
+  return RAG_MODES.find((item) => item.value === text(value))?.label ?? "未选择";
+}
+
 export function BenchmarksPage() {
   const { session } = useSession();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const [preview, setPreview] = useState<unknown>(null);
-  const [form] = Form.useForm();
+  const [form] = Form.useForm<BenchmarkFormValues>();
+  const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<ResultState | null>(null);
+  const benchmarkType = (Form.useWatch("benchmarkType", form) as string | undefined) ?? "RAG";
+  const datasetId = text(Form.useWatch("datasetId", form));
+  const datasetVersionId = text(Form.useWatch("datasetVersionId", form));
+  const metricNames = (Form.useWatch("evaluatorNames", form) as string[] | undefined) ?? EMPTY_METRICS;
+  const trialsPerCase = numberOrNull(Form.useWatch("trialsPerCase", form)) ?? 1;
+  const ragMode = Form.useWatch("ragMode", form);
+
   const datasets = useQuery({
-    queryKey: ["datasets", projectId],
+    queryKey: ["datasets", projectId, "benchmarks"],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
+  });
+  const datasetVersions = useQuery({
+    queryKey: ["dataset-versions", projectId, datasetId],
+    enabled: Boolean(datasetId),
+    queryFn: ({ signal }) => api.listVersions(token, projectId, "datasets", datasetId, signal),
   });
   const evaluators = useQuery({
     queryKey: ["evaluators", projectId],
@@ -26,164 +108,403 @@ export function BenchmarksPage() {
     queryKey: ["benchmarks", projectId],
     queryFn: ({ signal }) => api.listBenchmarks(token, projectId, signal),
   });
+  const targetVersions = useQuery({
+    queryKey: ["benchmark-target-versions", projectId],
+    queryFn: async ({ signal }) => {
+      const targets = await api.listTargets(token, projectId, signal);
+      const groups = await Promise.all(
+        targets.map(async (target) => {
+          const targetId = text(target.id);
+          const versions = await api.listVersions(token, projectId, "targets", targetId, signal);
+          return versions.map((version) => ({
+            value: text(version.id),
+            label: `${text(target.name)} · v${text(version.version)} · ${text(version.status)}`,
+          }));
+        }),
+      );
+      return groups.flat().sort((left, right) => left.label.localeCompare(right.label, "zh"));
+    },
+  });
+
+  const datasetRows = datasets.data?.data ?? [];
+  const selectedDataset = datasetRows.find((item) => text(item.id) === datasetId);
+  const selectedVersion = (datasetVersions.data ?? []).find(
+    (item) => text(item.id) === datasetVersionId,
+  );
+  const metricOptions = useMemo(
+    () => benchmarkMetricOptions(evaluators.data, benchmarkType),
+    [benchmarkType, evaluators.data],
+  );
+  const metricSummary = useMemo(
+    () =>
+      metricNames.map((name) => {
+        const copy = describeMetric(name);
+        return { name, title: copy.title, summary: copy.summary };
+      }),
+    [metricNames],
+  );
+
+  async function refreshBenchmarks() {
+    await queryClient.invalidateQueries({ queryKey: ["benchmarks", projectId] });
+  }
+
+  async function create(values: BenchmarkFormValues) {
+    setSaving(true);
+    setResult(null);
+    try {
+      const benchmark = await api.createBenchmark(token, projectId, {
+        name: values.name.trim(),
+        benchmarkType: values.benchmarkType,
+      });
+      const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
+        datasetVersionId: values.datasetVersionId,
+        evaluatorNames: values.evaluatorNames,
+        trialsPerCase: values.trialsPerCase,
+        thresholdPolicy: {},
+        ragMode: values.benchmarkType === "AGENT" ? null : values.ragMode || null,
+        publish: true,
+      });
+      setResult({ kind: "created", name: values.name.trim(), detail: version });
+      toast(`已创建并冻结「${values.name.trim()}」`);
+      form.resetFields();
+      await refreshBenchmarks();
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function checkCompatibility() {
+    let values: BenchmarkFormValues;
+    try {
+      values = await form.validateFields([
+        "name",
+        "benchmarkType",
+        "datasetId",
+        "datasetVersionId",
+        "evaluatorNames",
+        "trialsPerCase",
+        "ragMode",
+        "targetVersionId",
+      ]);
+    } catch {
+      return;
+    }
+    if (!values.targetVersionId) {
+      toast("请先选择用于检查的被测版本", "bad");
+      return;
+    }
+    setChecking(true);
+    setResult(null);
+    try {
+      const benchmark = await api.createBenchmark(token, projectId, {
+        name: `${values.name.trim()}-兼容性检查`,
+        benchmarkType: values.benchmarkType,
+      });
+      const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
+        datasetVersionId: values.datasetVersionId,
+        evaluatorNames: values.evaluatorNames,
+        trialsPerCase: values.trialsPerCase || 1,
+        thresholdPolicy: {},
+        ragMode: values.benchmarkType === "AGENT" ? null : values.ragMode || null,
+        publish: false,
+      });
+      const response = await api.checkCompatibility(
+        token,
+        projectId,
+        values.benchmarkType === "AGENT" ? "agent" : "rag",
+        {
+          benchmarkVersionId: text(version.id),
+          targetVersionId: values.targetVersionId,
+          ragMode: values.benchmarkType === "AGENT" ? null : values.ragMode || null,
+        },
+      );
+      setResult({ kind: "compatibility", name: values.name.trim(), detail: response });
+      toast("兼容性检查完成；检查会保留一个未发布的草稿方案。");
+      await refreshBenchmarks();
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    } finally {
+      setChecking(false);
+    }
+  }
 
   return (
-    <div className="page">
+    <div className="page benchmark-page">
       <div className="page-heading">
         <div>
-          <h1>Benchmark</h1>
-          <p>版本发布后冻结数据集、指标和重复次数。创建前可以先做兼容性检查。</p>
+          <h1>评测方案</h1>
+          <p>把数据集版本、评测指标和重复次数冻结成可复用的方案。创建后，流水线可以直接引用它。</p>
         </div>
       </div>
-      <Form
-        form={form}
-        layout="vertical"
-        style={{ maxWidth: 720 }}
-        onFinish={async (values: {
-          name: string;
-          benchmarkType: string;
-          datasetId: string;
-          datasetVersionId: string;
-          evaluatorNames: string[];
-          trialsPerCase: number;
-          ragMode?: string;
-          targetVersionId?: string;
-        }) => {
-          try {
-            const benchmark = await api.createBenchmark(token, projectId, {
-              name: values.name,
-              benchmarkType: values.benchmarkType,
-            });
-            const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
-              datasetVersionId: values.datasetVersionId,
-              evaluatorNames: values.evaluatorNames,
-              trialsPerCase: values.trialsPerCase,
-              thresholdPolicy: {},
-              ragMode: values.ragMode || null,
-              publish: true,
-            });
-            toast(`已冻结 Benchmark 版本 ${text(version.id)}`);
-            setPreview(version);
-            await queryClient.invalidateQueries({ queryKey: ["benchmarks", projectId] });
-          } catch (caught) {
-            toast(errorPresentation(caught).detail, "bad");
-          }
-        }}
-      >
-        <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="benchmarkType" label="类型" initialValue="RAG">
-          <Select options={["RAG", "AGENT", "MIXED"].map((value) => ({ value, label: value }))} />
-        </Form.Item>
-        <DatasetVersionFields datasets={datasets.data?.data ?? []} token={token} projectId={projectId} />
-        <Form.Item name="evaluatorNames" label="指标" rules={[{ required: true }]}>
-          <Select
-            mode="multiple"
-            options={(evaluators.data ?? []).map((item) => ({ value: text(item.name), label: text(item.name) }))}
-          />
-        </Form.Item>
-        <Form.Item name="trialsPerCase" label="每条样本重复次数" initialValue={1}>
-          <InputNumber min={1} max={20} />
-        </Form.Item>
-        <Form.Item name="ragMode" label="RAG 模式">
-          <Select
-            allowClear
-            options={["RETRIEVAL_ONLY", "GENERATION_ONLY", "END_TO_END"].map((value) => ({ value, label: value }))}
-          />
-        </Form.Item>
-        <Form.Item name="targetVersionId" label="兼容性检查使用的 TargetVersion">
-          <Input placeholder="可选，填写已发布 TargetVersion ID" />
-        </Form.Item>
-        <Space>
-          <Button type="primary" htmlType="submit">创建并冻结</Button>
-          <Button
-            htmlType="button"
-            onClick={async () => {
-              const values = form.getFieldsValue() as {
-                name?: string;
-                benchmarkType?: string;
-                datasetVersionId?: string;
-                evaluatorNames?: string[];
-                trialsPerCase?: number;
-                ragMode?: string;
-                targetVersionId?: string;
-              };
-              if (!values.targetVersionId || !values.datasetVersionId || !values.evaluatorNames?.length) {
-                toast("兼容性检查需要数据集版本、指标和 TargetVersion", "bad");
-                return;
-              }
-              try {
-                const benchmark = await api.createBenchmark(token, projectId, {
-                  name: `${values.name ?? "benchmark"}-check`,
-                  benchmarkType: values.benchmarkType || "MIXED",
-                });
-                const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
-                  datasetVersionId: values.datasetVersionId,
-                  evaluatorNames: values.evaluatorNames,
-                  trialsPerCase: values.trialsPerCase || 1,
-                  thresholdPolicy: {},
-                  ragMode: values.ragMode || null,
-                  publish: false,
-                });
-                const mode = values.ragMode ? "rag" : "agent";
-                const result = await api.checkCompatibility(token, projectId, mode, {
-                  benchmarkVersionId: text(version.id),
-                  targetVersionId: values.targetVersionId,
-                  ragMode: values.ragMode || null,
-                });
-                setPreview(result);
-                toast("兼容性检查已返回。这次检查会留下一个未发布的 Benchmark 草稿。");
-              } catch (caught) {
-                toast(errorPresentation(caught).detail, "bad");
-              }
-            }}
+      <div className="benchmark-layout">
+        <section className="panel benchmark-form-panel">
+          <div className="panel-head">
+            <div>
+              <h2>新建评测方案</h2>
+              <p className="muted">发布后不可修改，需要调整时请新建一个版本。</p>
+            </div>
+          </div>
+          <Form
+            form={form}
+            layout="vertical"
+            className="benchmark-form"
+            initialValues={{ benchmarkType: "RAG", trialsPerCase: 1 }}
+            onFinish={(values) => void create(values)}
           >
-            先检查兼容性
-          </Button>
-        </Space>
-      </Form>
-      <h2>已有 Benchmark</h2>
-      <ul>
-        {(benchmarks.data ?? []).map((item) => (
-          <li key={text(item.id)}>{text(item.name)} · {text(item.benchmarkType)} · {text(item.id)}</li>
-        ))}
-      </ul>
-      {preview ? <SafeJson value={preview} /> : null}
+            <div className="benchmark-form-grid">
+              <Form.Item
+                name="name"
+                label="名称"
+                rules={[{ required: true, message: "请填写评测方案名称" }]}
+              >
+                <Input placeholder="例如：质量管理知识库检索评测" />
+              </Form.Item>
+              <Form.Item name="benchmarkType" label="评测类型">
+                <Segmented
+                  block
+                  options={BENCHMARK_TYPES}
+                  onChange={(value) => {
+                    form.setFieldsValue({
+                      datasetId: undefined,
+                      datasetVersionId: undefined,
+                      evaluatorNames: [],
+                      ragMode: value === "AGENT" ? undefined : form.getFieldValue("ragMode"),
+                    });
+                  }}
+                />
+              </Form.Item>
+            </div>
+
+            <div className="benchmark-section-label">评测范围</div>
+            <div className="benchmark-form-grid">
+              <Form.Item
+                name="datasetId"
+                label="数据集"
+                rules={[{ required: true, message: "请选择数据集" }]}
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="选择数据集"
+                  options={datasetRows.map((item) => ({
+                    value: text(item.id),
+                    label: `${text(item.name)} · ${categoryOf(text(item.kind)).label}`,
+                  }))}
+                  onChange={() => form.setFieldValue("datasetVersionId", undefined)}
+                />
+              </Form.Item>
+              <Form.Item
+                name="datasetVersionId"
+                label="数据集版本"
+                rules={[{ required: true, message: "请选择数据集版本" }]}
+              >
+                <Select
+                  loading={datasetVersions.isLoading}
+                  disabled={!datasetId}
+                  placeholder={datasetId ? "选择版本" : "先选择数据集"}
+                  options={(datasetVersions.data ?? []).map((item) => ({
+                    value: text(item.id),
+                    label: `v${text(item.version)} · ${text(item.status)}`,
+                  }))}
+                />
+              </Form.Item>
+            </div>
+            <Form.Item
+              name="evaluatorNames"
+              label="评测指标"
+              rules={[{ required: true, message: "请至少选择一个评测指标" }]}
+              extra="同一指标只显示最新版本；切换评测类型后，不适用于该类型的指标会自动隐藏。"
+            >
+              <Select
+                mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                maxTagCount="responsive"
+                placeholder="选择本次要计算的指标"
+                options={metricOptions}
+              />
+            </Form.Item>
+
+            <div className="benchmark-section-label">执行策略</div>
+            <div className="benchmark-form-grid">
+              <Form.Item name="trialsPerCase" label="每条样本重复次数">
+                <InputNumber min={1} max={20} style={{ width: "100%" }} />
+              </Form.Item>
+              <Form.Item
+                name="ragMode"
+                label="RAG 评测方式"
+                extra={benchmarkType === "AGENT" ? "Agent 评测不需要 RAG 模式。" : undefined}
+              >
+                <Select
+                  allowClear
+                  disabled={benchmarkType === "AGENT"}
+                  placeholder={benchmarkType === "AGENT" ? "不使用" : "选择评测方式"}
+                  options={RAG_MODES}
+                />
+              </Form.Item>
+            </div>
+            <Form.Item
+              name="targetVersionId"
+              label="兼容性检查使用的被测版本（可选）"
+              extra="只用于检查方案是否适配；不会改变本次冻结配置。"
+            >
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                loading={targetVersions.isLoading}
+                placeholder="不检查兼容性"
+                options={targetVersions.data ?? []}
+              />
+            </Form.Item>
+            <Space wrap className="benchmark-actions">
+              <Button type="primary" htmlType="submit" loading={saving} disabled={checking}>
+                创建并冻结
+              </Button>
+              <Button onClick={() => void checkCompatibility()} loading={checking} disabled={saving}>
+                检查兼容性
+              </Button>
+              <Button
+                onClick={() => {
+                  form.resetFields();
+                  setResult(null);
+                }}
+              >
+                重置
+              </Button>
+            </Space>
+          </Form>
+        </section>
+
+        <aside className="benchmark-aside">
+          <section className="panel benchmark-summary-panel">
+            <div className="panel-head">
+              <div>
+                <h2>当前配置</h2>
+                <p className="muted">创建前先核对，避免选错数据集或指标。</p>
+              </div>
+            </div>
+            <dl className="benchmark-summary-list">
+              <div>
+                <dt>类型</dt>
+                <dd>{typeLabel(benchmarkType)}</dd>
+              </div>
+              <div>
+                <dt>数据集</dt>
+                <dd>{selectedDataset ? text(selectedDataset.name) : "未选择"}</dd>
+              </div>
+              <div>
+                <dt>版本</dt>
+                <dd>
+                  {selectedVersion
+                    ? `v${text(selectedVersion.version)} · ${text(selectedVersion.status)}`
+                    : "未选择"}
+                </dd>
+              </div>
+              <div>
+                <dt>指标</dt>
+                <dd>{metricNames.length > 0 ? `${metricNames.length} 项` : "未选择"}</dd>
+              </div>
+              <div>
+                <dt>重复次数</dt>
+                <dd>{trialsPerCase} 次</dd>
+              </div>
+              <div>
+                <dt>RAG 模式</dt>
+                <dd>{benchmarkType === "AGENT" ? "不适用" : ragModeLabel(ragMode)}</dd>
+              </div>
+            </dl>
+            {metricSummary.length > 0 ? (
+              <ul className="benchmark-metric-list">
+                {metricSummary.map((item) => (
+                  <li key={item.name}>
+                    <strong>{item.title}</strong>
+                    <span>{item.summary}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+
+          <section className="panel benchmark-list-panel">
+            <div className="panel-head">
+              <div>
+                <h2>已有评测方案</h2>
+                <p className="muted">共 {benchmarks.data?.length ?? 0} 个</p>
+              </div>
+            </div>
+            {benchmarks.isLoading ? <p className="muted">正在读取…</p> : null}
+            {benchmarks.error ? (
+              <Alert type="error" showIcon message={errorPresentation(benchmarks.error).detail} />
+            ) : null}
+            {benchmarks.isSuccess && (benchmarks.data?.length ?? 0) === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有评测方案" />
+            ) : null}
+            <div className="benchmark-list">
+              {(benchmarks.data ?? []).map((item) => (
+                <article key={text(item.id)} className="benchmark-list-item">
+                  <div className="benchmark-list-head">
+                    <strong>{text(item.name) || "未命名方案"}</strong>
+                    <Tag>{typeLabel(item.benchmarkType)}</Tag>
+                  </div>
+                  <p>{text(item.description) || "没有填写说明"}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {result ? <ResultBanner result={result} onRun={() => navigate("/runs?create=1")} /> : null}
     </div>
   );
 }
 
-function DatasetVersionFields({
-  datasets,
-  token,
-  projectId,
-}: {
-  datasets: { id?: unknown; name?: unknown }[];
-  token: string;
-  projectId: string;
-}) {
-  const [datasetId, setDatasetId] = useState("");
-  const versions = useQuery({
-    queryKey: ["dataset-versions", projectId, datasetId],
-    enabled: Boolean(datasetId),
-    queryFn: ({ signal }) => api.listVersions(token, projectId, "datasets", datasetId, signal),
-  });
+function ResultBanner({ result, onRun }: { result: ResultState; onRun: () => void }) {
+  const detail = asRecord(result.detail) ?? {};
+  if (result.kind === "created") {
+    return (
+      <section className="panel benchmark-result-panel" aria-live="polite">
+        <Alert
+          type="success"
+          showIcon
+          message="评测方案已创建并冻结"
+          description={`${result.name} 已生成冻结版本 ${text(detail.id)}。创建测评时可以直接选择这个方案。`}
+        />
+        <Space>
+          <Button type="primary" onClick={onRun}>
+            去创建测评
+          </Button>
+          <span className="muted">也可以在高级选项中选择这个评测方案。</span>
+        </Space>
+      </section>
+    );
+  }
+  const incompatible = Array.isArray(detail.incompatibleMetrics)
+    ? detail.incompatibleMetrics
+    : [];
+  const reasons = incompatible
+    .map((item) => {
+      const row = asRecord(item) ?? {};
+      const name = text(row.name) || "未命名指标";
+      const values = Array.isArray(row.reasons) ? row.reasons.map(text).join("；") : "";
+      return values ? `${name}：${values}` : name;
+    })
+    .join("；");
   return (
-    <>
-      <Form.Item label="数据集">
-        <Select
-          value={datasetId || undefined}
-          onChange={setDatasetId}
-          options={datasets.map((item) => ({ value: text(item.id), label: text(item.name) }))}
-        />
-      </Form.Item>
-      <Form.Item name="datasetVersionId" label="数据集版本" rules={[{ required: true }]}>
-        <Select
-          options={(versions.data ?? []).map((item) => ({
-            value: text(item.id),
-            label: `v${text(item.version)} · ${text(item.status)}`,
-          }))}
-        />
-      </Form.Item>
-    </>
+    <section className="panel benchmark-result-panel" aria-live="polite">
+      <Alert
+        type={incompatible.length > 0 ? "warning" : "success"}
+        showIcon
+        message={incompatible.length > 0 ? "兼容性检查未通过" : "兼容性检查通过"}
+        description={
+          incompatible.length > 0
+            ? `${result.name} 有 ${incompatible.length} 个指标不适用于当前被测版本：${reasons}`
+            : `${result.name} 可以用于当前被测版本。检查过程中会保留一个未发布草稿。`
+        }
+      />
+    </section>
   );
 }

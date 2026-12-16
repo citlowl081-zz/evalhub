@@ -232,7 +232,7 @@ export function RunCreateForm({
       }
       if (modulePlan.selected.length === 0) {
         const present = modulePlan.skipped.map((item) => item.name).join("、") || "无";
-        toast(`这份基准没有适用于${moduleLabel(evalModule)}的指标。基准里现有指标是：${present}。`, "bad");
+        toast(`这个评测方案没有适用于${moduleLabel(evalModule)}的指标。方案里现有指标是：${present}。`, "bad");
         return;
       }
       const evaluatorVersionIds = modulePlan.selected.map((item) => item.id);
@@ -367,7 +367,7 @@ export function RunCreateForm({
               children: (
                 <>
                   <VersionPicker
-                    label="Benchmark（可不填）"
+                    label="评测方案（可不填）"
                     versionName="benchmarkVersionId"
                     kind="benchmarks"
                     parents={benchmarks.data ?? []}
@@ -375,12 +375,12 @@ export function RunCreateForm({
                     token={token}
                     projectId={projectId}
                   />
-                  <p className="muted">选了 Benchmark 就按它的数据集和指标跑，上面的数据集不再使用。</p>
+                  <p className="muted">选了评测方案就按它的数据集和指标跑，上面的数据集不再使用。</p>
                   {benchmarkVersionId ? (
                     <>
                       {platform ? (
                         <p className="muted">
-                          本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这份基准里还没有该模块的指标"}
+                          本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这个评测方案里还没有该模块的指标"}
                         </p>
                       ) : (
                         <Form.Item label="评测模块">
@@ -391,7 +391,7 @@ export function RunCreateForm({
                             onChange={(value) => setEvalModule(value as EvalModule)}
                           />
                           <p className="muted">
-                            本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这份基准里还没有该模块的指标"}
+                            本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这个评测方案里还没有该模块的指标"}
                           </p>
                         </Form.Item>
                       )}
@@ -496,7 +496,7 @@ function ScoringNote({
   metricsReady: boolean;
 }) {
   if (benchmark) {
-    return <Alert type="info" showIcon style={{ marginBottom: 16 }} message="按 Benchmark 的指标打分；项目里有使用中的打分模型时也会一起打分。" />;
+    return <Alert type="info" showIcon style={{ marginBottom: 16 }} message="按评测方案里的指标打分；项目里有使用中的打分模型时也会一起打分。" />;
   }
   if (!lane) {
     return <Alert type="info" showIcon style={{ marginBottom: 16 }} message="选好数据集后，这里会显示跑完用哪个模型打分。" />;
