@@ -42,11 +42,15 @@ function runRow(overrides: JsonRecord = {}): JsonRecord {
     id: "run-1",
     pipelineCode: "PL-0001",
     name: "运行 A",
+    canonicalName: "知识库 · 知识库 A v1 · 检索评测",
+    displayName: "PL-0001 · 知识库 · 知识库 A v1 · 检索评测",
     status: "COMPLETED",
     lane: "RAG",
     datasetName: "知识库题集",
     datasetVersion: 1,
     targetName: "知识库 A",
+    targetDisplayName: "知识库 · 知识库 A",
+    targetVersion: 1,
     totalTrials: 3,
     completedTrials: 3,
     failedTrials: 0,
@@ -109,6 +113,8 @@ describe("experiments page", () => {
           id: "run-rag-2",
           pipelineCode: "PL-0003",
           name: "最新 RAG 运行",
+          canonicalName: "知识库 · 质量管理 v2 · 生成评测",
+          displayName: "PL-0003 · 知识库 · 质量管理 v2 · 生成评测",
           createdAt: "2026-12-16T05:20:00+00:00",
           spec: {
             datasetVersionId: "dataset-v2",
@@ -123,6 +129,8 @@ describe("experiments page", () => {
           id: "run-rag-1",
           pipelineCode: "PL-0002",
           name: "上一个 RAG 运行",
+          canonicalName: "知识库 · 质量管理 v1 · 检索评测",
+          displayName: "PL-0002 · 知识库 · 质量管理 v1 · 检索评测",
           createdAt: "2026-12-16T05:10:00+00:00",
         }),
         runRow({
@@ -140,11 +148,21 @@ describe("experiments page", () => {
       undeclaredChanges: ["dataset_version_id", "benchmark_version_id"],
       missingFactors: [],
       reason: "runs contain missing controls or undeclared changes",
+      checks: [
+        { key: "dataset_version_id", label: "数据集版本", status: "BLOCKED" },
+        { key: "benchmark_version_id", label: "评测方案版本", status: "BLOCKED" },
+      ],
+      verdict: {
+        status: "INCOMPARABLE",
+        label: "不可比",
+        summary: "固定条件不一致，不能比较分数。",
+        reasons: [],
+      },
     });
 
     renderPage();
 
-    expect(await screen.findByText("两次运行不可比")).toBeTruthy();
+    expect(await screen.findByText("固定条件不可比")).toBeTruthy();
     await waitFor(() =>
       expect(compare).toHaveBeenCalledWith(
         "token",
@@ -154,10 +172,10 @@ describe("experiments page", () => {
         expect.any(AbortSignal),
       ),
     );
-    expect(screen.getAllByText("最新 RAG 运行").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("上一个 RAG 运行").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("知识库 · 质量管理 v2 · 生成评测").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("知识库 · 质量管理 v1 · 检索评测").length).toBeGreaterThan(0);
     expect(screen.getByText("数据集版本不同")).toBeTruthy();
-    expect(screen.getByText("评测方案不同")).toBeTruthy();
+    expect(screen.getByText("评测方案版本不同")).toBeTruthy();
   });
 
   it("shows per-metric differences when runs are comparable", async () => {
@@ -192,27 +210,40 @@ describe("experiments page", () => {
       undeclaredChanges: [],
       missingFactors: [],
       reason: "runs share required controls and differ only in declared variables",
+      checks: [
+        { key: "dataset_version_id", label: "数据集版本", status: "MATCH" },
+        { key: "target_version_id", label: "被测系统版本", status: "ALLOWED" },
+      ],
+      metrics: [
+        {
+          metricKey: "recall_at_k",
+          title: "召回率",
+          category: "QUALITY",
+          critical: false,
+          direction: "HIGHER_IS_BETTER",
+          unit: "",
+          countsAvailable: true,
+          left: {
+            value: 0.7,
+            validCount: 5,
+            notApplicableCount: 0,
+          },
+          right: {
+            value: 0.8,
+            validCount: 5,
+            notApplicableCount: 0,
+          },
+          delta: 0.1,
+          change: "IMPROVED",
+        },
+      ],
+      verdict: {
+        status: "IMPROVED",
+        label: "整体改善",
+        summary: "1 项指标变好，0 项指标变差。",
+        reasons: [],
+      },
     });
-    vi.spyOn(api, "report").mockImplementation(async (_token, _projectId, runId) => ({
-      metrics:
-        runId === "run-b"
-          ? {
-              recall_at_k: {
-                metricKey: "recall_at_k",
-                value: 0.8,
-                validCount: 5,
-                notApplicableCount: 0,
-              },
-            }
-          : {
-              recall_at_k: {
-                metricKey: "recall_at_k",
-                value: 0.7,
-                validCount: 5,
-                notApplicableCount: 0,
-              },
-            },
-    }));
     vi.spyOn(api, "listTrials").mockResolvedValue({
       data: [],
       pagination: { page: 1, pageSize: 100, hasMore: false, total: 0 },
@@ -221,10 +252,12 @@ describe("experiments page", () => {
     renderPage();
 
     expect(await screen.findByText("指标对比")).toBeTruthy();
+    expect(screen.getByText("整体改善")).toBeTruthy();
     expect(screen.getByText("召回率")).toBeTruthy();
     expect(screen.getByText("0.700")).toBeTruthy();
     expect(screen.getByText("0.800")).toBeTruthy();
     expect(screen.getByText("+0.100")).toBeTruthy();
+    expect(screen.getByText("改善")).toBeTruthy();
     expect(screen.getByText("被测系统版本不同")).toBeTruthy();
   });
 

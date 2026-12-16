@@ -706,6 +706,53 @@ def test_agent_demo_bootstrap_creates_frozen_matching_assets(
     assert board.json()["data"][0]["displayName"].endswith(
         "Agent · 内置示例 v1 · Agent Golden Path Demo Benchmark"
     )
+    target_version = client.get(
+        f"/api/v1/projects/{project_id}/target-versions/{bootstrap['targetVersionId']}",
+        headers=headers,
+    )
+    assert target_version.status_code == 200, target_version.text
+    version_detail = target_version.json()
+    next_version = client.post(
+        f"/api/v1/projects/{project_id}/targets/{version_detail['targetId']}/versions",
+        headers=headers,
+        json={
+            "adapterName": version_detail["adapterName"],
+            "adapterConfig": version_detail["adapterConfig"],
+            "capabilities": version_detail["capabilities"],
+            "publish": True,
+        },
+    )
+    assert next_version.status_code == 200, next_version.text
+    assert next_version.json()["version"] == 2
+    candidate = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "agent-demo-version-compare"},
+        json={
+            "benchmarkVersionId": bootstrap["benchmarkVersionId"],
+            "targetVersionId": next_version.json()["id"],
+            "maxConcurrency": 1,
+            "timeoutSeconds": 30,
+            "maxAttempts": 1,
+            "evaluatorMaxAttempts": 1,
+            "seed": 42,
+        },
+    )
+    assert candidate.status_code == 202, candidate.text
+    comparison = client.get(
+        f"/api/v1/projects/{project_id}/experiments/compare-runs",
+        headers=headers,
+        params={"leftRunId": run.json()["id"], "rightRunId": candidate.json()["id"]},
+    )
+    assert comparison.status_code == 200, comparison.text
+    comparison_payload = comparison.json()
+    assert comparison_payload["comparisonMode"] == "SAME_SYSTEM_VERSION"
+    target_check = next(
+        item
+        for item in comparison_payload["checks"]
+        if item["key"] == "target_version_id"
+    )
+    assert target_check["status"] == "ALLOWED"
+    assert comparison_payload["verdict"]["status"] == "INCOMPLETE"
 
     second = client.post(
         f"/api/v1/projects/{project_id}/workspace/bootstrap",

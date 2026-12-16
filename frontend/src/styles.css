@@ -2882,6 +2882,29 @@ p.score-points {
   padding: 18px 20px;
 }
 
+.experiment-verdict-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.experiment-verdict-title .ant-tag {
+  margin-inline-end: 0;
+}
+
+.experiment-verdict-reasons,
+.experiment-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.experiment-check-grid .ant-tag,
+.experiment-verdict-reasons .ant-tag {
+  margin-inline-end: 0;
+}
+
 .experiment-reason-group {
   display: grid;
   grid-template-columns: 100px minmax(0, 1fr);

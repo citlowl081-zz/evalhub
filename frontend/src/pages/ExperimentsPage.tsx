@@ -1,6 +1,6 @@
 import { SwapOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Empty, Select, Table, Tag, Tooltip } from "antd";
+import { Alert, Button, Empty, Segmented, Select, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -41,12 +41,27 @@ const FACTOR_LABEL: Record<string, string> = {
   workflow_id: "任务流程不同",
 };
 
+const CHANGE_LABEL: Record<string, { label: string; color: string }> = {
+  IMPROVED: { label: "改善", color: "success" },
+  REGRESSED: { label: "回归", color: "error" },
+  UNCHANGED: { label: "不变", color: "default" },
+  MISSING: { label: "缺数据", color: "warning" },
+  NOT_COMPARABLE: { label: "不可比", color: "warning" },
+  INCOMPLETE: { label: "不完整", color: "warning" },
+};
+
 type MetricDiffRow = {
   metricKey: string;
   title: string;
   left: number | null;
   right: number | null;
   delta: number | null;
+  direction: string;
+  unit: string;
+  change: string;
+  category: string;
+  critical: boolean;
+  countsAvailable: boolean;
   leftValid: number;
   rightValid: number;
   leftNotApplicable: number;
@@ -61,6 +76,8 @@ type SampleDiffRow = {
   delta: number | null;
   leftStatus: string;
   rightStatus: string;
+  direction: string;
+  change: string;
 };
 
 function newestFirst(rows: JsonRecord[]): JsonRecord[] {
@@ -121,37 +138,39 @@ export function chooseDefaultRunPair(
   return [text(source[1]?.id), text(source[0]?.id)];
 }
 
-function metricNumber(value: unknown): number | null {
-  const row = asRecord(value);
-  return numberOrNull(row?.value) ?? numberOrNull(value);
-}
-
-export function buildMetricDiffRows(
-  leftReport: unknown,
-  rightReport: unknown,
-): MetricDiffRow[] {
-  const leftMetrics = asRecord(asRecord(leftReport)?.metrics) ?? {};
-  const rightMetrics = asRecord(asRecord(rightReport)?.metrics) ?? {};
-  const keys = Array.from(new Set([...Object.keys(leftMetrics), ...Object.keys(rightMetrics)]));
-  return keys
-    .map((metricKey) => {
-      const left = asRecord(leftMetrics[metricKey]) ?? {};
-      const right = asRecord(rightMetrics[metricKey]) ?? {};
-      const leftValue = metricNumber(left);
-      const rightValue = metricNumber(right);
+export function comparisonMetricRows(comparison: unknown): MetricDiffRow[] {
+  const rows = Array.isArray(asRecord(comparison)?.metrics)
+    ? (asRecord(comparison)?.metrics as unknown[])
+    : [];
+  return rows
+    .map((item) => {
+      const row = asRecord(item) ?? {};
+      const left = asRecord(row.left) ?? {};
+      const right = asRecord(row.right) ?? {};
+      const metricKey = text(row.metricKey);
       return {
         metricKey,
-        title: describeMetric(metricKey).title,
-        left: leftValue,
-        right: rightValue,
-        delta: leftValue === null || rightValue === null ? null : rightValue - leftValue,
+        title: text(row.title) || describeMetric(metricKey).title,
+        left: numberOrNull(left.value),
+        right: numberOrNull(right.value),
+        delta: numberOrNull(row.delta),
+        direction: text(row.direction) || "HIGHER_IS_BETTER",
+        unit: text(row.unit),
+        change: text(row.change) || "MISSING",
+        category: text(row.category) || "QUALITY",
+        critical: row.critical === true,
+        countsAvailable: row.countsAvailable === true,
         leftValid: numberOrNull(left.validCount) ?? 0,
         rightValid: numberOrNull(right.validCount) ?? 0,
         leftNotApplicable: numberOrNull(left.notApplicableCount) ?? 0,
         rightNotApplicable: numberOrNull(right.notApplicableCount) ?? 0,
       };
     })
-    .sort((left, right) => left.title.localeCompare(right.title, "zh"));
+    .sort(
+      (left, right) =>
+        Number(right.critical) - Number(left.critical) ||
+        left.title.localeCompare(right.title, "zh"),
+    );
 }
 
 function sampleScore(value: unknown): number | null {
@@ -160,13 +179,33 @@ function sampleScore(value: unknown): number | null {
   return numberOrNull(scoreValue?.numeric) ?? numberOrNull(score?.normalized);
 }
 
-function buildSampleRows(rows: JsonRecord[] | undefined): SampleDiffRow[] {
+function sampleChange(
+  left: number | null,
+  right: number | null,
+  direction: string,
+): string {
+  if (left === null || right === null) {
+    return "MISSING";
+  }
+  const delta = right - left;
+  if (Math.abs(delta) < 0.000001) {
+    return "UNCHANGED";
+  }
+  const improved = direction === "LOWER_IS_BETTER" ? delta < 0 : delta > 0;
+  return improved ? "IMPROVED" : "REGRESSED";
+}
+
+function buildSampleRows(
+  rows: JsonRecord[] | undefined,
+  metrics: Map<string, MetricDiffRow>,
+): SampleDiffRow[] {
   return (rows ?? []).map((row) => {
     const left = asRecord(row.left);
     const right = asRecord(row.right);
     const leftValue = sampleScore(left);
     const rightValue = sampleScore(right);
     const metricKey = text(row.metricKey);
+    const direction = metrics.get(metricKey)?.direction ?? "HIGHER_IS_BETTER";
     return {
       metricKey,
       title: describeMetric(metricKey).title,
@@ -175,6 +214,8 @@ function buildSampleRows(rows: JsonRecord[] | undefined): SampleDiffRow[] {
       delta: leftValue === null || rightValue === null ? null : rightValue - leftValue,
       leftStatus: text(left?.status),
       rightStatus: text(right?.status),
+      direction,
+      change: sampleChange(leftValue, rightValue, direction),
     };
   });
 }
@@ -187,10 +228,6 @@ function statusLabel(value: unknown): string {
 function laneLabel(value: unknown): string {
   const key = text(value);
   return LANE_LABEL[key] ?? (key || "未分类");
-}
-
-function factorLabel(value: string): string {
-  return FACTOR_LABEL[value] ?? value;
 }
 
 function formatDelta(value: number | null): string {
@@ -222,18 +259,6 @@ function runOptionLabel(row: JsonRecord): string {
   const name = displayName || [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ");
   const status = statusLabel(row.status);
   return `${name || "未命名运行"} · ${status}`;
-}
-
-function loadRunReport(
-  token: string,
-  projectId: string,
-  run: JsonRecord | undefined,
-  signal: AbortSignal,
-) {
-  const runId = text(run?.id);
-  return text(run?.lane) === "AGENT"
-    ? api.agentReport(token, projectId, runId, signal)
-    : api.report(token, projectId, runId, signal);
 }
 
 export function ExperimentsPage() {
@@ -284,16 +309,6 @@ export function ExperimentsPage() {
       !isActiveRun(text(rightRun.status)),
   );
 
-  const leftReport = useQuery({
-    queryKey: ["experiment-report", projectId, leftRunId, text(leftRun?.lane)],
-    enabled: canCompareMetrics,
-    queryFn: ({ signal }) => loadRunReport(token, projectId, leftRun, signal),
-  });
-  const rightReport = useQuery({
-    queryKey: ["experiment-report", projectId, rightRunId, text(rightRun?.lane)],
-    enabled: canCompareMetrics,
-    queryFn: ({ signal }) => loadRunReport(token, projectId, rightRun, signal),
-  });
   const leftTrials = useQuery({
     queryKey: ["experiment-trials", projectId, leftRunId],
     enabled: canCompareMetrics,
@@ -334,10 +349,17 @@ export function ExperimentsPage() {
   }, [canCompareMetrics, leftTrials.data, rightTrials.data]);
 
   const metricRows = useMemo(
-    () => buildMetricDiffRows(leftReport.data, rightReport.data),
-    [leftReport.data, rightReport.data],
+    () => comparisonMetricRows(comparison.data),
+    [comparison.data],
   );
-  const sampleRows = useMemo(() => buildSampleRows(sampleDiff.data), [sampleDiff.data]);
+  const metricDirections = useMemo(
+    () => new Map(metricRows.map((row) => [row.metricKey, row])),
+    [metricRows],
+  );
+  const sampleRows = useMemo(
+    () => buildSampleRows(sampleDiff.data, metricDirections),
+    [metricDirections, sampleDiff.data],
+  );
   const runOptions = runRows.map((row) => ({
     value: text(row.id),
     label: runOptionLabel(row),
@@ -462,8 +484,8 @@ export function ExperimentsPage() {
                     {comparable ? (
                       <MetricComparison
                         rows={metricRows}
-                        isLoading={leftReport.isLoading || rightReport.isLoading}
-                        error={leftReport.error ?? rightReport.error}
+                        isLoading={false}
+                        error={null}
                       />
                     ) : (
                       <section className="panel experiment-placeholder">
@@ -607,54 +629,73 @@ function RunSnapshot({
 
 function ComparisonBanner({ value }: { value: JsonRecord }) {
   const comparable = value.comparable === true;
-  const allowed = Array.isArray(value.allowedChanges) ? value.allowedChanges.map(text) : [];
-  const undeclared = Array.isArray(value.undeclaredChanges) ? value.undeclaredChanges.map(text) : [];
-  const missing = Array.isArray(value.missingFactors) ? value.missingFactors.map(text) : [];
+  const verdict = asRecord(value.verdict) ?? {};
+  const status = text(verdict.status) || (comparable ? "UNCHANGED" : "INCOMPARABLE");
+  const alertType =
+    status === "REGRESSED"
+      ? "error"
+      : status === "INCOMPARABLE" || status === "INCOMPLETE" || status === "MIXED"
+        ? "warning"
+        : "success";
+  const checks = (Array.isArray(value.checks) ? value.checks : [])
+    .map(asRecord)
+    .filter((item): item is JsonRecord => item !== null);
   return (
     <section className="panel experiment-outcome">
       <Alert
-        type={comparable ? "success" : "warning"}
+        type={alertType}
         showIcon
-        message={comparable ? "两次运行可比" : "两次运行不可比"}
+        message={
+          <span className="experiment-verdict-title">
+            {text(verdict.label) || (comparable ? "两次运行可比" : "两次运行不可比")}
+            <Tag color={comparable ? "blue" : "red"}>
+              {comparable ? "固定条件可比" : "固定条件不可比"}
+            </Tag>
+          </span>
+        }
         description={
-          comparable
+          text(verdict.summary) ||
+          (comparable
             ? "固定条件一致，可以比较下面列出的指标。"
-            : "固定条件不一致，不展示分数差值；“提升”或“下降”在这种情况下没有意义。"
+            : "固定条件不一致，不展示分数差值。")
         }
       />
-      {allowed.length > 0 ? (
-        <ReasonGroup label="实验变量" tone="blue" values={allowed} />
+      {Array.isArray(verdict.reasons) && verdict.reasons.length > 0 ? (
+        <div className="experiment-verdict-reasons">
+          {verdict.reasons.map(text).map((reason) => (
+            <Tag key={reason} color="warning">
+              {reason}
+            </Tag>
+          ))}
+        </div>
       ) : null}
-      {undeclared.length > 0 ? (
-        <ReasonGroup label="阻断差异" tone="orange" values={undeclared} />
-      ) : null}
-      {missing.length > 0 ? (
-        <ReasonGroup label="缺少固定条件" tone="red" values={missing} />
+      {checks.length > 0 ? (
+        <div className="experiment-check-grid">
+          {checks.map((check) => {
+            const key = text(check.key);
+            const checkStatus = text(check.status);
+            const label = text(check.label) || FACTOR_LABEL[key]?.replace(/不同$/, "") || key;
+            const tone =
+              checkStatus === "BLOCKED" || checkStatus === "MISSING"
+                ? "red"
+                : checkStatus === "ALLOWED"
+                  ? "blue"
+                  : "default";
+            const note =
+              checkStatus === "MATCH"
+                ? `${label}一致`
+                : checkStatus === "MISSING"
+                  ? `缺少${label}`
+                  : `${label}不同`;
+            return (
+              <Tag key={key} color={tone}>
+                {note}
+              </Tag>
+            );
+          })}
+        </div>
       ) : null}
     </section>
-  );
-}
-
-function ReasonGroup({
-  label,
-  tone,
-  values,
-}: {
-  label: string;
-  tone: "blue" | "orange" | "red";
-  values: string[];
-}) {
-  return (
-    <div className="experiment-reason-group">
-      <span>{label}</span>
-      <div className="experiment-reasons">
-        {values.map((value) => (
-          <Tag key={value} color={tone}>
-            {factorLabel(value)}
-          </Tag>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -667,14 +708,22 @@ function MetricComparison({
   isLoading: boolean;
   error: unknown;
 }) {
+  const [filter, setFilter] = useState<"ALL" | "IMPROVED" | "REGRESSED">("ALL");
+  const shown = filter === "ALL" ? rows : rows.filter((row) => row.change === filter);
   const columns: ColumnsType<MetricDiffRow> = [
     {
       title: "指标",
-      width: 220,
+      width: 250,
       render: (_value, row) => (
         <div>
-          <strong>{row.title}</strong>
-          <div className="muted">{row.metricKey}</div>
+          <strong>
+            {row.title}
+            {row.critical ? <Tag color="red">关键</Tag> : null}
+          </strong>
+          <div className="muted">
+            {row.metricKey} · {row.direction === "LOWER_IS_BETTER" ? "越低越好" : "越高越好"}
+            {row.unit ? ` · ${row.unit}` : ""}
+          </div>
         </div>
       ),
     },
@@ -683,8 +732,10 @@ function MetricComparison({
       width: 190,
       render: (_value, row) => (
         <div className="experiment-value">
-          <strong>{row.left === null ? "无有效数值" : formatMetric(row.left)}</strong>
-          <span>{`有效 ${row.leftValid} · 不适用 ${row.leftNotApplicable}`}</span>
+          <strong>{formatComparisonValue(row.left, row.unit)}</strong>
+          {row.countsAvailable ? (
+            <span>{`有效 ${row.leftValid} · 不适用 ${row.leftNotApplicable}`}</span>
+          ) : null}
         </div>
       ),
     },
@@ -693,17 +744,24 @@ function MetricComparison({
       width: 190,
       render: (_value, row) => (
         <div className="experiment-value">
-          <strong>{row.right === null ? "无有效数值" : formatMetric(row.right)}</strong>
-          <span>{`有效 ${row.rightValid} · 不适用 ${row.rightNotApplicable}`}</span>
+          <strong>{formatComparisonValue(row.right, row.unit)}</strong>
+          {row.countsAvailable ? (
+            <span>{`有效 ${row.rightValid} · 不适用 ${row.rightNotApplicable}`}</span>
+          ) : null}
         </div>
       ),
     },
     {
       title: "B - A",
-      width: 130,
+      width: 120,
       render: (_value, row) => (
         <span className="experiment-delta">{formatDelta(row.delta)}</span>
       ),
+    },
+    {
+      title: "结论",
+      width: 100,
+      render: (_value, row) => <ChangeTag value={row.change} />,
     },
   ];
   return (
@@ -712,25 +770,57 @@ function MetricComparison({
         <div className="panel-head">
           <div>
             <h2>指标对比</h2>
-            <p className="muted">只比较两次运行都具备的指标；缺失和不适用不会当成 0。</p>
+            <p className="muted">方向由指标定义决定；缺失和不适用不会当成 0。</p>
           </div>
-          <Tag>{rows.length} 项</Tag>
+          <Segmented
+            value={filter}
+            onChange={(value) => setFilter(value as "ALL" | "IMPROVED" | "REGRESSED")}
+            options={[
+              { value: "ALL", label: `全部 ${rows.length}` },
+              {
+                value: "IMPROVED",
+                label: `改善 ${rows.filter((row) => row.change === "IMPROVED").length}`,
+              },
+              {
+                value: "REGRESSED",
+                label: `回归 ${rows.filter((row) => row.change === "REGRESSED").length}`,
+              },
+            ]}
+          />
         </div>
-        {rows.length === 0 ? (
+        {shown.length === 0 ? (
           <p className="muted">两次运行都没有可比较的数值指标。</p>
         ) : (
           <Table
             className="experiment-metric-table"
             rowKey={(row) => row.metricKey}
             pagination={false}
-            scroll={{ x: 760 }}
-            dataSource={rows}
+            scroll={{ x: 900 }}
+            dataSource={shown}
             columns={columns}
           />
         )}
       </section>
     </QueryState>
   );
+}
+
+function formatComparisonValue(value: number | null, unit: string): string {
+  if (value === null) {
+    return "无有效数值";
+  }
+  if (unit === "ms") {
+    return `${Math.round(value)} ms`;
+  }
+  if (unit === "Token" || unit === "次" || unit === "步") {
+    return `${Math.round(value)} ${unit}`;
+  }
+  return formatMetric(value);
+}
+
+function ChangeTag({ value }: { value: string }) {
+  const item = CHANGE_LABEL[value];
+  return <Tag color={item?.color}>{item?.label ?? value}</Tag>;
 }
 
 function SampleMetricTable({ rows }: { rows: SampleDiffRow[] }) {
@@ -763,6 +853,11 @@ function SampleMetricTable({ rows }: { rows: SampleDiffRow[] }) {
         <span className="experiment-delta">{formatDelta(row.delta)}</span>
       ),
     },
+    {
+      title: "结论",
+      width: 100,
+      render: (_value, row) => <ChangeTag value={row.change} />,
+    },
   ];
   return rows.length === 0 ? (
     <p className="muted">这两个评分批次没有返回指标。</p>
@@ -771,7 +866,7 @@ function SampleMetricTable({ rows }: { rows: SampleDiffRow[] }) {
       size="small"
       rowKey={(row) => row.metricKey}
       pagination={false}
-      scroll={{ x: 620 }}
+      scroll={{ x: 760 }}
       dataSource={rows}
       columns={columns}
     />

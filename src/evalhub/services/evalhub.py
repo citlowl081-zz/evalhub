@@ -35,6 +35,7 @@ from evalhub.application.report_analysis import (
     analysis_prompt,
     read_analysis,
 )
+from evalhub.application.run_comparison import build_run_comparison
 from evalhub.application.scoring_standards import (
     SCORE_RESPONSE_SCHEMA,
     one_standard,
@@ -1097,6 +1098,7 @@ class EvalHubService:
                 rows.append(
                     {
                         "trialId": trial.id,
+                        "trialIndex": trial.trial_index,
                         "caseKey": trial.case_key,
                         "metricKey": result.score.metric_key,
                         "status": result.status.value,
@@ -2059,7 +2061,112 @@ class EvalHubService:
     def compare_runs(self, left_run_id: str, right_run_id: str) -> dict[str, Any]:
         left = self.repository.get_run(left_run_id)
         right = self.repository.get_run(right_run_id)
-        return compare_runs(left.spec, right.spec).model_dump(mode="json")
+        comparability = compare_runs(left.spec, right.spec)
+        pipeline_codes = self._pipeline_codes()
+        target_parents = {
+            str(row["id"]): row for row in self.repository.list_targets()
+        }
+        benchmark_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_benchmarks()
+        }
+        dataset_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
+        }
+        return build_run_comparison(
+            comparability=comparability,
+            left=self._comparison_run_metadata(
+                left,
+                pipeline_code=pipeline_codes.get(left.id, ""),
+                target_parents=target_parents,
+                benchmark_names=benchmark_names,
+                dataset_names=dataset_names,
+            ),
+            right=self._comparison_run_metadata(
+                right,
+                pipeline_code=pipeline_codes.get(right.id, ""),
+                target_parents=target_parents,
+                benchmark_names=benchmark_names,
+                dataset_names=dataset_names,
+            ),
+            left_summary=self._optional_summary(left.id),
+            right_summary=self._optional_summary(right.id),
+            left_metric_results=self._latest_metric_results(left.id),
+            right_metric_results=self._latest_metric_results(right.id),
+            left_case_keys={
+                trial.case_key for trial in self.repository.list_trials(left.id)
+            },
+            right_case_keys={
+                trial.case_key for trial in self.repository.list_trials(right.id)
+            },
+        )
+
+    def _optional_summary(self, run_id: str) -> dict[str, Any] | None:
+        try:
+            return self.repository.get_summary(run_id).model_dump(mode="json")
+        except RepositoryError:
+            return None
+
+    def _comparison_run_metadata(
+        self,
+        run: EvaluationRun,
+        *,
+        pipeline_code: str,
+        target_parents: dict[str, dict[str, Any]],
+        benchmark_names: dict[str, str],
+        dataset_names: dict[str, str],
+    ) -> dict[str, Any]:
+        target_version = self.repository.get_target(run.spec.target_version_id)
+        target_parent = target_parents.get(target_version.target_id, {})
+        target_display_name = canonical_target_name(
+            target_parent.get("name"),
+            target_parent.get("targetType"),
+        )
+        benchmark_version = self.repository.get_benchmark(
+            run.spec.benchmark_version_id
+        )
+        benchmark_name = benchmark_names.get(
+            benchmark_version.benchmark_id,
+            "",
+        )
+        dataset_version = self.repository.get_dataset(run.spec.dataset_version_id)
+        dataset_name = dataset_names.get(dataset_version.dataset_id, "")
+        plan_name = benchmark_name or dataset_name or "综合评测"
+        return {
+            "id": run.id,
+            "pipelineCode": pipeline_code,
+            "name": run.spec.name,
+            "status": run.status.value,
+            "createdAt": run.created_at.isoformat(),
+            "targetId": target_version.target_id,
+            "targetName": target_parent.get("name"),
+            "targetType": target_parent.get("targetType"),
+            "targetTypeLabel": target_type_label(target_parent.get("targetType")),
+            "targetDisplayName": target_display_name,
+            "targetVersion": target_version.version,
+            "datasetVersionId": dataset_version.id,
+            "datasetName": dataset_name,
+            "datasetVersion": dataset_version.version,
+            "benchmarkVersionId": benchmark_version.id,
+            "benchmarkName": benchmark_name,
+            "benchmarkVersion": benchmark_version.version,
+            "ragMode": (
+                run.spec.rag_mode.value if run.spec.rag_mode is not None else None
+            ),
+            "workflowId": run.spec.workflow_id,
+            "canonicalName": canonical_run_title(
+                pipeline_code="",
+                target_display_name=target_display_name,
+                target_version=target_version.version,
+                plan_name=plan_name,
+            ),
+            "displayName": canonical_run_title(
+                pipeline_code=pipeline_code,
+                target_display_name=target_display_name,
+                target_version=target_version.version,
+                plan_name=plan_name,
+            ),
+            "manifest": run.spec.manifest,
+        }
 
     def compare_batches(self, left_batch_id: str, right_batch_id: str) -> dict[str, Any]:
         left = self.repository.get_batch(left_batch_id)
