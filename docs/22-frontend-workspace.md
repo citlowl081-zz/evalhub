@@ -65,3 +65,9 @@ Phase 4 为工作台补了这些只读或导入接口，没有新增数据库表
 报告读取终态数据；在“样本”选择一行，按 ExecutionResult 查 MAIN 批次，可查看分数、阈值、原因、检索证据、评分尝试和 Trace。未采集不等于空检索，错误无数值。重新评分产生独立批次。
 
 Mock 复验：启动 `uv run python scripts/mock_openai_server.py --port 59090`。仅在隔离测试环境临时允许 `host.docker.internal` 和私网，配置 JUDGE Provider `http://host.docker.internal:59090/v1`、`env://EVALHUB_MOCK_JUDGE_KEY`、版本 `allow_private_networks=true`，Judge 的名称注明 Mock。模型 `mock-ragas` 为正常结构化响应，`mock-ragas-invalid` 仅对 Context Precision 返回非法 JSON。结束后恢复 API 和 Worker 原配置并停止 Mock。Mock 不代表真实模型质量。
+
+## 电气知识库与 Qwen 配置（2026-12-16）
+
+接入外部系统时，电气知识库在原有根地址、账号环境变量和密码环境变量之外，还要求填写知识库 ID（多个用逗号分隔）和文档版本。页面仍只保存 `env://` 引用；连接测试只验证登录，不发送用例。运行时由 Worker 新建会话并绑定知识库，再发起知识问答。
+
+模型配置的版本读取和编辑会保留 `extraParams`，评分模型默认声明 `STRUCTURED_OUTPUT`。表单增加“关闭思考模式”选项，用于写入 `chat_template_kwargs.enable_thinking=false`，适配 Qwen3 等模型返回评分 JSON。电气知识库的 `RETRIEVAL_ONLY` 运行复用现有知识库检索报告、题卡和 Trace 入口。

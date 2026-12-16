@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tag } from "antd";
+import { Alert, Button, Checkbox, Descriptions, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
-import { errorPresentation, text } from "../lib/display";
+import { asRecord, errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import {
   SCORING_LANES,
@@ -18,6 +18,7 @@ import {
   providerVersionRequest,
   toSecretRef,
   vendorById,
+  withChatTemplateThinking,
   type VendorId,
 } from "../models/vendors";
 import { useSession } from "../session";
@@ -37,6 +38,8 @@ type ScoringRow = {
   maxTokens: number | null;
   temperature: number | null;
   maxConcurrency: number;
+  capabilities: string[];
+  extraParams: Record<string, unknown>;
 };
 
 function vendorForUrl(url: string): VendorId {
@@ -95,7 +98,12 @@ export function ModelsPage() {
     setLane(nextLane);
     setVendorId("custom");
     form.resetFields();
-    form.setFieldsValue({ timeoutSeconds: 120, temperature: 0, maxTokens: 2048 });
+    form.setFieldsValue({
+      timeoutSeconds: 120,
+      temperature: 0,
+      maxTokens: 2048,
+      disableThinking: false,
+    });
     setAdding(true);
   }
 
@@ -113,6 +121,8 @@ export function ModelsPage() {
       timeoutSeconds: row.timeoutSeconds,
       maxTokens: row.maxTokens,
       temperature: row.temperature,
+      disableThinking:
+        asRecord(row.extraParams.chat_template_kwargs)?.enable_thinking === false,
     });
     setAdding(true);
   }
@@ -253,6 +263,7 @@ export function ModelsPage() {
             timeoutSeconds: number;
             maxTokens?: number | null;
             temperature?: number | null;
+            disableThinking?: boolean;
           }) => {
             const secret = toSecretRef(values.secretEnv);
             if ("error" in secret) {
@@ -268,6 +279,10 @@ export function ModelsPage() {
             const nextLane = values.caseType ?? lane;
             try {
               const current = rows.find((item) => item.providerId === editingId);
+              const extraParams = withChatTemplateThinking(
+                current?.extraParams ?? {},
+                Boolean(values.disableThinking),
+              );
               const providerId = editingId
                 ? editingId
                 : text(
@@ -292,7 +307,8 @@ export function ModelsPage() {
                 secretEnvLabel(current.secretRef) !== values.secretEnv.trim() ||
                 current.timeoutSeconds !== values.timeoutSeconds ||
                 current.maxTokens !== (values.maxTokens ?? null) ||
-                current.temperature !== (values.temperature ?? null);
+                current.temperature !== (values.temperature ?? null) ||
+                JSON.stringify(current.extraParams) !== JSON.stringify(extraParams);
               if (!editingId || connectionChanged) {
                 await api.createModelProviderVersion(
                   token,
@@ -306,6 +322,9 @@ export function ModelsPage() {
                     timeoutSeconds: values.timeoutSeconds,
                     temperature: values.temperature ?? null,
                     maxTokens: values.maxTokens ?? null,
+                    maxConcurrency: current?.maxConcurrency,
+                    capabilities: current?.capabilities,
+                    extraParams,
                   }),
                 );
               }
@@ -370,6 +389,13 @@ export function ModelsPage() {
             <Form.Item name="timeoutSeconds" label="超时（秒）">
               <InputNumber min={1} max={600} style={{ width: "100%" }} />
             </Form.Item>
+            <Form.Item
+              name="disableThinking"
+              valuePropName="checked"
+              extra="Qwen3 等思考模型需要关闭思考模式后再返回评分 JSON。"
+            >
+              <Checkbox>关闭思考模式</Checkbox>
+            </Form.Item>
           </div>
           <Button type="primary" htmlType="submit">
             保存配置
@@ -392,6 +418,11 @@ export function ModelsPage() {
             <Descriptions.Item label="温度">{viewing.temperature ?? "未设置"}</Descriptions.Item>
             <Descriptions.Item label="最大输出">{viewing.maxTokens ?? "未设置"}</Descriptions.Item>
             <Descriptions.Item label="并发">{viewing.maxConcurrency}</Descriptions.Item>
+            <Descriptions.Item label="扩展参数">
+              {Object.keys(viewing.extraParams).length
+                ? JSON.stringify(viewing.extraParams)
+                : "无"}
+            </Descriptions.Item>
           </Descriptions>
         ) : null}
       </Drawer>
@@ -420,5 +451,9 @@ function toRow(item: JsonRecord): ScoringRow {
     maxTokens: asNumber(item.maxTokens),
     temperature: asNumber(item.temperature),
     maxConcurrency: asNumber(item.maxConcurrency) ?? 1,
+    capabilities: Array.isArray(item.capabilities)
+      ? item.capabilities.map(text).filter(Boolean)
+      : ["CHAT", "STRUCTURED_OUTPUT"],
+    extraParams: asRecord(item.extraParams) ?? {},
   };
 }

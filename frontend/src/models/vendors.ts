@@ -149,6 +149,9 @@ export function providerVersionRequest(input: {
   timeoutSeconds: number;
   temperature: number | null;
   maxTokens: number | null;
+  maxConcurrency?: number;
+  capabilities?: string[];
+  extraParams?: Record<string, unknown>;
 }): Record<string, unknown> {
   return {
     providerName: "openai-compatible",
@@ -158,12 +161,37 @@ export function providerVersionRequest(input: {
     timeoutSeconds: input.timeoutSeconds,
     temperature: input.temperature,
     maxTokens: input.maxTokens,
-    maxConcurrency: 2,
+    maxConcurrency: input.maxConcurrency ?? 2,
     maxRetries: 1,
     allowedHosts: [],
-    capabilities: ["CHAT"],
-    extraParams: {},
+    capabilities:
+      input.capabilities ??
+      (input.purpose === "JUDGE" ? ["CHAT", "STRUCTURED_OUTPUT"] : ["CHAT"]),
+    extraParams: input.extraParams ?? {},
   };
+}
+
+export function withChatTemplateThinking(
+  extraParams: Record<string, unknown>,
+  disabled: boolean,
+): Record<string, unknown> {
+  const next = { ...extraParams };
+  const current = next.chat_template_kwargs;
+  const kwargs =
+    current !== null && typeof current === "object" && !Array.isArray(current)
+      ? { ...(current as Record<string, unknown>) }
+      : {};
+  if (disabled) {
+    kwargs.enable_thinking = false;
+  } else {
+    delete kwargs.enable_thinking;
+  }
+  if (Object.keys(kwargs).length > 0) {
+    next.chat_template_kwargs = kwargs;
+  } else {
+    delete next.chat_template_kwargs;
+  }
+  return next;
 }
 
 function looksLikeRawKey(value: string): boolean {

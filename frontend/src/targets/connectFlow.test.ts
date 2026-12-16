@@ -54,6 +54,8 @@ describe("connect flow", () => {
       endpoint: "http://127.0.0.1:9000",
       usernameEnv: "ELECTRIC_KB_USERNAME",
       passwordEnv: "ELECTRIC_KB_PASSWORD",
+      kbIds: "kb-1, kb-2",
+      documentVersion: "1",
     };
     const registration = registrationFromDraft(draft);
     expect(registration).toMatchObject({
@@ -68,6 +70,8 @@ describe("connect flow", () => {
         allowed_hosts: ["host.docker.internal"],
         allow_private_networks: true,
         agent_execution_mode: "TEST",
+        kb_ids: ["kb-1", "kb-2"],
+        document_version: "1",
       },
     });
     expect(JSON.stringify(registration.adapterConfig)).not.toContain("expected");
@@ -76,5 +80,6 @@ describe("connect flow", () => {
       "请填写账号环境变量名",
     );
     expect(formProblems({ ...draft, passwordEnv: "sk-live-secret" }).join(" ")).toContain("不要把密钥本身写进页面");
+    expect(formProblems({ ...draft, kbIds: "" }).join(" ")).toContain("请填写知识库 ID");
   });
 });

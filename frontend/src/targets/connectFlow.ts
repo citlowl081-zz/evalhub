@@ -8,6 +8,8 @@ export type ConnectDraft = {
   endpoint: string;
   usernameEnv: string;
   passwordEnv: string;
+  kbIds: string;
+  documentVersion: string;
 };
 
 export type TargetRegistration = {
@@ -31,6 +33,8 @@ export function emptyDraft(): ConnectDraft {
     endpoint: "",
     usernameEnv: "",
     passwordEnv: "",
+    kbIds: "",
+    documentVersion: "1",
   };
 }
 
@@ -75,6 +79,14 @@ export function formProblems(draft: ConnectDraft): string[] {
   if (password) {
     problems.push(password);
   }
+  if (draft.kind === "electric") {
+    if (!knowledgeBaseIds(draft.kbIds).length) {
+      problems.push("请填写知识库 ID");
+    }
+    if (!draft.documentVersion.trim()) {
+      problems.push("请填写文档版本");
+    }
+  }
   return problems;
 }
 
@@ -105,9 +117,19 @@ export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
       allowed_hosts: [url.hostname],
       allow_private_networks: prepared.privateNetwork,
       agent_execution_mode: "TEST",
+      ...(electric
+        ? {
+            kb_ids: knowledgeBaseIds(draft.kbIds),
+            document_version: draft.documentVersion.trim(),
+          }
+        : {}),
     },
     capabilities: electric ? ["RETRIEVAL", "TRACE"] : ["TOOLS", "TRACE"],
   };
+}
+
+function knowledgeBaseIds(value: string): string[] {
+  return [...new Set(value.split(/[\s,，]+/).map((item) => item.trim()).filter(Boolean))];
 }
 
 const ADAPTER_METHOD: Record<string, string> = {

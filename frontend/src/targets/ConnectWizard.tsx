@@ -114,6 +114,32 @@ export function ConnectWizard({
             onChange={(event) => update({ endpoint: event.target.value })}
           />
         </Form.Item>
+        {draft.kind === "electric" ? (
+          <>
+            <Form.Item
+              label="知识库 ID"
+              required
+              extra="多个知识库用逗号分隔。连接测试只验证登录，运行时会把会话绑定到这些知识库。"
+            >
+              <Input
+                value={draft.kbIds}
+                placeholder="多个知识库 ID 用逗号分隔"
+                onChange={(event) => update({ kbIds: event.target.value })}
+              />
+            </Form.Item>
+            <Form.Item
+              label="文档版本"
+              required
+              extra="知识库返回未携带文档版本时，用这个版本对齐标准证据。"
+            >
+              <Input
+                value={draft.documentVersion}
+                placeholder="1"
+                onChange={(event) => update({ documentVersion: event.target.value })}
+              />
+            </Form.Item>
+          </>
+        ) : null}
         <Form.Item label="账号环境变量" required extra="页面只保存 env://变量名。">
           <Input
             value={draft.usernameEnv}

@@ -156,4 +156,68 @@ describe("run detail reports", () => {
 
     expect(await screen.findByText(/这个样本没有保存 Trace/)).toBeTruthy();
   });
+
+  it("renders the shared knowledge review for a RAG retrieval report", async () => {
+    vi.spyOn(api, "getRun").mockResolvedValue({
+      spec: { name: "电气知识库检索", datasetVersionId: "dataset-version-1" },
+    });
+    vi.spyOn(api, "progress").mockResolvedValue(progress("COMPLETED", "RAG"));
+    vi.spyOn(api, "report").mockResolvedValue({
+      ...emptyReport("RAG"),
+      metrics: {
+        recall_at_k: { value: 1, validCount: 1 },
+        precision_at_k: { value: 0.333, validCount: 1 },
+        mrr: { value: 1, validCount: 1 },
+        ndcg_at_k: { value: 1, validCount: 1 },
+      },
+      knowledgeReview: {
+        topK: 3,
+        questionCount: 1,
+        trialCount: 1,
+        mode: "在线检索",
+        rows: [
+          {
+            caseKey: "case-1",
+            trialId: "trial-1",
+            question: "坡口焊母材厚度区间是什么？",
+            status: "命中",
+            rank: 1,
+            items: [
+              {
+                documentId: "doc-1",
+                documentVersion: "1",
+                documentName: "规程.pdf",
+                chunkId: "chunk-1",
+                rank: 1,
+                hit: true,
+                content: "母材厚度范围",
+              },
+            ],
+            gold: [
+              {
+                documentId: "doc-1",
+                documentVersion: "1",
+                chunkId: "chunk-1",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    vi.spyOn(api, "evaluationView").mockResolvedValue({
+      cases: [
+        {
+          caseKey: "case-1",
+          metadata: { documentName: "规程.pdf", scenario: "质量管理" },
+        },
+      ],
+    });
+
+    renderPage("/runs/run-1?tab=overview");
+
+    expect(await screen.findByText("知识库检索")).toBeTruthy();
+    expect(screen.getByText(/在线检索 · Top 3/)).toBeTruthy();
+    expect(screen.getByText("坡口焊母材厚度区间是什么？")).toBeTruthy();
+    expect(screen.getAllByText("规程.pdf").length).toBeGreaterThan(0);
+  });
 });
