@@ -7,10 +7,9 @@ import { QueryState } from "../components/States";
 import { LaneReport, useRunTrials } from "../reports/LaneReport";
 import { CasesPanel, DiagnosePanel, RescoreButton } from "../reports/RunPanels";
 import type { ReportLane } from "../reports/sections";
-import { TraceExplorer } from "../components/TraceExplorer";
 import { TraceRecordView } from "../traces/TraceRecordView";
 import { chainSteps, evaluationTitle, sampleChoice, sampleLabel } from "../traces/runTrace";
-import { asRecord, isActiveRun, numberOrNull, text } from "../lib/display";
+import { isActiveRun, numberOrNull, text } from "../lib/display";
 import { useSession } from "../session";
 
 const DETAIL_TABS = ["overview", "cases", "trace", "diagnose"];
@@ -159,7 +158,6 @@ export function RunDetailPage() {
                   projectId={projectId}
                   token={token}
                   runId={runId}
-                  agent={agent}
                   active={active}
                   progress={progress.data}
                   pickedId={pickedTrial}
@@ -231,7 +229,6 @@ function TracePanel({
   projectId,
   token,
   runId,
-  agent,
   active,
   progress,
   pickedId,
@@ -240,7 +237,6 @@ function TracePanel({
   projectId: string;
   token: string;
   runId: string;
-  agent: boolean;
   active: boolean;
   progress?: JsonRecord;
   pickedId: string;
@@ -252,7 +248,6 @@ function TracePanel({
   const executionId = text(selected?.executionResultId);
   const catalog = useQuery({
     queryKey: ["trace-records", projectId, runId, "run"],
-    enabled: agent,
     refetchInterval: active ? 3000 : false,
     queryFn: ({ signal }) =>
       api.listTraceRecords(token, projectId, { page: 1, pageSize: 100, q: runId }, signal),
@@ -264,16 +259,9 @@ function TracePanel({
   );
   const record = useQuery({
     queryKey: ["trace-record", projectId, traceId],
-    enabled: agent && Boolean(traceId),
+    enabled: Boolean(traceId),
     refetchInterval: active && traceId ? 3000 : false,
     queryFn: ({ signal }) => api.getTraceRecord(token, projectId, traceId, signal),
-  });
-  const [typeFilter, setTypeFilter] = useState("");
-  const [errorsOnly, setErrorsOnly] = useState(false);
-  const trace = useQuery({
-    queryKey: ["agent-trace", projectId, runId, executionId],
-    enabled: !agent && Boolean(executionId),
-    queryFn: ({ signal }) => api.agentTrace(token, projectId, runId, executionId, signal),
   });
   const steps = chainSteps(record.data);
   const listed = samples.length;
@@ -296,76 +284,32 @@ function TracePanel({
         />
         {total > listed ? <span className="muted">只列出前 {listed} 条</span> : null}
       </div>
-      {agent ? (
-        <QueryState
-          isLoading={trials.isLoading || catalog.isLoading || record.isLoading}
-          error={trials.error ?? catalog.error ?? record.error}
-        >
-          {!selected ? <p className="muted">这次测评还没有样本。</p> : null}
-          {selected && !executionId ? (
-            <WaitingTrace active={active} progress={progress} sampleName={sampleLabel(selected, samples)} />
-          ) : null}
-          {selected && executionId && !catalog.isLoading && !traceId ? (
-            <p className="muted">这个样本没有保存 Trace。页面不会根据回答补造轨迹。</p>
-          ) : null}
-          {steps.length > 0 ? (
-            <div className="trace-chain" aria-label="全链路">
-              {steps.map((step, index) => (
-                <span key={`${step.id}-${index}`} className="trace-chain-item">
-                  {index > 0 ? <span className="trace-chain-arrow">→</span> : null}
-                  <span className={step.status === "ERROR" ? "trace-chain-step bad" : "trace-chain-step"}>
-                    <em>{index + 1}</em>
-                    {step.name}
-                  </span>
+      <QueryState
+        isLoading={trials.isLoading || catalog.isLoading || record.isLoading}
+        error={trials.error ?? catalog.error ?? record.error}
+      >
+        {!selected ? <p className="muted">这次测评还没有样本。</p> : null}
+        {selected && !executionId ? (
+          <WaitingTrace active={active} progress={progress} sampleName={sampleLabel(selected, samples)} />
+        ) : null}
+        {selected && executionId && !catalog.isLoading && !traceId ? (
+          <p className="muted">这个样本没有保存 Trace。页面不会根据回答补造轨迹。</p>
+        ) : null}
+        {steps.length > 0 ? (
+          <div className="trace-chain" aria-label="全链路">
+            {steps.map((step, index) => (
+              <span key={`${step.id}-${index}`} className="trace-chain-item">
+                {index > 0 ? <span className="trace-chain-arrow">→</span> : null}
+                <span className={step.status === "ERROR" ? "trace-chain-step bad" : "trace-chain-step"}>
+                  <em>{index + 1}</em>
+                  {step.name}
                 </span>
-              ))}
-            </div>
-          ) : null}
-          {record.data ? <TraceRecordView record={record.data} startExpanded /> : null}
-        </QueryState>
-      ) : (
-        <>
-          <Select
-            allowClear
-            style={{ width: 180 }}
-            placeholder="节点类型"
-            value={typeFilter || undefined}
-            onChange={(value) => setTypeFilter(value ?? "")}
-            options={["LLM", "TOOL", "AGENT", "RETRIEVER"].map((value) => ({ value, label: value }))}
-          />
-          <Button type={errorsOnly ? "primary" : "default"} onClick={() => setErrorsOnly((value) => !value)}>
-            只看错误
-          </Button>
-          <QueryState isLoading={trace.isLoading || trials.isLoading} error={trace.error ?? trials.error}>
-            {selected && !executionId ? <p className="muted">这个样本还没有执行结果。</p> : null}
-            <TraceExplorer trace={filterTrace(trace.data ?? null, typeFilter, errorsOnly)} />
-          </QueryState>
-        </>
-      )}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {record.data ? <TraceRecordView record={record.data} startExpanded /> : null}
+      </QueryState>
     </div>
   );
-}
-
-function filterTrace(trace: JsonRecord | null, typeFilter: string, errorsOnly: boolean): JsonRecord | null {
-  if (!trace) {
-    return null;
-  }
-  const body = asRecord(trace.trace);
-  const timeline = Array.isArray(body?.timeline) ? body.timeline : [];
-  return {
-    ...trace,
-    trace: {
-      ...(body ?? {}),
-      timeline: timeline.filter((item) => {
-        const row = asRecord(item);
-        if (typeFilter && text(row?.spanType) !== typeFilter) {
-          return false;
-        }
-        if (errorsOnly && text(row?.status) !== "ERROR") {
-          return false;
-        }
-        return true;
-      }),
-    },
-  };
 }

@@ -4,7 +4,10 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from evalhub.application.agent_observability import sanitize_value
+from evalhub.application.agent_observability import (
+    execution_input_payload,
+    sanitize_value,
+)
 from evalhub.domain.models import ExecutionResult, LLMCallRecord, Span, ToolCallRecord, Trace
 
 _PREVIEW_LIMIT = 160
@@ -97,8 +100,22 @@ def trace_record_detail(
     ]
     return {
         **summary,
-        "input": _input_payload(execution),
+        "input": execution_input_payload(execution),
         "output": sanitize_value(execution.output) if execution.output is not None else None,
+        "messages": [
+            sanitize_value(message.model_dump(mode="json"))
+            for message in execution.messages
+        ],
+        "retrieval": (
+            sanitize_value(execution.retrieval.model_dump(mode="json"))
+            if execution.retrieval is not None
+            else None
+        ),
+        "error": (
+            sanitize_value(execution.error.model_dump(mode="json"))
+            if execution.error is not None
+            else None
+        ),
         "finalState": (
             sanitize_value(execution.environment_snapshot.state)
             if execution.environment_snapshot is not None
@@ -183,16 +200,6 @@ def _output_text(execution: ExecutionResult) -> str | None:
                 return value
     rendered = json.dumps(sanitize_value(output), ensure_ascii=False, sort_keys=True)
     return rendered
-
-
-def _input_payload(execution: ExecutionResult) -> dict[str, Any] | str | None:
-    if execution.target_input.query:
-        return execution.target_input.query
-    if execution.target_input.messages:
-        return sanitize_value(
-            [message.model_dump(mode="json") for message in execution.target_input.messages]
-        )
-    return None
 
 
 def _preview(value: str | None) -> str | None:

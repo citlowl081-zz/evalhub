@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { JsonRecord } from "../api/client";
 import { numberOrNull, text } from "../lib/display";
 import { PayloadView } from "./PayloadView";
+import { RetrievalView } from "./RetrievalView";
 import {
   LEVEL_LABEL,
   OBSERVATION_LABEL,
@@ -75,13 +76,12 @@ export function TraceRecordView({
       }
       return next;
     });
-  const [selectedId, setSelectedId] = useState(rows[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState("");
   useEffect(() => {
     setSelectedId(
       (current) =>
-        (shown.some((row) => row.id === current) ? current : undefined) ??
-        rows.find((row) => row.status === "ERROR")?.id ??
-        rows[0]?.id ??
+        (current && shown.some((row) => row.id === current) ? current : undefined) ??
+        (current ? rows.find((row) => row.status === "ERROR")?.id : undefined) ??
         "",
     );
   }, [rows, shown]);
@@ -98,7 +98,7 @@ export function TraceRecordView({
     });
     setSelectedId(id);
   };
-  const selected = shown.find((row) => row.id === selectedId) ?? rows[0] ?? null;
+  const selected = selectedId ? (shown.find((row) => row.id === selectedId) ?? null) : null;
   const latency = numberOrNull(record.latencyMs);
   const counts = record.observationCounts;
 
@@ -154,6 +154,20 @@ export function TraceRecordView({
       <div className="lf-workspace">
         <section className="lf-timeline">
           <div className="trace-kicker">时间轴</div>
+          <button
+            className={`lf-row lf-row-trace${selectedId === "" ? " selected" : ""}`}
+            onClick={() => setSelectedId("")}
+          >
+            <span className="lf-name">
+              <span className="lf-caret empty" />
+              <i className="kind-pill other">Trace</i>
+              <span className="lf-row-name">本次执行</span>
+            </span>
+            <span className="gantt-track">
+              <span className="gantt-bar other" style={{ left: "0%", width: "100%" }} />
+            </span>
+            <span className="trace-step-meta">{formatDuration(latency)}</span>
+          </button>
           {rows.map((row) => {
             const kids = children.get(row.id) ?? [];
             const folded = collapsed.has(row.id);
@@ -213,6 +227,9 @@ export function TraceRecordView({
           onSelect={select}
           traceInput={record.input}
           traceOutput={record.output}
+          traceMessages={record.messages}
+          traceRetrieval={record.retrieval}
+          traceError={record.error}
           finalState={record.finalState}
         />
       </div>
@@ -248,6 +265,9 @@ function ObservationDetail({
   onSelect,
   traceInput,
   traceOutput,
+  traceMessages,
+  traceRetrieval,
+  traceError,
   finalState,
 }: {
   row: ObservationRow | null;
@@ -256,16 +276,29 @@ function ObservationDetail({
   onSelect: (id: string) => void;
   traceInput: unknown;
   traceOutput: unknown;
+  traceMessages: unknown;
+  traceRetrieval: unknown;
+  traceError: unknown;
   finalState: unknown;
 }) {
   const [tab, setTab] = useState<"io" | "meta">("io");
   if (!row) {
+    const messages = Array.isArray(traceMessages) ? traceMessages : [];
     return (
       <section className="lf-detail">
-        <div className="trace-kicker">轨迹输入输出</div>
+        <div className="lf-detail-head">
+          <div className="detail-title">
+            <i className="kind-pill other">Trace</i>
+            <h3>本次执行</h3>
+          </div>
+        </div>
+        <div className="trace-kicker">输入、输出与检索证据</div>
         <div className="detail-stack">
           <PayloadView title="输入" tone="input" value={traceInput} />
           <PayloadView title="输出" tone="output" value={traceOutput} />
+          {messages.length > 0 ? <PayloadView title="消息" tone="meta" value={messages} /> : null}
+          {traceRetrieval ? <RetrievalView retrieval={traceRetrieval} /> : null}
+          {traceError ? <PayloadView title="执行错误" tone="meta" value={traceError} /> : null}
           {finalState ? <PayloadView title="业务终态" tone="meta" value={finalState} /> : null}
         </div>
       </section>

@@ -220,4 +220,100 @@ describe("run detail reports", () => {
     expect(screen.getByText("坡口焊母材厚度区间是什么？")).toBeTruthy();
     expect(screen.getAllByText("规程.pdf").length).toBeGreaterThan(0);
   });
+
+  it("shows target input, output, retrieval, and skill calls when a case is expanded", async () => {
+    vi.spyOn(api, "progress").mockResolvedValue(progress("COMPLETED", "RAG"));
+    vi.spyOn(api, "report").mockResolvedValue(emptyReport("RAG"));
+    vi.spyOn(api, "listTrials").mockResolvedValue({
+      data: [
+        {
+          id: "trial-1",
+          caseKey: "rag-case-1",
+          executionResultId: "execution-rag-1",
+          status: "COMPLETED",
+        },
+      ],
+      pagination: { page: 1, pageSize: 100, hasMore: false, total: 1 },
+    });
+    vi.spyOn(api, "getExecution").mockResolvedValue({
+      targetInput: { query: "退货规则", options: { topK: 3 } },
+      output: { answer: "七天无理由退货" },
+      retrieval: {
+        topK: 3,
+        items: [
+          {
+            chunkId: "chunk-1",
+            documentId: "policy.md",
+            documentVersion: "sha256:abc",
+            rank: 1,
+            score: 0.92,
+            content: "退货政策原文",
+          },
+        ],
+      },
+      toolCalls: [{ toolName: "query_knowledge_hub", arguments: { query: "退货规则" } }],
+      toolCallsCollected: true,
+    });
+
+    renderPage("/runs/run-1?tab=cases");
+
+    fireEvent.click(await screen.findByText("rag-case-1"));
+
+    expect(await screen.findByText("工具 / Skill 调用")).toBeTruthy();
+    expect(screen.getByText("检索结果")).toBeTruthy();
+    expect(screen.getAllByText(/退货规则/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/七天无理由退货/).length).toBeGreaterThan(0);
+    expect(screen.getByText("退货政策原文")).toBeTruthy();
+  });
+
+  it("uses saved trace records with input and output for RAG runs", async () => {
+    vi.spyOn(api, "progress").mockResolvedValue(progress("COMPLETED", "RAG"));
+    vi.spyOn(api, "listTrials").mockResolvedValue({
+      data: [
+        {
+          id: "trial-1",
+          caseKey: "rag-case-1",
+          executionResultId: "execution-rag-1",
+          status: "COMPLETED",
+        },
+      ],
+      pagination: { page: 1, pageSize: 100, hasMore: false, total: 1 },
+    });
+    vi.spyOn(api, "listTraceRecords").mockResolvedValue({
+      data: [
+        {
+          id: "trace-rag-1",
+          runId: "run-1",
+          executionResultId: "execution-rag-1",
+          name: "query_knowledge_hub",
+        },
+      ],
+      pagination: { page: 1, pageSize: 100, hasMore: false, total: 1 },
+    });
+    vi.spyOn(api, "getTraceRecord").mockResolvedValue({
+      id: "trace-rag-1",
+      name: "query_knowledge_hub",
+      input: { query: "退货规则" },
+      output: { answer: "七天无理由退货" },
+      retrieval: {
+        items: [
+          {
+            chunkId: "chunk-1",
+            documentId: "policy.md",
+            documentVersion: "sha256:abc",
+            rank: 1,
+            score: 0.92,
+            content: "退货政策原文",
+          },
+        ],
+      },
+      observations: [],
+    });
+
+    renderPage("/runs/run-1?tab=trace");
+
+    expect(await screen.findByText("七天无理由退货")).toBeTruthy();
+    expect(screen.getByText("退货规则")).toBeTruthy();
+    expect(screen.getByText("退货政策原文")).toBeTruthy();
+  });
 });

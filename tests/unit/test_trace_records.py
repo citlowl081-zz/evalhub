@@ -19,6 +19,8 @@ from evalhub.domain.models import (
     ExecutionStatus,
     LLMCallRecord,
     MetricStatus,
+    RetrievalItem,
+    RetrievalObservation,
     RunSummary,
     Span,
     TargetInput,
@@ -222,6 +224,49 @@ def test_detail_attaches_tool_io_and_redacts_secrets() -> None:
     assert detail["inputTokens"] == 3
     assert detail["outputTokens"] == 4
     assert detail["cost"] is None
+    assert detail["retrieval"] is None
+
+
+def test_detail_exposes_target_input_output_retrieval_and_messages() -> None:
+    execution = _execution(
+        target_input=TargetInput(
+            query="查询保温杯编码",
+            options={"topK": 3, "collection": "default"},
+        ),
+        output={"answer": "9617.00.19", "citations": [{"chunkId": "chunk-1"}]},
+        messages=[ChatMessage(role="assistant", content="9617.00.19")],
+        retrieval=RetrievalObservation(
+            top_k=3,
+            items=[
+                RetrievalItem(
+                    item_id="chunk-1",
+                    document_id="doc-1",
+                    document_version="sha256:abc",
+                    chunk_id="chunk-1",
+                    content="保温杯应归入 9617.00.19",
+                    rank=1,
+                    score=0.91,
+                    metadata={"source": "tariff.md"},
+                )
+            ],
+            initial_items=[],
+            fused_items=[],
+            reranked_items=[],
+            final_context_items=[],
+            actual_generation_contexts=[],
+        ),
+    )
+
+    detail = trace_record_detail(execution.trace, execution, "run-1", "case-1", 0)
+
+    assert detail["input"] == {
+        "query": "查询保温杯编码",
+        "options": {"topK": 3, "collection": "default"},
+    }
+    assert detail["output"]["answer"] == "9617.00.19"
+    assert detail["messages"][0]["content"] == "9617.00.19"
+    assert detail["retrieval"]["items"][0]["chunkId"] == "chunk-1"
+    assert detail["retrieval"]["items"][0]["content"] == "保温杯应归入 9617.00.19"
 
 
 def test_grouping_folds_traces_into_one_row_per_run() -> None:

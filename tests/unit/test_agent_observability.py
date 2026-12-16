@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from evalhub.application.agent_observability import build_agent_trace_view, sanitize_value
 from evalhub.domain.models import (
     AgentStep,
+    ChatMessage,
     EnvironmentSnapshot,
     EvaluationResult,
     ExecutionResult,
@@ -13,6 +14,8 @@ from evalhub.domain.models import (
     LLMCallRecord,
     MetricStatus,
     MetricValueType,
+    RetrievalItem,
+    RetrievalObservation,
     Score,
     ScoreValue,
     Span,
@@ -119,3 +122,55 @@ def test_trace_view_builds_tree_timeline_links_and_redacts_secrets() -> None:
     assert sanitized["clientSecret"] == "<redacted>"
     assert sanitized["authorizationHeader"] == "<redacted>"
     assert '"password":"<redacted>"' in sanitized["arguments"]
+
+
+def test_trace_view_exposes_execution_io_messages_and_retrieval() -> None:
+    started = datetime(2026, 12, 16, tzinfo=UTC)
+    execution = ExecutionResult(
+        id="execution-rag",
+        attempt_id="attempt-rag",
+        status=ExecutionStatus.SUCCEEDED,
+        target_input=TargetInput(
+            query="查询退货规则",
+            options={"topK": 5, "collection": "default"},
+        ),
+        output={"answer": "退货规则见附件"},
+        messages=[ChatMessage(role="assistant", content="退货规则见附件")],
+        retrieval=RetrievalObservation(
+            top_k=5,
+            items=[
+                RetrievalItem(
+                    item_id="chunk-1",
+                    document_id="doc-1",
+                    document_version="sha256:abc",
+                    chunk_id="chunk-1",
+                    content="七天无理由退货",
+                    rank=1,
+                    score=0.93,
+                )
+            ],
+        ),
+        trace=Trace(
+            trace_id="trace-rag",
+            spans=[
+                Span(
+                    span_id="tool-root",
+                    span_type="TOOL",
+                    name="query_knowledge_hub",
+                    started_at=started,
+                    ended_at=started + timedelta(milliseconds=50),
+                )
+            ],
+        ),
+        trace_collected=True,
+    )
+
+    view = build_agent_trace_view(execution, [])
+
+    assert view["input"] == {
+        "query": "查询退货规则",
+        "options": {"topK": 5, "collection": "default"},
+    }
+    assert view["output"] == {"answer": "退货规则见附件"}
+    assert view["messages"][0]["content"] == "退货规则见附件"
+    assert view["retrieval"]["items"][0]["content"] == "七天无理由退货"

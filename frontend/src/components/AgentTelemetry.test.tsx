@@ -31,4 +31,56 @@ describe("Agent telemetry", () => {
       for (const label of ["输入 Token 0", "输出 Token 未采集", "延迟 0 ms"]) expect(html).toContain(label);
     }
   });
+
+  it("shows execution input, output, retrieval, and skill calls in trace records", () => {
+    const html = renderToStaticMarkup(
+      <TraceRecordView
+        record={{
+          input: { query: "退货规则" },
+          output: { answer: "七天无理由退货" },
+          retrieval: {
+            topK: 3,
+            items: [
+              {
+                chunkId: "chunk-1",
+                documentId: "policy.md",
+                documentVersion: "sha256:abc",
+                rank: 1,
+                score: 0.93,
+                content: "退货政策原文",
+              },
+            ],
+            rerankedItems: [
+              {
+                chunkId: "chunk-1",
+                documentId: "policy.md",
+                documentVersion: "sha256:abc",
+                rank: 1,
+                score: 0.93,
+                content: "退货政策原文",
+              },
+            ],
+          },
+          toolCalls: [{ toolName: "query_knowledge_hub", arguments: { query: "退货规则" } }],
+          observations: [
+            {
+              id: "tool-root",
+              type: "TOOL",
+              observationType: "TOOL",
+              name: "query_knowledge_hub",
+              status: "OK",
+              startedAt: "2026-12-16T04:00:00Z",
+              durationMs: 120,
+              input: { query: "退货规则" },
+              output: { resultCount: 1 },
+            },
+          ],
+        }}
+      />,
+    );
+
+    for (const expected of ["本次执行", "退货规则", "七天无理由退货", "检索结果", "退货政策原文", "query_knowledge_hub"]) {
+      expect(html).toContain(expected);
+    }
+  });
 });

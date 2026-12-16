@@ -45,6 +45,22 @@ def build_agent_trace_view(
     return {
         "executionId": execution.id,
         "status": execution.status.value,
+        "input": execution_input_payload(execution),
+        "output": sanitize_value(execution.output) if execution.output is not None else None,
+        "messages": [
+            sanitize_value(message.model_dump(mode="json"))
+            for message in execution.messages
+        ],
+        "retrieval": (
+            sanitize_value(execution.retrieval.model_dump(mode="json"))
+            if execution.retrieval is not None
+            else None
+        ),
+        "error": (
+            sanitize_value(execution.error.model_dump(mode="json"))
+            if execution.error is not None
+            else None
+        ),
         "finishReason": (
             execution.finish_reason.value if execution.finish_reason is not None else None
         ),
@@ -106,6 +122,13 @@ def build_agent_trace_view(
             "environmentSnapshot": execution.environment_snapshot_collected,
         },
     }
+
+
+def execution_input_payload(execution: ExecutionResult) -> dict[str, Any] | None:
+    payload = execution.target_input.model_dump(mode="json", exclude_defaults=True)
+    if not payload:
+        return None
+    return sanitize_value(payload)
 
 
 def _span_tree(spans: list[Span]) -> list[dict[str, Any]]:

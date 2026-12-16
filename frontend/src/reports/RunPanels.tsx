@@ -5,6 +5,8 @@ import { api, type JsonRecord } from "../api/client";
 import { QueryState, SafeJson, SafeText } from "../components/States";
 import { asRecord, errorPresentation, formatMetric, idempotencyKey, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import { PayloadView } from "../traces/PayloadView";
+import { RetrievalView } from "../traces/RetrievalView";
 import { judgeInputs, metricInputs, useRunReport, useRunTrials } from "./LaneReport";
 import { buildMatrix, JUDGE_KEY, reasonText, type Cell } from "./matrix";
 import { STATUS_WORD } from "./ReportFigures";
@@ -155,10 +157,9 @@ function CaseDetail({
   titles: Map<string, string>;
   executionId: string;
 }) {
-  const [showOutput, setShowOutput] = useState(false);
   const execution = useQuery({
     queryKey: ["execution", projectId, executionId],
-    enabled: showOutput && Boolean(executionId),
+    enabled: Boolean(executionId),
     queryFn: ({ signal }) => api.getExecution(token, projectId, executionId, signal),
   });
   const judge = cells.find((cell) => cell.metricKey === JUDGE_KEY);
@@ -200,15 +201,28 @@ function CaseDetail({
         </p>
       ))}
       {executionId ? (
-        <div>
-          <Button size="small" onClick={() => setShowOutput((value) => !value)}>
-            {showOutput ? "收起原始回答" : "查看原始回答"}
-          </Button>
-          {showOutput ? (
-            <QueryState isLoading={execution.isLoading} error={execution.error}>
-              <SafeJson value={{ output: execution.data?.output, error: execution.data?.error }} />
-            </QueryState>
-          ) : null}
+        <div className="case-execution">
+          <QueryState isLoading={execution.isLoading} error={execution.error}>
+            <div className="case-io-grid">
+              <PayloadView title="输入" tone="input" value={execution.data?.targetInput} />
+              <PayloadView title="输出" tone="output" value={execution.data?.output} />
+            </div>
+            {Array.isArray(execution.data?.messages) && execution.data.messages.length > 0 ? (
+              <PayloadView title="消息" tone="meta" value={execution.data.messages} />
+            ) : null}
+            {execution.data?.retrieval ? <RetrievalView retrieval={execution.data.retrieval} /> : null}
+            {execution.data?.toolCallsCollected === true ||
+            (Array.isArray(execution.data?.toolCalls) && execution.data.toolCalls.length > 0) ? (
+              <PayloadView
+                title="工具 / Skill 调用"
+                tone="meta"
+                value={Array.isArray(execution.data?.toolCalls) ? execution.data.toolCalls : []}
+              />
+            ) : null}
+            {execution.data?.error ? (
+              <PayloadView title="执行错误" tone="meta" value={execution.data.error} />
+            ) : null}
+          </QueryState>
         </div>
       ) : (
         <p className="muted">这个用例没有执行结果。</p>
