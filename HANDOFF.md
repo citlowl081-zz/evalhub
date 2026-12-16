@@ -1,5 +1,7 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：完成工作台导航收敛、全局项目顶栏、移动端导航抽屉和评测方案双栏布局，删除重复的“评测报告 / 评测指标 / Trace 分析”页面并保留旧 URL 重定向；状态 `READY_FOR_REVIEW`。实现提交 `415074e`，主库迁移 `c8e1a4b72d09`，无新增迁移。
+
 2026-12-16 `codex/rag-evaluation`：完成 Modular RAG 本地桥接、三个 MCP Skill 与原生阶段 Trace 接入，修复通用评测 Trace/用例输入输出和检索证据展示，以及历史 EvaluatorVersion 集合顺序兼容。状态 `READY_FOR_REVIEW`。实现提交 `194940f`、`d42e416`、`328cd9e`；主库迁移 `c8e1a4b72d09`，无新增迁移。
 
 2026-12-16 `codex/rag-evaluation`：完成 Qwen3.6-27B 三类打分模型配置、电气知识库 `electric-kb` 真实接入、共享知识库报告展示，以及截图项目的历史 Phase 4 数据兼容修复；状态 `READY_FOR_REVIEW`。代码提交 `0ffecf6`、`47bed8c`、`70002a0`，主库迁移 `c8e1a4b72d09`，无新增迁移。
@@ -7,10 +9,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 328cd9e875d0fc732bf757560473a24ad3fef515
-worktree_fingerprint: 197ce671376ec0f36ac558686509284d82fcb76473bcedba249586996362fcbc
+git_head: 415074e2e34f46b10a691ad0822b2b55ce388a75
+worktree_fingerprint: d894f77ef79a7ac78ffef1969ed74174d718f0806bba79a4f7d2161572031d44
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T04:57:38.991687+00:00
+last_verified_at: 2026-12-16T05:43:19.659343+00:00
 -->
 
 ## 1. 项目目标
@@ -31,8 +33,19 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - P4-F02-FIX-01：`READY_FOR_REVIEW`
 - 2026-12-16 模型配置与电气知识库 RAG 接入：`READY_FOR_REVIEW`
 - 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示：`READY_FOR_REVIEW`
+- 2026-12-16 工作台界面收敛与交互优化：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 工作台界面收敛与交互优化 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `415074e`（文档提交位于其后）。本任务只修改 `frontend/` 与工作台实现文档，不改后端、数据库、设计规格、任务书、ADR、审查结论和门禁脚本；不推送、不创建 PR、不进入 Phase 5。
+- `SOURCE_VERIFIED`：删除重复页面 `ReportsPage`、`TracePage`、`EvaluatorsPage` 和仅供旧 Trace 分析使用的 `ElectricTrace`；旧 URL 保留重定向：`/reports` → `/runs`、`/traces` → `/trace-records`、`/evaluators` → `/benchmarks`。导航收敛为 9 项，并按“工作台 / 评测配置 / 评测分析”分组。
+- `SOURCE_VERIFIED`：项目切换器、项目类型和“创建项目”提升为所有项目页面共用的顶栏，不再只在总览显示；窄屏隐藏侧栏并改用抽屉导航，路由切换时内容区回到顶部。长表格在窄屏启用横向滚动，桌面端不产生页面横向溢出。
+- `SOURCE_VERIFIED`：评测方案页移除 720px 固定宽度，改为左侧创建表单、右侧“当前配置 + 已有评测方案”双栏。指标选项按评测类型过滤且只保留最新版本；数据集与版本联动，切换评测类型会清空不适用选择并禁用 Agent 的 RAG 模式；兼容性检查改为选择被测版本，不再手填 TargetVersion ID。用户可见文案统一为“评测方案”。
+- `TEST_VERIFIED`：`cd frontend && npm test -- --run` 42 文件 / 118 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。新增 `AppShell.test.tsx` 与 `BenchmarksPage.test.tsx`，覆盖导航收敛、项目顶栏、双栏结构和指标去重。
+- `SOURCE_VERIFIED` 浏览器核对：桌面 1462×836 下评测方案表单约 768px、右侧栏约 372px，无横向溢出；665px 宽度下改为单列且无横向溢出，抽屉导航可用。实际点选数据集、版本和指标后右侧摘要即时更新，重置和 Agent 类型联动正常；`/traces` 已跳转到显示 RAG 运行分组的 `/trace-records`，不再显示旧的“附件解析对比”演示轨迹。
+- `MOCK_VERIFIED`：单元测试使用确定性 API 夹具验证导航和表单结构；`NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 扫描，也未在真实触屏设备上测试。无交付阻塞。
 
 ### 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示 · READY_FOR_REVIEW
 
@@ -217,6 +230,8 @@ Domain、Repository 或 API Route。
 
 2026-12-16 Modular RAG 本地桥接、三技能 Trace、通用 Trace/用例输入输出与检索证据展示已完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
+2026-12-16 工作台导航收敛、全局项目栏、移动端导航抽屉和评测方案双栏布局已完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
 P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
 P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情只在
@@ -235,13 +250,14 @@ P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情�
 
 ## 6. 下一步
 
-1. 等待技术负责人复核 Modular RAG Skill Trace 与通用评测证据展示交付。
-2. 人工补齐 Modular RAG 题集的 `expected_chunk_ids` / `expected_sources` 后，再发布正式 retrieval 成绩。
-3. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
-4. 复核通过后再处理 F-02 至 F-05。
-5. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
-6. 不要自动进入 Phase 5。
-7. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
+1. 等待技术负责人复核工作台界面收敛与交互优化交付。
+2. 等待技术负责人复核 Modular RAG Skill Trace 与通用评测证据展示交付。
+3. 人工补齐 Modular RAG 题集的 `expected_chunk_ids` / `expected_sources` 后，再发布正式 retrieval 成绩。
+4. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
+5. 复核通过后再处理 F-02 至 F-05。
+6. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
+7. 不要自动进入 Phase 5。
+8. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
 
 ## 7. 重要架构约束
 
@@ -267,6 +283,7 @@ P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情�
 - 当前数据库主库 Alembic `c8e1a4b72d09`，与当前分支 head 一致。
 - 2026-12-16 追加：API/Worker 已重建并加载 `70002a0` 兼容修复；`d59a...` 项目目标 `电气知识库 · 质量管理` 连接测试通过；主库未修改历史账本。
 - 2026-12-16 追加：API、Worker、Dispatcher、Recovery 已用 `COMPOSE_BAKE=false docker build` 重建并重启，加载 `194940f`、`d42e416`、`328cd9e`；本地 Modular RAG 桥接监听 `127.0.0.1:59091`，Worker 可通过 `host.docker.internal:59091` 访问；截图项目当前流水线为 ALL 3 / Agent 1 / RAG 2。
+- 2026-12-16 界面优化由宿主机 Vite `127.0.0.1:58080` 直接加载 `415074e` 的 `frontend/` 源码与 `frontend/dist`，未重建 Python 镜像；`/reports`、`/traces`、`/evaluators` 已由应用内重定向接管。
 
 2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`。工作台提交是 `7ea1f4f`。下面的运行状态仍不是 Quality Gate 结果。
 
@@ -345,6 +362,28 @@ EVALHUB_PROVIDER_MOCK_URL=http://host.docker.internal:59090 \
 ```
 
 ## 12. 最近验证结果
+
+2026-12-16 `codex/rag-evaluation` 工作台界面收敛实际执行：
+
+```text
+cd frontend && npm test -- --run                    42 files / 118 passed
+cd frontend && npm run typecheck                    passed
+cd frontend && npm run lint                         passed
+cd frontend && npm run build                        passed (existing chunk warning)
+git diff --check                                    passed
+uv run python scripts/quality_gate.py --level task  PASS 10/10
+```
+
+```text
+浏览器桌面 1462×836：评测方案页双栏 768px + 372px，无横向溢出；
+  实际点选数据集、v1 版本、精确率指标后右侧摘要更新，重置恢复初始值；
+  Agent 类型切换后 RAG 模式禁用且摘要显示不适用。
+浏览器移动 665px：侧栏隐藏，顶栏“打开导航”可打开抽屉；评测方案单列；
+  shell 和 document 均无横向溢出。
+旧路由：/reports -> /runs（测评流水线）
+        /traces -> /trace-records（Trace 记录，显示 RAG 分组）
+        /evaluators -> /benchmarks（评测方案）
+```
 
 2026-12-16 `codex/rag-evaluation` Modular RAG 本轮实际执行：
 
@@ -919,6 +958,8 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 ## 14. 阻塞项
 
+2026-12-16 工作台界面收敛与交互优化无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
+
 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示无交付阻塞；API、Worker、PostgreSQL、Redis、Qwen Judge 和本地桥接均可用。RAG 金标缺失只阻塞正式检索成绩，不阻塞本次 Trace 与证据展示交付。
 
 2026-12-16 当前项目 RAG 连接与历史数据兼容无阻塞；查询性兼容修复不修改历史账本。
@@ -955,6 +996,12 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 194940f feat: expose inputs and retrieval evidence in traces
 d42e416 feat: bridge Modular RAG skills with native traces
 328cd9e fix: accept legacy evaluator set ordering
+```
+
+2026-12-16 工作台界面收敛实现 HEAD `415074e`，提交：
+
+```text
+415074e feat(web): streamline workspace navigation and evaluation plans
 ```
 
 `HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
@@ -1034,6 +1081,13 @@ fix(web): prevent stale golden-path bootstrap reuse
 - `frontend/src/reports/RunPanels.tsx`
 - `tests/contract/test_modular_rag_bridge.py`
 - `tests/integration/test_postgres_repository.py`
+- `frontend/src/App.tsx`
+- `frontend/src/layout/AppShell.tsx`
+- `frontend/src/pages/BenchmarksPage.tsx`
+- `frontend/src/pages/RunsPage.tsx`
+- `frontend/src/styles.css`
+- `frontend/src/layout/AppShell.test.tsx`
+- `frontend/src/pages/BenchmarksPage.test.tsx`
 
 ## 17. 下一会话恢复说明
 
@@ -1067,3 +1121,5 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 2026-12-16 追加：当前截图项目 `phase1b-e2e-1796901975` 已登记 `电气知识库 · 质量管理`（version `52c60f3e-a6a4-40c1-9730-19309f8444bf`）。完整 50 题集在项目 `电气知识库检索评测`，切换项目后可查看真实诊断 Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`；当前截图项目 `PL-0001` 的 Trace 已恢复可读。
 
 2026-12-16 Modular RAG 追加：截图项目已登记 `Modular RAG · 知识库查询` 和 `Modular RAG · MCP Skills`；流水线保留两次成功运行：PL-0003 `95104ed1-5948-44bd-8881-399fdc6d5370`（5 题检索 Trace，未标金标、指标不适用）和 PL-0002 `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（三技能 Trace，Qwen 3/3）。打开 Run 详情的“用例”或“Trace”即可查看输入、输出、检索阶段、Skill 调用与完整观测。桥接启动命令见本文件第 3 节；当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 界面优化追加：导航已收敛为 9 项，旧“评测报告 / 评测指标 / Trace 分析”页面删除但保留 URL 重定向；项目切换栏在所有页面可见，窄屏使用抽屉导航。评测方案页改为双栏并带实时配置摘要，打开 `http://127.0.0.1:58080/benchmarks` 即可查看。当前状态 `READY_FOR_REVIEW`。
