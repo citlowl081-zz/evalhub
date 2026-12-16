@@ -1,3 +1,5 @@
+import { shownInAgentChoice } from "../evaluators/catalog";
+
 export type EvalModule = "RAG" | "LLM" | "AGENT";
 
 export const EVAL_MODULES: { value: EvalModule; label: string; detail: string }[] = [
@@ -46,7 +48,9 @@ export function metricsForModule(
   module: EvalModule,
 ): { selected: MetricRef[]; skipped: MetricRef[] } {
   const selectedIds = new Set(benchmarkIds);
-  const inBenchmark = metrics.filter((item) => selectedIds.has(item.id));
+  const inBenchmark = metrics.filter(
+    (item) => selectedIds.has(item.id) && (module !== "AGENT" || shownInAgentChoice(item.name)),
+  );
   return {
     selected: inBenchmark.filter((item) => item.appliesTo.includes(module)),
     skipped: inBenchmark.filter((item) => !item.appliesTo.includes(module)),

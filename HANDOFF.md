@@ -1,5 +1,7 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：合并 `origin/ljc` 最新提交 `c39b6de`（Benchmark 总览、用例网格、Trace 整批分析、Run 进度和实验对比通用化），冲突已解决并保留我们的项目分类、按钮反馈、知识库检索报告和完整诊断能力；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史数据。
+
 2026-12-16 `codex/rag-evaluation`：完成当前项目类型全页统一作用域：知识库项目只显示 RAG/知识库数据与配置，Agent 项目只显示 Agent 数据与配置，通用 LLM 同理；Trace 分页接口增加 `lane` 过滤，历史 `Agent Demo` 归一为 `AGENT`；修复取消运行、模型连接测试、候选集/兼容性结果等按钮无可见反馈的问题；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史数据。
 
 2026-12-16 `codex/rag-evaluation`：修复 `PL-0009` 66 题复检概览漏显示指标的问题；通用 Run 报告补回逐题 `metricResults`，页面恢复 KPI、热力图、各指标总体/状态、综合分析和分析助手；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史评分数据。
@@ -17,10 +19,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: dc568b845d08e1381a3ae20d722b26611761ac0b
-worktree_fingerprint: bb8d4d51582718db6cbab248d252892b0130b9afa527243e06ab7bbcfb9c8679
+git_head: 5ff7a5476a35cbff4769ffdbb25fdae533a3b74f
+worktree_fingerprint: a31876cf378c4adce4a1ca0734c95a50c5404819e6d0874c3c3665d61fecc9d3
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T08:11:20.290009+00:00
+last_verified_at: 2026-12-16T08:27:41.438629+00:00
 -->
 
 ## 1. 项目目标
@@ -47,6 +49,18 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 2026-12-16 项目类型统一作用域与按钮交互修复：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 合并 ljc 最新提交 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`：先在提交 `5ff7a54` 保存我们的最新代码，再合并 `origin/ljc` 的 `c39b6de`；未推送、未创建 PR，未新增数据库迁移、依赖或表。
+- `SOURCE_VERIFIED` 冲突处理：合并冲突集中在 `HANDOFF.md`、`App.tsx`、`evaluators/catalog.ts`、`BenchmarksPage.tsx`、`ExperimentsPage.tsx/test`、`OverviewPage.tsx`、`RunDetailPage.tsx`、`RunsPage.tsx`、`LaneReport.tsx`、`styles.css` 和 `evalhub.py`；删除的旧 `ReportsPage/TracePage` 冲突按新路由决策处理，保留我们的 `ReportsPage` 删除，并将 `ljc` 的新 Trace 整批分析保留在 `/trace-records/analysis`。
+- `SOURCE_VERIFIED` 新能力接入：`BenchmarksPage` 使用新的 Benchmark 总览/版本/成绩单/创建弹窗，并重新套用当前项目类型过滤、评测方案中文命名、指标版本去重、共享指标和已发布被测版本选择；`ExperimentsPage` 使用 `ljc` 的因素表、指标名单和逐用例对比，同时保留自动配对、规范标题、旧 URL 参数兼容、Trace 和完整诊断入口；`LaneReport/RunDetailPage` 接入 `CaseGrid` 与 `RunProgress` 同时保留我们的 `KnowledgeReview`。
+- `SOURCE_VERIFIED` 后端合并：保留类型化 `compare_runs`、诊断报告、逐题 `metricResults`、最新评分和 Run 详情，并补入 `ljc` 的 `benchmark_overview`、`comparison_factors`、`leftMetrics/rightMetrics`、`run_trace_analysis`、`GET /benchmarks/overview`、`GET /runs/{id}/trace-analysis` 和海关阶段表。
+- `SOURCE_VERIFIED` 路由兼容：`/reports` 仍重定向 `/runs`，`/reports/:runId` 复用现有 Run 详情，`/traces` 重定向 `/trace-records`，Trace 记录页提供 `/trace-records/analysis` 的“整批分析”入口；旧 `/runs/new/rag` 的非知识库项目保护保持不变。
+- `SOURCE_VERIFIED` 集成修复：`trace_analysis.py` 在 Usage 可空时不再加总 `None`；实验对比自动配对只使用已完成运行，排除 `CANCELLED`；Benchmark 创建页按当前项目锁定类型并只列适用的数据集、指标和被测版本；所有合入页面继续只展示当前项目类型。
+- `TEST_VERIFIED`：`npm run typecheck`、`npm run lint`、`npm test -- --run`（54 个测试文件 / 170 项）、`npm run build` 通过（保留既有大包体积警告）；`uv run pytest -q -m 'not postgres and not e2e'` 通过 `335 passed / 38 deselected`；`uv run pytest -q -m postgres` 通过 `34 passed / 339 deselected`；`uv run ruff check .` 通过。
+- `SOURCE_VERIFIED` 真实 API/浏览器：`benchmarks/overview` 返回 6 个方案，`runs/{id}/trace-analysis` 返回 66 个用例结果，`compare-runs` 同时返回完整判定与 `factors/leftMetrics/rightMetrics`；评测方案、实验对比、Trace 整批分析、Run 报告和 `/reports/:runId` 兼容路径均已在知识库项目浏览器核对，Agent 项目的评测方案/实验对比/Trace 整批分析也保持 Agent-only。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化，未推送远端；无交付阻塞，等待技术负责人独立复核。
 
 ### 2026-12-16 项目类型统一作用域与按钮交互修复 · READY_FOR_REVIEW
 
@@ -998,7 +1012,33 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 2026-12-16 恢复成功率在工具都成功时记为 1，说明是「没有失败的工具」。没采集到工具调用时仍是数据缺失。`test_recovery_is_one_when_every_tool_succeeds` 通过，ruff 通过。重启 worker 后对 PL-0018 的 5 条已有执行重新评分，没有再调用海关系统。5 条都是 PASSED、1.0。页面包是 `index-58d6pWdA.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
+2026-12-16 海关可比分析提示词放宽了可比企业的行业类别：同一大类、上下位行业、相近业务或关键词重叠算方向正确，不必和标准答案的名称、编码逐字相同。只有明确排除的行业或完全不相干才算分类不符。相近类别不再把分数压到中间。项目「海关」的标准 `8ff0f262` 已按同一文本保存。下一次打分会用新提示词，已有分数仍是旧配置。`scorePrompts.test.ts` 3 项通过。
+
+2026-12-16 Agent 选指标时不再列出 DeepEval 五项、精确匹配和 JSON 结构。已有报告的状态图也不再画出这几项。RAG 和通用 LLM 仍保留精确匹配和 JSON 结构。相关前端测试 14 项通过。
+
+2026-12-16 海关工作流里三处误判改掉了。步骤数上限是 8，一条轨迹有五十到九十步，状态条把它画成未通过；现在只记次数，状态图不再画这条计数。JSON 结构要求输出是对象，报告正文解析失败被画成未通过；现在记为不适用。禁止动作和关键规则把候选行业名单和可比公司简介里的「食品药品监督管理局」「医疗器械支持平台」也算成排除行业；现在只核对置信度为高的所选行业。`test_business_expected.py` 与 `test_agent_phase3_metrics.py` 共 22 项通过。
+
+2026-12-16 页面上的「重新打分」原先只重跑评分模型。已对海关智能体 `ee5c74af` 的 5 条已有执行补了一次指标重算，没有再调用海关，也没有再打评分模型。工具选择是工作流阶段 8/8，工具参数是企业身份 3/3。之后的「重新打分」会连同这次运行的其他指标一起重算。
+
+2026-12-16 海关工作流接上确定性指标，没有改提示词。工具选择按八个阶段核对，中文工具名或快照阶段编号命中一个即可。工具参数只核对需求解析和企业画像里的企业名称、信用代码。环境终态核对画像、可比公司、利润率下限、报告润色和 PDF。禁止动作和关键规则只看保留企业和所选行业有没有落在用例的排除词上，报告正文提到排除词不算违规。DeepEval 五项仍不打分，避免和这些确定性指标、评分模型各算一遍。精确匹配仍不适用。`tests/unit/test_business_expected.py` 与相关 agent 指标测试共 27 项通过，ruff 通过。还没有对已有执行重新评分。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 测评还在跑时，Trace 和概览改成样本进度：完成、运行中、等待、失败、不完整，加上进度条和每个样本的状态。跑完的样本再打开全链路。没有把未执行画成轨迹。
+
+2026-12-16 测评流水线里点开已完成的测评，会进入评测报告并打开概览。正在跑的测评仍留在流水线。侧栏按 `/reports` 高亮「评测报告」。
+
+2026-12-16 指标图改成同一套样式：热力用五段色阶和圆角色块，总体分是渐变条，状态条分段留白，总览分数是带面积的折线。没有把缺失画成 0。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
 2026-12-16 PL-0018 的评测覆盖仍是 0.714，5 条试用停在 INCOMPLETE。重评分写了新批次，汇总却还在用最初那次。汇总改为沿用主批次的指标清单，同名指标取最新结果，重评分结束后写回试用状态和汇总。必要目标认报告自己的标题：执行的功能加上风险说明算功能风险，利润率区间加上转让定价算转让定价方法。只出现「功能」或「利润率」不算。`test_customs_headings_count_as_the_checklist_items`、`test_a_single_related_word_does_not_cover_a_checklist_item`、`test_a_later_rescore_replaces_the_original_missing_score` 通过，ruff 通过。重启 worker 和 api 后，只重评了这 5 条已有执行的必要目标，没有再调用海关系统，也没有重跑提示词评分。5 条都是报告要点 5/5，评测覆盖 1.0，试用状态 COMPLETED。提示词评分仍是 0.45、0.45、0.65、0.65、0.85。页面包是 `index-CPaA1DZA.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 评测报告按指标类别分卡片：工具、过程、终态、规则、评分各一张，每行是名称、细条、总体值和口径，未通过和出错写在口径后面，没数的写不适用或缺少数据。每类各自的热力、总体和状态图去掉，全部用例只留下方一张「每个用例」热力。用例展开后的指标也按同一类别分组。步骤数仍只记次数。`src/reports` 9 项测试通过，`npm run build` 通过，`58080` 包是 `index-1SmOeMfs.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 报告里「每个用例」从热力图改成网格：提示词评分在最左，表头按类别分两行横排，满分是浅色底，只有没满分、未通过或没数的格子上色。可以只看有问题的用例，按问题数、提示词评分或用例名排序；表头和用例列固定，超过一屏在框内滚动，用例上百条也放得下。步骤数这类计数不进网格。
+
+2026-12-16 「Trace 分析」改成整批分析。新增只读接口 `GET /projects/{p}/runs/{r}/trace-analysis`（`application/trace_analysis.py`），从已保存的执行结果读出每个用例的各阶段耗时、状态、重复次数、工具调用次数和失败步骤，不调用被测系统，也不改分数。报告草稿和润色合成「报告生成」，共 8 个阶段；没有阶段 span 的被测系统按工具名分段。Token 没采集时是空值，页面写「未采集」。页面有测评选择、对比另一次测评、全部/失败/慢的一成筛选、一行关键数字、阶段表（走到的用例数、耗时中位到慢的一成、对比那次的中位和快慢、失败、重复，最慢的阶段会标出），以及需要看的用例表（20 条一页，点开后在右侧抽屉看完整轨迹）。点某个阶段，用例表只显示在这个阶段失败、重复或进入最慢一成的用例。原来的流程示例轨迹和三个级联下拉框已去掉。PL-0021 实测：8 个阶段都是 5/5；行业分类最慢，中位 41 秒；hs-bearing-wholesale 的硬性筛选用了 1 分 25 秒。和 PL-0020 对比能显示各阶段快慢。`tests/unit/test_trace_analysis.py` 4 项通过，ruff 和 `architecture_check` 通过，前端 vitest 共 73 项通过，`npm run build` 通过。改了 `src` 之后已重启 api 和 web。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 Trace 分析的阶段合并不再写死在分析代码里。span 自带 `stageGroup`/`stageGroupLabel` 时按它合并；旧轨迹按被测系统适配器各自声明的表合并，海关的表是 `adapters/customs.py` 的 `STAGE_GROUPS`，由服务按 `customs-gateway` 选用。海关适配器新产生的阶段 span 会写上这两个属性。其他系统不声明时，每个阶段编号各算一段。PL-0021 仍是 8 个阶段，报告生成和硬性筛选照旧合并。已重启 api、web 和 worker。
+
+2026-12-16 Benchmark 和实验对比两页按通用被测系统重做，页面上没有海关专用的字。新增只读接口 `GET /projects/{p}/benchmarks/overview`，列出每个 Benchmark 的版本（数据集名称和版本、用例数、冻结的指标、重复次数、RAG 模式、跑过几次）和用过它的测评；`compare_runs` 多返回逐项因素表和两边的指标名单（`application/comparison.py` 的 `comparison_factors`）。Benchmark 页：默认只列跑过的，自动生成的按数据集名显示并标「自动」，有评分走势小图；下方是冻结内容、按类别分组的指标（没冻结时写明指标每次测评里选）、成绩单（勾两次直接去对比）、版本历史和「用它创建测评」；新建改成弹窗，指标按类别勾选，Agent 不列 DeepEval 五项等。实验对比页：选基线和实验，先给「可以比/不能比」和因素表。不能比时只列不一致的因素、指标多了少了哪些和重跑建议，不给结论；能比时给提示词评分变化、变好/持平/变差用例数、按类别的逐项指标（左右发散条）和逐个用例表（20 条一页，可展开看每项 A/B）。实测：PL-0018 → PL-0020 可以比，提示词评分 0.610 → 0.530，lq-resin 和 ny-terminal 各降 0.2，其余 3 个持平；PL-0020 → PL-0021 不能比，指标组 7 项 → 14 项、评分模型配置都是未声明的变化。前端 vitest 76 项通过，`npm run build` 通过；`tests/unit` 179 项通过，ruff 通过。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
 ## 13. 当前已知问题
 

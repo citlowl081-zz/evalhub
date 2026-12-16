@@ -37,10 +37,7 @@ describe("metric choices", () => {
       enabled: true,
       reason: null,
     });
-    expect(choices.find((item) => item.name === "deepeval_task_completion")).toMatchObject({
-      enabled: true,
-      defaultOn: false,
-    });
+    expect(choices.find((item) => item.name === "deepeval_task_completion")).toBeUndefined();
     expect(choices.find((item) => item.name === "recall_at_k")).toBeUndefined();
   });
 

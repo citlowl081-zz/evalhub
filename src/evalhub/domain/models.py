@@ -335,7 +335,8 @@ class RagExpected(StrictModel):
 
 class CompletionCheck(StrictModel):
     path: str
-    equals: Any
+    equals: Any = None
+    present: bool = False
     mandatory: bool = True
     message: str | None = None
 

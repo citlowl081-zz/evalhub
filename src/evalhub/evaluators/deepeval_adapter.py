@@ -30,7 +30,7 @@ from evalhub.evaluators.base import (
     non_applicable,
     numeric_score,
 )
-from evalhub.evaluators.case_expectation import BUSINESS_CHECK_REASON, resolve_case_expected
+from evalhub.evaluators.case_expectation import WORKFLOW_DEEPEVAL_REASON, resolve_case_expected
 from evalhub.protocols.core import EvaluationRuntime
 
 
@@ -195,7 +195,7 @@ class DeepEvalEvaluatorAdapter:
     ) -> EvaluatorOutput | None:
         resolved = resolve_case_expected(case.evaluation_context.expected)
         if resolved.source == "business":
-            return non_applicable(self.name, BUSINESS_CHECK_REASON)
+            return non_applicable(self.name, WORKFLOW_DEEPEVAL_REASON)
         expected = resolved.agent
         if expected is None:
             return data_missing(self.name, "agent expected context is missing")

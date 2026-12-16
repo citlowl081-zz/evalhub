@@ -1,10 +1,9 @@
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef } from "react";
 import type { JsonRecord } from "../api/client";
+import { CHART_FONT, CHART_LINE, CHART_TEXT, chartTooltip, fade, verticalFill } from "../charts/theme";
 import { countBars, recentScores, type CountBar, type ScorePoint } from "../overview/boardCharts";
 
-const TEXT = "#64748b";
-const LINE = "#e2e8f0";
 const INK = "#334155";
 const ACCENT = "#2563eb";
 
@@ -134,24 +133,28 @@ function ChartFrame({
 function scoreChart(points: ScorePoint[]): echarts.EChartsOption {
   return {
     color: [ACCENT],
-    tooltip: {
+    textStyle: { fontFamily: CHART_FONT },
+    animationDuration: 700,
+    animationEasing: "cubicOut",
+    tooltip: chartTooltip({
       trigger: "axis",
-      confine: true,
-      formatter: (params) => {
+      axisPointer: { type: "line", lineStyle: { color: fade(ACCENT, 0.35), width: 1 } },
+      formatter: (params: unknown) => {
         const row = Array.isArray(params) ? params[0] : params;
         const point = points[row?.dataIndex ?? -1];
         if (!point) {
           return "";
         }
-        return `${point.code} ${point.name}<br/>${point.score.toFixed(3)}`;
+        return `${point.code} ${point.name}<br/><b>${point.score.toFixed(3)}</b>`;
       },
-    },
-    grid: { left: 36, right: 12, top: 16, bottom: 22 },
+    }),
+    grid: { left: 36, right: 16, top: 18, bottom: 24 },
     xAxis: {
       type: "category",
+      boundaryGap: false,
       data: points.map((point) => point.code),
-      axisLabel: { color: TEXT, fontSize: 11 },
-      axisLine: { lineStyle: { color: LINE } },
+      axisLabel: { color: CHART_TEXT, fontSize: 11, margin: 10, hideOverlap: true },
+      axisLine: { show: false },
       axisTick: { show: false },
     },
     yAxis: {
@@ -159,15 +162,19 @@ function scoreChart(points: ScorePoint[]): echarts.EChartsOption {
       min: 0,
       max: 1,
       splitNumber: 4,
-      axisLabel: { color: TEXT, fontSize: 11 },
-      splitLine: { lineStyle: { color: LINE } },
+      axisLabel: { color: CHART_TEXT, fontSize: 11 },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: CHART_LINE, type: "dashed" } },
     },
     series: [
       {
         type: "line",
         name: "提示词均分",
-        smooth: true,
-        symbolSize: 7,
+        smooth: 0.35,
+        symbol: "circle",
+        symbolSize: 8,
+        showSymbol: points.length < 12,
         data: points.map((point) => point.score),
         areaStyle: {
           color: {
@@ -177,12 +184,19 @@ function scoreChart(points: ScorePoint[]): echarts.EChartsOption {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: "rgba(37, 99, 235, 0.22)" },
-              { offset: 1, color: "rgba(37, 99, 235, 0.02)" },
+              { offset: 0, color: "rgba(37, 99, 235, 0.28)" },
+              { offset: 0.7, color: "rgba(37, 99, 235, 0.06)" },
+              { offset: 1, color: "rgba(37, 99, 235, 0)" },
             ],
           },
         },
-        lineStyle: { width: 2.5, color: ACCENT },
+        lineStyle: {
+          width: 2.5,
+          color: ACCENT,
+          shadowColor: "rgba(37, 99, 235, 0.28)",
+          shadowBlur: 8,
+          shadowOffsetY: 4,
+        },
         itemStyle: { color: ACCENT, borderColor: "#fff", borderWidth: 2 },
       },
     ],
@@ -192,30 +206,38 @@ function scoreChart(points: ScorePoint[]): echarts.EChartsOption {
 function barChart(bars: CountBar[], seriesName: string): echarts.EChartsOption {
   return {
     color: [INK],
-    tooltip: { trigger: "axis", confine: true },
-    grid: { left: 36, right: 8, top: 16, bottom: 22 },
+    textStyle: { fontFamily: CHART_FONT },
+    animationDuration: 700,
+    animationEasing: "cubicOut",
+    tooltip: chartTooltip({ trigger: "axis" }),
+    grid: { left: 36, right: 12, top: 18, bottom: 24 },
     xAxis: {
       type: "category",
       data: bars.map((bar) => bar.label),
-      axisLabel: { color: TEXT, fontSize: 11 },
-      axisLine: { lineStyle: { color: LINE } },
+      axisLabel: { color: CHART_TEXT, fontSize: 11, margin: 10 },
+      axisLine: { show: false },
       axisTick: { show: false },
     },
     yAxis: {
       type: "value",
       minInterval: 1,
-      axisLabel: { color: TEXT, fontSize: 11 },
-      splitLine: { lineStyle: { color: LINE } },
+      axisLabel: { color: CHART_TEXT, fontSize: 11 },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: CHART_LINE, type: "dashed" } },
     },
     series: [
       {
         type: "bar",
         name: seriesName,
-        barMaxWidth: 28,
-        data: bars.map((bar) => ({
-          value: bar.count,
-          itemStyle: { color: bar.color ?? INK, borderRadius: [6, 6, 0, 0] },
-        })),
+        barMaxWidth: 22,
+        data: bars.map((bar) => {
+          const color = bar.color ?? INK;
+          return {
+            value: bar.count,
+            itemStyle: { color: verticalFill(color), borderRadius: [7, 7, 2, 2] },
+          };
+        }),
       },
     ],
   };

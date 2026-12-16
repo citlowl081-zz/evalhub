@@ -1,83 +1,44 @@
-import { SwapOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Empty, Segmented, Select, Table, Tag, Tooltip } from "antd";
-import type { ColumnsType } from "antd/es/table";
+import { Button, Empty, Segmented, Select, Space, Table, Tag, type SelectProps } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
-import { describeMetric } from "../evaluators/catalog";
-import { asRecord, formatMetric, isActiveRun, numberOrNull, text } from "../lib/display";
+import { describeMetric, shownInAgentChoice } from "../evaluators/catalog";
+import {
+  caseDeltas,
+  factorRows,
+  FACTOR_STATUS,
+  metricDeltas,
+  metricListDiff,
+  verdictCounts,
+  type CaseDelta,
+  type CaseVerdict,
+  type MetricDelta,
+} from "../experiments/compare";
+import { asRecord, text } from "../lib/display";
 import { platformCreateLabel, projectPlatform } from "../projects/platform";
+import { judgeInputs, metricInputs, useRunReport } from "../reports/LaneReport";
+import { buildMatrix, groupByKind, summarize, type Cell } from "../reports/matrix";
+import { STATUS_WORD } from "../reports/ReportFigures";
+import type { ReportLane } from "../reports/sections";
 import { useSession } from "../session";
 
+const FINISHED = new Set(["COMPLETED", "COMPLETED_WITH_ERRORS", "INCOMPLETE", "FAILED"]);
 const EMPTY_ROWS: JsonRecord[] = [];
-
-const STATUS_LABEL: Record<string, { label: string; color: string }> = {
-  QUEUED: { label: "排队中", color: "default" },
-  RUNNING: { label: "运行中", color: "processing" },
-  COMPLETED: { label: "已完成", color: "success" },
-  COMPLETED_WITH_ERRORS: { label: "评测不完整", color: "warning" },
-  INCOMPLETE: { label: "未完成", color: "warning" },
-  FAILED: { label: "失败", color: "error" },
-  CANCELLED: { label: "已取消", color: "default" },
+const RUN_STATUS: Record<string, string> = {
+  QUEUED: "排队中",
+  RUNNING: "运行中",
+  COMPLETED: "已完成",
+  COMPLETED_WITH_ERRORS: "评测不完整",
+  INCOMPLETE: "未完成",
+  FAILED: "失败",
+  CANCELLED: "已取消",
 };
-
-const LANE_LABEL: Record<string, string> = {
-  RAG: "知识库",
-  AGENT: "Agent",
-  LLM: "通用 LLM",
-  OTHER: "未分类",
-};
-
-const FACTOR_LABEL: Record<string, string> = {
-  dataset_version_id: "数据集版本不同",
-  benchmark_version_id: "评测方案不同",
-  target_version_id: "被测系统版本不同",
-  evaluator_set_hash: "指标集合不同",
-  judge_set_hash: "评分模型或提示词不同",
-  execution_conditions_hash: "执行条件不同",
-  rag_mode: "知识库模式不同",
-  workflow_id: "任务流程不同",
-};
-
-const CHANGE_LABEL: Record<string, { label: string; color: string }> = {
-  IMPROVED: { label: "改善", color: "success" },
-  REGRESSED: { label: "回归", color: "error" },
-  UNCHANGED: { label: "不变", color: "default" },
-  MISSING: { label: "缺数据", color: "warning" },
-  NOT_COMPARABLE: { label: "不可比", color: "warning" },
-  INCOMPLETE: { label: "不完整", color: "warning" },
-};
-
-type MetricDiffRow = {
-  metricKey: string;
-  title: string;
-  left: number | null;
-  right: number | null;
-  delta: number | null;
-  direction: string;
-  unit: string;
-  change: string;
-  category: string;
-  critical: boolean;
-  countsAvailable: boolean;
-  leftValid: number;
-  rightValid: number;
-  leftNotApplicable: number;
-  rightNotApplicable: number;
-};
-
-type SampleDiffRow = {
-  metricKey: string;
-  title: string;
-  left: number | null;
-  right: number | null;
-  delta: number | null;
-  leftStatus: string;
-  rightStatus: string;
-  direction: string;
-  change: string;
+const VERDICT: Record<CaseVerdict, { label: string; color: string }> = {
+  better: { label: "变好", color: "green" },
+  same: { label: "持平", color: "default" },
+  worse: { label: "变差", color: "red" },
 };
 
 function newestFirst(rows: JsonRecord[]): JsonRecord[] {
@@ -93,8 +54,8 @@ function sortedIds(value: unknown): string {
 }
 
 function runConfigurationKey(run: JsonRecord): string {
-  const spec = asRecord(run.spec) ?? {};
-  const manifest = asRecord(spec.manifest) ?? {};
+  const spec = (run.spec && typeof run.spec === "object" ? run.spec : {}) as JsonRecord;
+  const manifest = (spec.manifest && typeof spec.manifest === "object" ? spec.manifest : {}) as JsonRecord;
   return [
     text(run.lane),
     text(spec.datasetVersionId),
@@ -107,15 +68,18 @@ function runConfigurationKey(run: JsonRecord): string {
 }
 
 export function chooseDefaultRunPair(
-  runs: JsonRecord[],
+  rows: JsonRecord[],
   platform: string | null,
 ): [string, string] {
-  const withId = runs.filter((run) => Boolean(text(run.id)));
+  const withId = rows.filter((run) => Boolean(text(run.id)));
   if (withId.length === 0) {
     return ["", ""];
   }
-  const finished = withId.filter((run) => !isActiveRun(text(run.status)));
-  const pool = newestFirst(finished.length >= 2 ? finished : withId);
+  const finished = withId.filter((run) => FINISHED.has(text(run.status)));
+  if (finished.length === 0) {
+    return ["", ""];
+  }
+  const pool = newestFirst(finished);
   const newestLane = text(pool[0]?.lane);
   const laneRows = pool.filter((run) => text(run.lane) === (platform ?? newestLane));
   const source = platform ? laneRows : laneRows.length >= 2 ? laneRows : pool;
@@ -138,129 +102,13 @@ export function chooseDefaultRunPair(
   return [text(source[1]?.id), text(source[0]?.id)];
 }
 
-export function comparisonMetricRows(comparison: unknown): MetricDiffRow[] {
-  const rows = Array.isArray(asRecord(comparison)?.metrics)
-    ? (asRecord(comparison)?.metrics as unknown[])
-    : [];
-  return rows
-    .map((item) => {
-      const row = asRecord(item) ?? {};
-      const left = asRecord(row.left) ?? {};
-      const right = asRecord(row.right) ?? {};
-      const metricKey = text(row.metricKey);
-      return {
-        metricKey,
-        title: text(row.title) || describeMetric(metricKey).title,
-        left: numberOrNull(left.value),
-        right: numberOrNull(right.value),
-        delta: numberOrNull(row.delta),
-        direction: text(row.direction) || "HIGHER_IS_BETTER",
-        unit: text(row.unit),
-        change: text(row.change) || "MISSING",
-        category: text(row.category) || "QUALITY",
-        critical: row.critical === true,
-        countsAvailable: row.countsAvailable === true,
-        leftValid: numberOrNull(left.validCount) ?? 0,
-        rightValid: numberOrNull(right.validCount) ?? 0,
-        leftNotApplicable: numberOrNull(left.notApplicableCount) ?? 0,
-        rightNotApplicable: numberOrNull(right.notApplicableCount) ?? 0,
-      };
-    })
-    .sort(
-      (left, right) =>
-        Number(right.critical) - Number(left.critical) ||
-        left.title.localeCompare(right.title, "zh"),
-    );
-}
-
-function sampleScore(value: unknown): number | null {
-  const score = asRecord(value);
-  const scoreValue = asRecord(score?.value);
-  return numberOrNull(scoreValue?.numeric) ?? numberOrNull(score?.normalized);
-}
-
-function sampleChange(
-  left: number | null,
-  right: number | null,
-  direction: string,
-): string {
-  if (left === null || right === null) {
-    return "MISSING";
-  }
-  const delta = right - left;
-  if (Math.abs(delta) < 0.000001) {
-    return "UNCHANGED";
-  }
-  const improved = direction === "LOWER_IS_BETTER" ? delta < 0 : delta > 0;
-  return improved ? "IMPROVED" : "REGRESSED";
-}
-
-function buildSampleRows(
-  rows: JsonRecord[] | undefined,
-  metrics: Map<string, MetricDiffRow>,
-): SampleDiffRow[] {
-  return (rows ?? []).map((row) => {
-    const left = asRecord(row.left);
-    const right = asRecord(row.right);
-    const leftValue = sampleScore(left);
-    const rightValue = sampleScore(right);
-    const metricKey = text(row.metricKey);
-    const direction = metrics.get(metricKey)?.direction ?? "HIGHER_IS_BETTER";
-    return {
-      metricKey,
-      title: describeMetric(metricKey).title,
-      left: leftValue,
-      right: rightValue,
-      delta: leftValue === null || rightValue === null ? null : rightValue - leftValue,
-      leftStatus: text(left?.status),
-      rightStatus: text(right?.status),
-      direction,
-      change: sampleChange(leftValue, rightValue, direction),
-    };
-  });
-}
-
-function statusLabel(value: unknown): string {
-  const key = text(value);
-  return STATUS_LABEL[key]?.label ?? (key || "未知");
-}
-
-function laneLabel(value: unknown): string {
-  const key = text(value);
-  return LANE_LABEL[key] ?? (key || "未分类");
-}
-
-function formatDelta(value: number | null): string {
-  if (value === null) {
-    return "—";
-  }
-  if (Math.abs(value) < 0.0005) {
-    return "0.000";
-  }
-  return `${value > 0 ? "+" : ""}${value.toFixed(3)}`;
-}
-
-function formatDateTime(value: unknown): string {
-  const date = new Date(text(value));
-  if (Number.isNaN(date.getTime())) {
-    return "未记录";
-  }
-  return date.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
 export function runOptionDisplay(row: JsonRecord): { label: string; title: string } {
   const fullName =
     text(row.canonicalName) ||
     text(row.displayName) ||
     [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") ||
     "未命名运行";
-  const status = statusLabel(row.status);
+  const status = RUN_STATUS[text(row.status)] ?? text(row.status) ?? "未知";
   const compact = fullName.length > 28 ? `${fullName.slice(0, 27)}…` : fullName;
   return {
     label: `${compact} · ${status}`,
@@ -271,636 +119,450 @@ export function runOptionDisplay(row: JsonRecord): { label: string; title: strin
 export function ExperimentsPage() {
   const { session } = useSession();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const platform = projectPlatform(session?.category);
-  const [leftRunId, setLeftRunId] = useState(() => params.get("leftRunId") ?? "");
-  const [rightRunId, setRightRunId] = useState(() => params.get("rightRunId") ?? "");
-  const [leftBatchId, setLeftBatchId] = useState("");
-  const [rightBatchId, setRightBatchId] = useState("");
-  const autoPairApplied = useRef(
-    Boolean(params.get("leftRunId") && params.get("rightRunId")),
-  );
-  const autoBatchApplied = useRef(false);
+  const [params, setParams] = useSearchParams();
+  const leftId = params.get("left") ?? params.get("leftRunId") ?? "";
+  const rightId = params.get("right") ?? params.get("rightRunId") ?? "";
+  const choose = (side: "left" | "right", value: string) => {
+    const next = new URLSearchParams(params);
+    next.delete("leftRunId");
+    next.delete("rightRunId");
+    if (value) next.set(side, value);
+    else next.delete(side);
+    setParams(next, { replace: true });
+  };
 
-  const runs = useQuery({
-    queryKey: ["experiment-runs", projectId, platform],
+  const board = useQuery({
+    queryKey: ["run-board", projectId, "experiments", platform],
     queryFn: ({ signal }) =>
-      api.runBoard(
-        token,
-        projectId,
-        { page: 1, pageSize: 100, order: "desc", lane: platform ?? undefined },
-        signal,
-      ),
+      api.runBoard(token, projectId, { page: 1, pageSize: 100, order: "desc", lane: platform ?? undefined }, signal),
   });
-  const runRows = runs.data?.data ?? EMPTY_ROWS;
-  const leftRun = runRows.find((row) => text(row.id) === leftRunId);
-  const rightRun = runRows.find((row) => text(row.id) === rightRunId);
-
+  const runRows = board.data?.data ?? EMPTY_ROWS;
+  const runs = useMemo(
+    () => runRows.filter((row) => FINISHED.has(text(row.status))),
+    [runRows],
+  );
+  const autoPairApplied = useRef(Boolean(leftId && rightId));
   useEffect(() => {
-    if (autoPairApplied.current || !runs.isSuccess) {
+    if (autoPairApplied.current || !board.isSuccess || runs.length === 0) {
       return;
     }
-    const [left, right] = chooseDefaultRunPair(runRows, platform);
-    setLeftRunId(left);
-    setRightRunId(right);
+    const [left, right] = chooseDefaultRunPair(runs, platform);
+    if (!left && !right) {
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.delete("leftRunId");
+    next.delete("rightRunId");
+    if (left) next.set("left", left);
+    else next.delete("left");
+    if (right) next.set("right", right);
+    else next.delete("right");
+    setParams(next, { replace: true });
     autoPairApplied.current = true;
-  }, [platform, runRows, runs.isSuccess]);
+  }, [board.isSuccess, params, platform, runs, setParams]);
+  const left = runs.find((row) => text(row.id) === leftId);
+  const right = runs.find((row) => text(row.id) === rightId);
+  const benchmarkOf = (row: JsonRecord | undefined) => text((row?.spec as JsonRecord | undefined)?.benchmarkVersionId);
+  const rightOptions = useMemo((): SelectProps["options"] => {
+    const others = runs.filter((row) => text(row.id) !== leftId);
+    const same = others.filter((row) => left && benchmarkOf(row) === benchmarkOf(left));
+    const rest = others.filter((row) => !same.includes(row));
+    const toOption = (row: JsonRecord) => ({ value: text(row.id), ...runOptionDisplay(row) });
+    return same.length
+      ? [
+          { label: "同一个评测方案", options: same.map(toOption) },
+          { label: "其他测评", options: rest.map(toOption) },
+        ]
+      : rest.map(toOption);
+  }, [runs, leftId, left]);
 
-  const bothSelected = Boolean(leftRunId && rightRunId && leftRunId !== rightRunId);
   const comparison = useQuery({
-    queryKey: ["compare-runs", projectId, leftRunId, rightRunId],
-    enabled: bothSelected,
-    queryFn: ({ signal }) =>
-      api.compareRuns(token, projectId, leftRunId, rightRunId, signal),
+    queryKey: ["compare-runs", projectId, leftId, rightId],
+    enabled: Boolean(left && right),
+    queryFn: ({ signal }) => api.compareRuns(token, projectId, leftId, rightId, signal),
   });
-  const comparable = comparison.data?.comparable === true;
-  const canCompareMetrics = Boolean(
-    comparable &&
-      leftRun &&
-      rightRun &&
-      !isActiveRun(text(leftRun.status)) &&
-      !isActiveRun(text(rightRun.status)),
-  );
-
-  const leftTrials = useQuery({
-    queryKey: ["experiment-trials", projectId, leftRunId],
-    enabled: canCompareMetrics,
-    queryFn: ({ signal }) => api.listTrials(token, projectId, leftRunId, 1, signal, 100),
-  });
-  const rightTrials = useQuery({
-    queryKey: ["experiment-trials", projectId, rightRunId],
-    enabled: canCompareMetrics,
-    queryFn: ({ signal }) => api.listTrials(token, projectId, rightRunId, 1, signal, 100),
-  });
-  const sampleDiff = useQuery({
-    queryKey: ["sample-diff", projectId, leftBatchId, rightBatchId],
-    enabled: canCompareMetrics && Boolean(leftBatchId && rightBatchId),
-    queryFn: ({ signal }) => api.sampleDiff(token, projectId, leftBatchId, rightBatchId, signal),
-  });
-
-  useEffect(() => {
-    if (!canCompareMetrics || autoBatchApplied.current) {
-      return;
-    }
-    const leftSamples = leftTrials.data?.data ?? EMPTY_ROWS;
-    const rightSamples = rightTrials.data?.data ?? EMPTY_ROWS;
-    const left = leftSamples.find((row) => Boolean(text(row.evaluationBatchId)));
-    if (!left) {
-      return;
-    }
-    const right =
-      rightSamples.find(
-        (row) =>
-          text(row.caseKey) === text(left.caseKey) && Boolean(text(row.evaluationBatchId)),
-      ) ?? rightSamples.find((row) => Boolean(text(row.evaluationBatchId)));
-    if (!right) {
-      return;
-    }
-    setLeftBatchId(text(left.evaluationBatchId));
-    setRightBatchId(text(right.evaluationBatchId));
-    autoBatchApplied.current = true;
-  }, [canCompareMetrics, leftTrials.data, rightTrials.data]);
-
-  const metricRows = useMemo(
-    () => comparisonMetricRows(comparison.data),
-    [comparison.data],
-  );
-  const metricDirections = useMemo(
-    () => new Map(metricRows.map((row) => [row.metricKey, row])),
-    [metricRows],
-  );
-  const sampleRows = useMemo(
-    () => buildSampleRows(sampleDiff.data, metricDirections),
-    [metricDirections, sampleDiff.data],
-  );
-  const runOptions = runRows.map((row) => ({
-    value: text(row.id),
-    ...runOptionDisplay(row),
-  }));
-  const leftOptions = runOptions.filter((item) => item.value !== rightRunId);
-  const rightOptions = runOptions.filter((item) => item.value !== leftRunId);
-  const leftSampleOptions = (leftTrials.data?.data ?? EMPTY_ROWS)
-    .filter((row) => Boolean(text(row.evaluationBatchId)))
-    .map((row) => ({
-      value: text(row.evaluationBatchId),
-      label: `${text(row.caseKey) || "未命名样本"} · 第 ${text(row.trialIndex)} 次`,
-    }));
-  const rightSampleOptions = (rightTrials.data?.data ?? EMPTY_ROWS)
-    .filter((row) => Boolean(text(row.evaluationBatchId)))
-    .map((row) => ({
-      value: text(row.evaluationBatchId),
-      label: `${text(row.caseKey) || "未命名样本"} · 第 ${text(row.trialIndex)} 次`,
-    }));
-
-  function changeLeftRun(value: string) {
-    setLeftRunId(value);
-    setParams({ leftRunId: value, rightRunId }, { replace: true });
-    setLeftBatchId("");
-    autoBatchApplied.current = false;
-  }
-
-  function changeRightRun(value: string) {
-    setRightRunId(value);
-    setParams({ leftRunId, rightRunId: value }, { replace: true });
-    setRightBatchId("");
-    autoBatchApplied.current = false;
-  }
-
-  function swapRuns() {
-    setLeftRunId(rightRunId);
-    setRightRunId(leftRunId);
-    setParams({ leftRunId: rightRunId, rightRunId: leftRunId }, { replace: true });
-    setLeftBatchId(rightBatchId);
-    setRightBatchId(leftBatchId);
-  }
 
   return (
-    <div className="page experiment-page">
+    <div className="page experiments">
       <div className="page-heading">
         <div>
           <h1>实验对比</h1>
-          <p>用 A/B 两张卡片确认两次运行的固定条件，再查看可比较的指标差异。不可比时只说明原因，不展示性能提升结论。</p>
+          <p>先判断两次测评能不能比。能比时给出指标和用例的变化；不能比时只说明原因，不给提升或下降的结论。</p>
         </div>
       </div>
-      <QueryState isLoading={runs.isLoading} error={runs.error}>
-        {runRows.length === 0 ? (
+      <QueryState isLoading={board.isLoading} error={board.error}>
+        {runs.length === 0 ? (
           <Empty description="当前项目还没有评测任务">
-            <Button
-              type="primary"
-              onClick={() =>
-                navigate(platform ? `/runs?create=1&module=${platform}` : "/runs?create=1")
-              }
-            >
-              {platform ? platformCreateLabel(platform) : "创建评测"}
+            <Button type="primary" onClick={() => navigate(platform ? `/runs?create=1&module=${platform}` : "/runs?create=1")}>
+              {platformCreateLabel(platform)}
             </Button>
           </Empty>
         ) : (
-          <div className="experiment-workbench">
-            <section className="panel experiment-selector-panel">
-              <div className="experiment-pick">
-                <label htmlFor="experiment-left-run">A · 基准运行</label>
+          <>
+            <div className="ex-pick">
+              <div>
+                <span>基线</span>
                 <Select
-                  id="experiment-left-run"
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择基准运行"
-                  value={leftRunId || undefined}
-                  options={leftOptions}
-                  onChange={changeLeftRun}
+                  aria-label="基线"
+                  style={{ width: 300 }}
+                  placeholder="选择基线测评"
+                  value={leftId || undefined}
+                  onChange={(value) => choose("left", value)}
+                  options={runs
+                    .filter((row) => text(row.id) !== rightId)
+                    .map((row) => ({ value: text(row.id), ...runOptionDisplay(row) }))}
                 />
               </div>
-              <Tooltip title="交换 A/B">
-                <Button
-                  className="experiment-swap"
-                  icon={<SwapOutlined />}
-                  aria-label="交换 A/B"
-                  disabled={!leftRunId || !rightRunId}
-                  onClick={swapRuns}
-                />
-              </Tooltip>
-              <div className="experiment-pick">
-                <label htmlFor="experiment-right-run">B · 对比运行</label>
+              <span className="ex-arrow">→</span>
+              <div>
+                <span>实验</span>
                 <Select
-                  id="experiment-right-run"
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择对比运行"
-                  value={rightRunId || undefined}
+                  aria-label="实验"
+                  style={{ width: 300 }}
+                  placeholder="选择要对比的测评"
+                  value={rightId || undefined}
+                  onChange={(value) => choose("right", value)}
                   options={rightOptions}
-                  onChange={changeRightRun}
                 />
               </div>
-            </section>
-
-            <div className="experiment-run-grid">
-              <RunSnapshot
-                side="A"
-                caption="基准运行"
-                run={leftRun}
-                onOpen={leftRun ? () => navigate(`/runs/${text(leftRun.id)}`) : undefined}
-              />
-              <RunSnapshot
-                side="B"
-                caption="对比运行"
-                run={rightRun}
-                onOpen={rightRun ? () => navigate(`/runs/${text(rightRun.id)}`) : undefined}
-              />
             </div>
-
-            {!bothSelected ? (
-              <section className="panel experiment-placeholder">
-                <h2>再选择一次运行</h2>
-                <p>选择同一个项目里的另一次运行后，会先检查数据集、评测方案、指标和评分模型是否一致。</p>
-              </section>
+            {!left || !right ? (
+              <p className="muted">选好基线和实验两次测评后，先显示能不能比。</p>
             ) : (
               <QueryState isLoading={comparison.isLoading} error={comparison.error}>
                 {comparison.data ? (
-                  <>
-                    <ComparisonBanner value={comparison.data} />
-                    {comparable ? (
-                      <div className="experiment-diagnosis-action">
-                        <Button
-                          type="primary"
-                          onClick={() =>
-                            navigate(
-                              `/runs/${rightRunId}?tab=diagnose&baselineRunId=${leftRunId}`,
-                            )
-                          }
-                        >
-                          查看 B 的完整诊断
-                        </Button>
-                      </div>
-                    ) : null}
-                    {comparable ? (
-                      <MetricComparison
-                        rows={metricRows}
-                        isLoading={false}
-                        error={null}
-                      />
-                    ) : (
-                      <section className="panel experiment-placeholder">
-                        <h2>不可比时只看差异，不比较分数</h2>
-                        <p>固定条件不一致，任何“提升”或“下降”都不可信。可以改选同一数据集和评测方案的运行，或打开两侧运行查看各自报告。</p>
-                      </section>
-                    )}
-                  </>
+                  <Comparison
+                    body={comparison.data}
+                    left={left}
+                    right={right}
+                    projectId={projectId}
+                    token={token}
+                    onTrace={(runId) => navigate(`/runs/${runId}?tab=trace`)}
+                    onDiagnose={(runId, baselineRunId) =>
+                      navigate(`/runs/${runId}?tab=diagnose&baselineRunId=${baselineRunId}`)
+                    }
+                  />
                 ) : null}
               </QueryState>
             )}
-
-            {canCompareMetrics ? (
-              <section className="panel experiment-sample-panel">
-                <div className="panel-head">
-                  <div>
-                    <h2>逐题对比</h2>
-                    <p className="muted">可选：选择两次运行中的同一道题，比较这道题的指标结果。</p>
-                  </div>
-                </div>
-                {leftSampleOptions.length === 0 || rightSampleOptions.length === 0 ? (
-                  <p className="muted">这两次运行没有可对比的评分批次。</p>
-                ) : (
-                  <>
-                    <div className="experiment-sample-selectors">
-                      <div className="experiment-pick">
-                        <label htmlFor="experiment-left-sample">A 运行样本</label>
-                        <Select
-                          id="experiment-left-sample"
-                          showSearch
-                          optionFilterProp="label"
-                          placeholder="选择 A 样本"
-                          value={leftBatchId || undefined}
-                          options={leftSampleOptions}
-                          onChange={setLeftBatchId}
-                        />
-                      </div>
-                      <div className="experiment-pick">
-                        <label htmlFor="experiment-right-sample">B 运行样本</label>
-                        <Select
-                          id="experiment-right-sample"
-                          showSearch
-                          optionFilterProp="label"
-                          placeholder="选择 B 样本"
-                          value={rightBatchId || undefined}
-                          options={rightSampleOptions}
-                          onChange={setRightBatchId}
-                        />
-                      </div>
-                    </div>
-                    {leftBatchId && rightBatchId ? (
-                      <QueryState isLoading={sampleDiff.isLoading} error={sampleDiff.error}>
-                        <SampleMetricTable rows={sampleRows} />
-                      </QueryState>
-                    ) : (
-                      <p className="muted">选择两侧样本后显示逐题差异。</p>
-                    )}
-                  </>
-                )}
-              </section>
-            ) : null}
-          </div>
+          </>
         )}
       </QueryState>
     </div>
   );
 }
 
-function RunSnapshot({
-  side,
-  caption,
-  run,
-  onOpen,
+function Comparison({
+  body,
+  left,
+  right,
+  projectId,
+  token,
+  onTrace,
+  onDiagnose,
 }: {
-  side: "A" | "B";
-  caption: string;
-  run?: JsonRecord;
-  onOpen?: () => void;
+  body: JsonRecord;
+  left: JsonRecord;
+  right: JsonRecord;
+  projectId: string;
+  token: string;
+  onTrace: (runId: string) => void;
+  onDiagnose: (runId: string, baselineRunId: string) => void;
 }) {
-  if (!run) {
-    return (
-      <section className="experiment-run-card empty" aria-label={`${side} ${caption}`}>
-        <span className="experiment-side">{side}</span>
-        <h2>{caption}</h2>
-        <p className="muted">还没有选择运行。</p>
-      </section>
-    );
-  }
-  const status = STATUS_LABEL[text(run.status)];
-  const total = text(run.totalTrials) || "0";
-  const completed = text(run.completedTrials) || "0";
-  const failed = text(run.failedTrials) || "0";
-  const scored = text(run.scoredCount) || "0";
-  return (
-    <section className="experiment-run-card" aria-label={`${side} ${caption}`}>
-      <header>
-        <div>
-          <span className="experiment-side">{side} · {caption}</span>
-          <h2>{text(run.canonicalName) || text(run.displayName) || text(run.name) || "未命名运行"}</h2>
-          <div className="experiment-run-tags">
-            <span className="pipeline-code">{text(run.pipelineCode) || "—"}</span>
-            <Tag color={status?.color}>{status?.label ?? text(run.status)}</Tag>
-            <Tag>{laneLabel(run.lane)}</Tag>
-          </div>
-        </div>
-        {onOpen ? (
-          <Button type="link" onClick={onOpen}>
-            打开运行
-          </Button>
-        ) : null}
-      </header>
-      <dl className="experiment-run-facts">
-        <div>
-          <dt>数据集</dt>
-          <dd>
-            {text(run.datasetName)
-              ? `${text(run.datasetName)}${run.datasetVersion ? ` · v${text(run.datasetVersion)}` : ""}`
-              : "未记录"}
-          </dd>
-        </div>
-        <div>
-          <dt>被测系统</dt>
-          <dd>{text(run.targetDisplayName) || text(run.targetName) || "未记录"}</dd>
-        </div>
-        <div>
-          <dt>执行进度</dt>
-          <dd>{`完成 ${completed}/${total}${Number(failed) > 0 ? ` · 失败 ${failed}` : ""}`}</dd>
-        </div>
-        <div>
-          <dt>打分</dt>
-          <dd>{`${scored}/${total} 已打分`}</dd>
-        </div>
-        <div>
-          <dt>创建时间</dt>
-          <dd>{formatDateTime(run.createdAt)}</dd>
-        </div>
-      </dl>
-    </section>
+  const comparable = body.comparable === true;
+  const verdict = asRecord(body.verdict) ?? {};
+  const factors = factorRows(body);
+  const lane = (text(right.lane) || text(left.lane) || "AGENT") as ReportLane;
+  const shown = (name: string) => lane !== "AGENT" || shownInAgentChoice(name);
+  const metrics = metricListDiff(
+    Array.isArray(body.leftMetrics) ? body.leftMetrics.map(text) : [],
+    Array.isArray(body.rightMetrics) ? body.rightMetrics.map(text) : [],
+    shown,
   );
-}
-
-function ComparisonBanner({ value }: { value: JsonRecord }) {
-  const comparable = value.comparable === true;
-  const verdict = asRecord(value.verdict) ?? {};
-  const status = text(verdict.status) || (comparable ? "UNCHANGED" : "INCOMPARABLE");
-  const alertType =
-    status === "REGRESSED"
-      ? "error"
-      : status === "INCOMPARABLE" || status === "INCOMPLETE" || status === "MIXED"
-        ? "warning"
-        : "success";
-  const checks = (Array.isArray(value.checks) ? value.checks : [])
-    .map(asRecord)
-    .filter((item): item is JsonRecord => item !== null);
+  const blockers = factors.filter((row) => FACTOR_STATUS[row.status]?.tone === "bad");
   return (
-    <section className="panel experiment-outcome">
-      <Alert
-        type={alertType}
-        showIcon
-        message={
-          <span className="experiment-verdict-title">
-            {text(verdict.label) || (comparable ? "两次运行可比" : "两次运行不可比")}
-            <Tag color={comparable ? "blue" : "red"}>
-              {comparable ? "固定条件可比" : "固定条件不可比"}
-            </Tag>
+    <>
+      <section className={comparable ? "ex-card ok" : "ex-card bad"}>
+        <header>
+          <h2>{text(verdict.label) || (comparable ? "可以比" : "不能比")}</h2>
+          <span className="muted">
+            {text(verdict.summary) ||
+              (comparable
+                ? "两次测评只在允许的变量上不同，下面的变化可以归到这个变量上。"
+                : `${blockers.map((row) => row.label).join("、")}不一致，差异说不清来自哪里。`)}
           </span>
-        }
-        description={
-          text(verdict.summary) ||
-          (comparable
-            ? "固定条件一致，可以比较下面列出的指标。"
-            : "固定条件不一致，不展示分数差值。")
-        }
-      />
-      {Array.isArray(verdict.reasons) && verdict.reasons.length > 0 ? (
-        <div className="experiment-verdict-reasons">
-          {verdict.reasons.map(text).map((reason) => (
-            <Tag key={reason} color="warning">
-              {reason}
-            </Tag>
-          ))}
-        </div>
+        </header>
+        <table className="ex-factors">
+          <thead>
+            <tr>
+              <th>因素</th>
+              <th>基线</th>
+              <th>实验</th>
+              <th>判定</th>
+            </tr>
+          </thead>
+          <tbody>
+            {factors.map((row) => {
+              const status = FACTOR_STATUS[row.status] ?? { label: row.status, tone: "same" as const };
+              const metricNote =
+                row.factor === "evaluator_set_hash" && row.status !== "SAME"
+                  ? `${metrics.leftCount} 项 → ${metrics.rightCount} 项`
+                  : "";
+              return (
+                <tr key={row.factor} className={status.tone}>
+                  <td>{row.label}</td>
+                  <td>{metricNote ? `${metrics.leftCount} 项` : row.left}</td>
+                  <td>{metricNote ? `${metrics.rightCount} 项` : row.right}</td>
+                  <td>
+                    <span className={`ex-status ${status.tone}`}>
+                      {status.label}
+                      {row.status === "SAME" && row.allowed ? "（允许变化）" : ""}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {metrics.onlyLeft.length || metrics.onlyRight.length ? (
+          <p className="muted ex-note">
+            {metrics.onlyRight.length ? `实验多了：${metrics.onlyRight.join("、")}。` : ""}
+            {metrics.onlyLeft.length ? `实验少了：${metrics.onlyLeft.join("、")}。` : ""}
+          </p>
+        ) : null}
+        {!comparable ? (
+          <p className="ex-advice">
+            要比这两次，需要用同一个 Benchmark 版本、同一组指标和同一套评分模型配置再跑一次，只改要比较的那一项（通常是被测系统版本）。
+          </p>
+        ) : null}
+      </section>
+      {comparable ? (
+        <Result
+          left={left}
+          right={right}
+          lane={lane}
+          projectId={projectId}
+          token={token}
+          onTrace={onTrace}
+          onDiagnose={onDiagnose}
+        />
       ) : null}
-      {checks.length > 0 ? (
-        <div className="experiment-check-grid">
-          {checks.map((check) => {
-            const key = text(check.key);
-            const checkStatus = text(check.status);
-            const label = text(check.label) || FACTOR_LABEL[key]?.replace(/不同$/, "") || key;
-            const tone =
-              checkStatus === "BLOCKED" || checkStatus === "MISSING"
-                ? "red"
-                : checkStatus === "ALLOWED"
-                  ? "blue"
-                  : "default";
-            const note =
-              checkStatus === "MATCH"
-                ? `${label}一致`
-                : checkStatus === "MISSING"
-                  ? `缺少${label}`
-                  : `${label}不同`;
-            return (
-              <Tag key={key} color={tone}>
-                {note}
-              </Tag>
-            );
-          })}
-        </div>
-      ) : null}
-    </section>
+    </>
   );
 }
 
-function MetricComparison({
-  rows,
-  isLoading,
-  error,
+function Result({
+  left,
+  right,
+  lane,
+  projectId,
+  token,
+  onTrace,
+  onDiagnose,
 }: {
-  rows: MetricDiffRow[];
-  isLoading: boolean;
-  error: unknown;
+  left: JsonRecord;
+  right: JsonRecord;
+  lane: ReportLane;
+  projectId: string;
+  token: string;
+  onTrace: (runId: string) => void;
+  onDiagnose: (runId: string, baselineRunId: string) => void;
 }) {
-  const [filter, setFilter] = useState<"ALL" | "IMPROVED" | "REGRESSED">("ALL");
-  const shown = filter === "ALL" ? rows : rows.filter((row) => row.change === filter);
-  const columns: ColumnsType<MetricDiffRow> = [
-    {
-      title: "指标",
-      width: 250,
-      render: (_value, row) => (
-        <div>
-          <strong>
-            {row.title}
-            {row.critical ? <Tag color="red">关键</Tag> : null}
-          </strong>
-          <div className="muted">
-            {row.metricKey} · {row.direction === "LOWER_IS_BETTER" ? "越低越好" : "越高越好"}
-            {row.unit ? ` · ${row.unit}` : ""}
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: "A 基准",
-      width: 190,
-      render: (_value, row) => (
-        <div className="experiment-value">
-          <strong>{formatComparisonValue(row.left, row.unit)}</strong>
-          {row.countsAvailable ? (
-            <span>{`有效 ${row.leftValid} · 不适用 ${row.leftNotApplicable}`}</span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      title: "B 对比",
-      width: 190,
-      render: (_value, row) => (
-        <div className="experiment-value">
-          <strong>{formatComparisonValue(row.right, row.unit)}</strong>
-          {row.countsAvailable ? (
-            <span>{`有效 ${row.rightValid} · 不适用 ${row.rightNotApplicable}`}</span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      title: "B - A",
-      width: 120,
-      render: (_value, row) => (
-        <span className="experiment-delta">{formatDelta(row.delta)}</span>
-      ),
-    },
-    {
-      title: "结论",
-      width: 100,
-      render: (_value, row) => <ChangeTag value={row.change} />,
-    },
-  ];
+  const leftId = text(left.id);
+  const rightId = text(right.id);
+  const leftReport = useRunReport(projectId, token, leftId, lane);
+  const rightReport = useRunReport(projectId, token, rightId, lane);
+  const leftJudges = useQuery({
+    queryKey: ["judge-scores", projectId, leftId],
+    queryFn: ({ signal }) => api.listJudgeScores(token, projectId, leftId, signal),
+  });
+  const rightJudges = useQuery({
+    queryKey: ["judge-scores", projectId, rightId],
+    queryFn: ({ signal }) => api.listJudgeScores(token, projectId, rightId, signal),
+  });
+  const leftMatrix = useMemo(
+    () => buildMatrix(lane, metricInputs(leftReport.data), judgeInputs(leftJudges.data?.data ?? [])),
+    [lane, leftReport.data, leftJudges.data],
+  );
+  const rightMatrix = useMemo(
+    () => buildMatrix(lane, metricInputs(rightReport.data), judgeInputs(rightJudges.data?.data ?? [])),
+    [lane, rightReport.data, rightJudges.data],
+  );
+  const deltas = useMemo(() => metricDeltas(summarize(leftMatrix), summarize(rightMatrix)), [leftMatrix, rightMatrix]);
+  const pairs = useMemo(() => caseDeltas(leftMatrix, rightMatrix), [leftMatrix, rightMatrix]);
+  const counts = verdictCounts(pairs.cases);
+  const headline = deltas.shared.find((item) => item.key === "rubric_judge") ?? deltas.shared.find((item) => item.delta !== null && !item.count);
+  const [filter, setFilter] = useState<"all" | CaseVerdict>("all");
+  const rows = filter === "all" ? pairs.cases : pairs.cases.filter((item) => item.verdict === filter);
+  const loading = leftReport.isLoading || rightReport.isLoading || leftJudges.isLoading || rightJudges.isLoading;
+
   return (
-    <QueryState isLoading={isLoading} error={error}>
-      <section className="panel experiment-metrics-panel">
-        <div className="panel-head">
-          <div>
-            <h2>指标对比</h2>
-            <p className="muted">方向由指标定义决定；缺失和不适用不会当成 0。</p>
+    <QueryState isLoading={loading} error={leftReport.error ?? rightReport.error}>
+      <section className="ex-card">
+        <header>
+          <h2>结论</h2>
+          <Space>
+            <Button size="small" onClick={() => onDiagnose(rightId, leftId)}>
+              查看完整诊断
+            </Button>
+            <Button size="small" onClick={() => onTrace(rightId)}>
+              看实验的 Trace
+            </Button>
+          </Space>
+        </header>
+        <div className="ex-headline">
+          {headline ? (
+            <div className="ex-big">
+              <span>{headline.title}</span>
+              <strong>
+                {headline.leftText.split(" · ")[0]} → {headline.rightText.split(" · ")[0]}
+              </strong>
+              <Delta value={headline.delta} count={headline.count} />
+            </div>
+          ) : null}
+          <div className="ex-verdicts">
+            <span className="better">变好 {counts.better}</span>
+            <span>持平 {counts.same}</span>
+            <span className="worse">变差 {counts.worse}</span>
+            <small className="muted">按用例算，共 {pairs.cases.length} 个两边都有的用例</small>
           </div>
+        </div>
+        {pairs.onlyLeft.length || pairs.onlyRight.length ? (
+          <p className="muted ex-note">
+            {pairs.onlyLeft.length ? `只在基线里的用例 ${pairs.onlyLeft.length} 个；` : ""}
+            {pairs.onlyRight.length ? `只在实验里的用例 ${pairs.onlyRight.length} 个；` : ""}
+            这些不参与对比。
+          </p>
+        ) : null}
+      </section>
+
+      <section className="ex-card">
+        <header>
+          <h2>逐项指标</h2>
+          <span className="muted">基线 → 实验。条向右是变好，向左是变差。</span>
+        </header>
+        {groupByKind(deltas.shared, (item) => item.kind).map((group) => (
+          <div key={group.kind} className="ex-group">
+            <h3>{group.kind}</h3>
+            {group.items.map((item) => (
+              <MetricRow key={item.key} item={item} />
+            ))}
+          </div>
+        ))}
+        {deltas.onlyLeft.length || deltas.onlyRight.length ? (
+          <p className="muted ex-note">
+            只有一边有数的指标不比：{[...deltas.onlyLeft, ...deltas.onlyRight].join("、")}。
+          </p>
+        ) : null}
+      </section>
+
+      <section className="ex-card">
+        <header>
+          <h2>逐个用例</h2>
           <Segmented
+            size="small"
             value={filter}
-            onChange={(value) => setFilter(value as "ALL" | "IMPROVED" | "REGRESSED")}
+            onChange={(value) => setFilter(value as "all" | CaseVerdict)}
             options={[
-              { value: "ALL", label: `全部 ${rows.length}` },
-              {
-                value: "IMPROVED",
-                label: `改善 ${rows.filter((row) => row.change === "IMPROVED").length}`,
-              },
-              {
-                value: "REGRESSED",
-                label: `回归 ${rows.filter((row) => row.change === "REGRESSED").length}`,
-              },
+              { value: "all", label: `全部 ${pairs.cases.length}` },
+              { value: "worse", label: `变差 ${counts.worse}` },
+              { value: "better", label: `变好 ${counts.better}` },
             ]}
           />
-        </div>
-        {shown.length === 0 ? (
-          <p className="muted">两次运行都没有可比较的数值指标。</p>
-        ) : (
-          <Table
-            className="experiment-metric-table"
-            rowKey={(row) => row.metricKey}
-            pagination={false}
-            scroll={{ x: 900 }}
-            dataSource={shown}
-            columns={columns}
-          />
-        )}
+        </header>
+        <Table
+          size="middle"
+          rowKey={(row) => row.caseKey}
+          dataSource={rows}
+          pagination={rows.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
+          locale={{ emptyText: "没有符合条件的用例" }}
+          expandable={{ expandRowByClick: true, expandedRowRender: (row) => <CaseCompare row={row} /> }}
+          columns={[
+            { title: "用例", dataIndex: "caseKey", render: (value) => <b>{text(value)}</b> },
+            { title: "结果", width: 90, render: (_value, row) => <Tag color={VERDICT[row.verdict].color}>{VERDICT[row.verdict].label}</Tag> },
+            { title: "基线评分", width: 100, render: (_value, row) => score(row.leftJudge) },
+            { title: "实验评分", width: 100, render: (_value, row) => score(row.rightJudge) },
+            { title: "差值", width: 100, render: (_value, row) => <Delta value={row.delta} /> },
+            {
+              title: "变差的指标",
+              render: (_value, row) =>
+                row.worse.length ? <span className="ex-worse">{row.worse.join("、")}</span> : <span className="muted">—</span>,
+            },
+            {
+              title: "变好的指标",
+              render: (_value, row) =>
+                row.better.length ? <span className="ex-better">{row.better.join("、")}</span> : <span className="muted">—</span>,
+            },
+          ]}
+        />
       </section>
     </QueryState>
   );
 }
 
-function formatComparisonValue(value: number | null, unit: string): string {
-  if (value === null) {
-    return "无有效数值";
-  }
-  if (unit === "ms") {
-    return `${Math.round(value)} ms`;
-  }
-  if (unit === "Token" || unit === "次" || unit === "步") {
-    return `${Math.round(value)} ${unit}`;
-  }
-  return formatMetric(value);
-}
-
-function ChangeTag({ value }: { value: string }) {
-  const item = CHANGE_LABEL[value];
-  return <Tag color={item?.color}>{item?.label ?? value}</Tag>;
-}
-
-function SampleMetricTable({ rows }: { rows: SampleDiffRow[] }) {
-  const columns: ColumnsType<SampleDiffRow> = [
-    { title: "指标", dataIndex: "title" },
-    {
-      title: "A 运行",
-      width: 150,
-      render: (_value, row) => (
-        <span>
-          {row.left === null ? "无有效数值" : formatMetric(row.left)}
-          {row.leftStatus ? <small className="muted">{row.leftStatus}</small> : null}
-        </span>
-      ),
-    },
-    {
-      title: "B 运行",
-      width: 150,
-      render: (_value, row) => (
-        <span>
-          {row.right === null ? "无有效数值" : formatMetric(row.right)}
-          {row.rightStatus ? <small className="muted">{row.rightStatus}</small> : null}
-        </span>
-      ),
-    },
-    {
-      title: "B - A",
-      width: 110,
-      render: (_value, row) => (
-        <span className="experiment-delta">{formatDelta(row.delta)}</span>
-      ),
-    },
-    {
-      title: "结论",
-      width: 100,
-      render: (_value, row) => <ChangeTag value={row.change} />,
-    },
-  ];
-  return rows.length === 0 ? (
-    <p className="muted">这两个评分批次没有返回指标。</p>
-  ) : (
-    <Table
-      size="small"
-      rowKey={(row) => row.metricKey}
-      pagination={false}
-      scroll={{ x: 760 }}
-      dataSource={rows}
-      columns={columns}
-    />
+function MetricRow({ item }: { item: MetricDelta }) {
+  const width = item.delta === null || item.count ? 0 : Math.min(Math.abs(item.delta), 1) * 50;
+  return (
+    <div className="ex-metric">
+      <span className="ex-metric-name">{item.title}</span>
+      <span className="ex-metric-side">{item.leftText}</span>
+      <span className="ex-metric-side">{item.rightText}</span>
+      <span className="ex-diverge">
+        <i className="axis" />
+        {width > 0 ? (
+          <i
+            className={(item.delta ?? 0) > 0 ? "up" : "down"}
+            style={(item.delta ?? 0) > 0 ? { left: "50%", width: `${Math.max(width, 1)}%` } : { right: "50%", width: `${Math.max(width, 1)}%` }}
+          />
+        ) : null}
+      </span>
+      <Delta value={item.delta} count={item.count} />
+    </div>
   );
+}
+
+function Delta({ value, count = false }: { value: number | null; count?: boolean }) {
+  if (value === null) return <span className="muted">—</span>;
+  if (Math.abs(value) < 0.0005) return <span className="muted">持平</span>;
+  if (count) return <span className="muted">{value > 0 ? "+" : ""}{value.toFixed(1)}</span>;
+  return <b className={value > 0 ? "ex-better" : "ex-worse"}>{value > 0 ? "▲" : "▼"} {Math.abs(value).toFixed(3)}</b>;
+}
+
+function score(value: number | null) {
+  return value === null ? <span className="muted">未评分</span> : <b>{value.toFixed(2)}</b>;
+}
+
+function CaseCompare({ row }: { row: CaseDelta }) {
+  const keys = [...new Set([...row.left.keys(), ...row.right.keys()])];
+  return (
+    <div className="ex-case">
+      {keys.map((key) => {
+        const before = row.left.get(key);
+        const after = row.right.get(key);
+        return (
+          <div key={key} className="ex-case-row">
+            <span>{before?.metricKey === "rubric_judge" ? "提示词评分" : nameOf(before ?? after)}</span>
+            <span>{cellText(before)}</span>
+            <span>→</span>
+            <span>{cellText(after)}</span>
+            <small className="muted">{after?.reason || before?.reason || ""}</small>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function nameOf(cell: Cell | undefined): string {
+  return cell ? describeMetric(cell.metricKey).title : "";
+}
+
+function cellText(cell: Cell | undefined): string {
+  if (!cell) return "没有";
+  if (cell.score !== null) return cell.score.toFixed(2);
+  if (cell.raw !== null) return String(cell.raw);
+  return STATUS_WORD[cell.status] ?? "没有数值";
 }

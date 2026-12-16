@@ -14,6 +14,12 @@ describe("evaluation modules", () => {
     expect(plan.skipped.map((item) => item.name)).toEqual(["deepeval_tool_correctness", "recall_at_k"]);
   });
 
+  it("leaves duplicate and structure metrics off an agent benchmark", () => {
+    const plan = metricsForModule(metrics, ["exact", "tool", "recall"], "AGENT");
+    expect(plan.selected).toEqual([]);
+    expect(plan.skipped.map((item) => item.name)).toEqual(["recall_at_k"]);
+  });
+
   it("names the metric and the missing result", () => {
     const message = incompatibilityText(
       [{ name: "deepeval_tool_correctness", reasons: ["missing fields ['execution.toolCalls']"] }],

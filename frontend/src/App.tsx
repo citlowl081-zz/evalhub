@@ -15,6 +15,7 @@ import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
 import { RunCreateRedirect } from "./pages/RunCreatePage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
+import { TracePage } from "./pages/TracePage";
 import { projectPlatform } from "./projects/platform";
 import { useSession } from "./session";
 
@@ -66,6 +67,7 @@ export function App() {
         <Route path="overview" element={<Navigate to="/" replace />} />
         <Route path="datasets" element={<DatasetsPage />} />
         <Route path="trace-records" element={<TraceRecordsPage />} />
+        <Route path="trace-records/analysis" element={<TracePage />} />
         <Route path="trace-records/:traceId" element={<TraceRecordPage />} />
         <Route path="targets" element={<TargetsPage />} />
         <Route path="benchmarks" element={<BenchmarksPage />} />
@@ -76,6 +78,7 @@ export function App() {
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
         <Route path="reports" element={<Navigate to="/runs" replace />} />
+        <Route path="reports/:runId" element={<RunDetailPage />} />
         <Route path="traces" element={<Navigate to="/trace-records" replace />} />
         <Route path="experiments" element={<ExperimentsPage />} />
       </Route>

@@ -1,4 +1,4 @@
-import { describeMetric, type MetricKind } from "../evaluators/catalog";
+import { describeMetric, shownInAgentChoice, type MetricKind } from "../evaluators/catalog";
 import type { ReportLane } from "./sections";
 
 export type Ratio = { numerator: number; denominator: number };
@@ -60,6 +60,24 @@ const KIND_ORDER: Record<ReportLane, MetricKind[]> = {
   LLM: ["回答", "结构", "评分"],
 };
 
+const DISPLAY_KINDS: MetricKind[] = ["工具", "过程", "终态", "规则", "检索", "回答", "结构", "评分", "未分类"];
+
+export function groupByKind<T>(items: readonly T[], kindOf: (item: T) => MetricKind): { kind: MetricKind; items: T[] }[] {
+  const buckets = new Map<MetricKind, T[]>();
+  for (const item of items) {
+    const kind = kindOf(item);
+    const bucket = buckets.get(kind);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      buckets.set(kind, [item]);
+    }
+  }
+  const known = DISPLAY_KINDS.filter((kind) => buckets.has(kind));
+  const extra = [...buckets.keys()].filter((kind) => !DISPLAY_KINDS.includes(kind));
+  return [...known, ...extra].map((kind) => ({ kind, items: buckets.get(kind) ?? [] }));
+}
+
 const KEY_PRIORITY: Record<ReportLane, string[]> = {
   AGENT: [
     JUDGE_KEY,
@@ -104,8 +122,9 @@ export function reasonText(reason: string): string {
 }
 
 export function buildMatrix(lane: ReportLane, metrics: MetricInput[], judges: JudgeInput[]): Matrix {
+  const visible = metrics.filter((row) => lane !== "AGENT" || shownInAgentChoice(row.metricKey));
   const cells: Cell[] = [
-    ...metrics.map((row) => cell(row.caseKey, row.metricKey, row.status, row.value, row.reason, row)),
+    ...visible.map((row) => cell(row.caseKey, row.metricKey, row.status, row.value, row.reason, row)),
     ...judges.map((row) => cell(row.caseKey, JUDGE_KEY, row.status, row.score, row.reason)),
   ];
   const cases = [...new Set(cells.map((item) => item.caseKey || "本次"))];
@@ -147,6 +166,50 @@ export function summarize(matrix: Matrix): MetricSummary[] {
       pending: own.length - passed - failed - missing - notApplicable - errors,
       reasons: [...new Set(own.map((item) => reasonText(item.reason)).filter(Boolean))],
     };
+  });
+}
+
+export type CaseSort = "issues" | "judge" | "name";
+
+export type CaseRow = {
+  caseKey: string;
+  judge: number | null;
+  issues: string[];
+  cells: Map<string, Cell>;
+};
+
+const ISSUE_STATUSES = new Set(["FAILED", "DATA_MISSING", "JUDGE_ERROR", "EVALUATOR_ERROR"]);
+
+export function gridColumns(summary: MetricSummary[]): MetricSummary[] {
+  const shown = summary.filter((item) => item.basis !== "count" && item.total > 0);
+  const judge = shown.filter((item) => item.key === JUDGE_KEY);
+  return [...judge, ...groupByKind(shown.filter((item) => item.key !== JUDGE_KEY), (item) => item.kind).flatMap((group) => group.items)];
+}
+
+export function isFullScore(cell: Cell): boolean {
+  return cell.score !== null && cell.score >= 0.9995;
+}
+
+export function caseRows(matrix: Matrix, columns: MetricSummary[], sort: CaseSort): CaseRow[] {
+  const rows = matrix.cases.map((caseKey) => {
+    const cells = new Map(
+      matrix.cells.filter((item) => item.caseKey === caseKey).map((item) => [item.metricKey, item] as const),
+    );
+    const issues = columns
+      .filter((column) => column.key !== JUDGE_KEY)
+      .filter((column) => {
+        const hit = cells.get(column.key);
+        if (!hit) return false;
+        return ISSUE_STATUSES.has(hit.status) || (hit.score !== null && !isFullScore(hit));
+      })
+      .map((column) => column.title);
+    return { caseKey, judge: cells.get(JUDGE_KEY)?.score ?? null, issues, cells };
+  });
+  const judgeOf = (row: CaseRow) => row.judge ?? Number.POSITIVE_INFINITY;
+  return rows.sort((left, right) => {
+    if (sort === "name") return left.caseKey.localeCompare(right.caseKey);
+    if (sort === "judge") return judgeOf(left) - judgeOf(right) || left.caseKey.localeCompare(right.caseKey);
+    return right.issues.length - left.issues.length || judgeOf(left) - judgeOf(right) || left.caseKey.localeCompare(right.caseKey);
   });
 }
 

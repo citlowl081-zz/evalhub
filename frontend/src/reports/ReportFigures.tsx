@@ -1,11 +1,16 @@
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef } from "react";
+import {
+  CHART_FONT,
+  CHART_TEXT,
+  SCORE_SCALE,
+  chartTooltip,
+  horizontalFill,
+  scoreColor,
+} from "../charts/theme";
 import { formatOverall, type Matrix, type MetricSummary } from "./matrix";
 
-const TEXT = "#64748b";
-const LINE = "#e2e8f0";
-const EMPTY = "#e2e8f0";
-const SCALE = ["#b42318", "#e9c46a", "#2f6b4f"];
+const EMPTY = "#e8eef6";
 
 export const STATUS_WORD: Record<string, string> = {
   PASSED: "通过",
@@ -44,9 +49,11 @@ export function CaseHeatmap({
       }),
     );
     return {
-      tooltip: {
-        confine: true,
-        formatter: (params) => {
+      textStyle: { fontFamily: CHART_FONT },
+      animationDuration: 640,
+      animationEasing: "cubicOut",
+      tooltip: chartTooltip({
+        formatter: (params: unknown) => {
           const item = params as unknown as { data: { value: number[]; status: string; reason: string } };
           const [col, row, score] = item.data.value;
           const head = `${matrix.cases[row]} · ${columns[col]?.title ?? ""}`;
@@ -54,13 +61,13 @@ export function CaseHeatmap({
           const reason = item.data.reason ? `<br/>${escapeHtml(item.data.reason).slice(0, 120)}` : "";
           return `${escapeHtml(head)}<br/><b>${body}</b>${reason}`;
         },
-      },
-      grid: { left: 8, right: 8, top: 36, bottom: 8, containLabel: true },
+      }),
+      grid: { left: 8, right: 12, top: 36, bottom: 8, containLabel: true },
       xAxis: {
         type: "category",
         position: "top",
         data: columns.map((item) => item.title),
-        axisLabel: { color: TEXT, fontSize: 11, interval: 0, rotate: columns.length > 6 ? 30 : 0 },
+        axisLabel: { color: CHART_TEXT, fontSize: 11, interval: 0, rotate: columns.length > 6 ? 28 : 0 },
         axisLine: { show: false },
         axisTick: { show: false },
         splitArea: { show: false },
@@ -69,7 +76,7 @@ export function CaseHeatmap({
         type: "category",
         inverse: true,
         data: matrix.cases,
-        axisLabel: { color: TEXT, fontSize: 11 },
+        axisLabel: { color: CHART_TEXT, fontSize: 11 },
         axisLine: { show: false },
         axisTick: { show: false },
       },
@@ -78,24 +85,34 @@ export function CaseHeatmap({
         min: 0,
         max: 1,
         dimension: 2,
-        inRange: { color: SCALE },
+        inRange: { color: SCORE_SCALE },
         outOfRange: { color: EMPTY },
       },
       series: [
         {
           type: "heatmap",
           data,
-          itemStyle: { borderColor: "#ffffff", borderWidth: 2, borderRadius: 4 },
+          itemStyle: { borderColor: "#ffffff", borderWidth: 4, borderRadius: 8 },
           label: {
             show: cellCount <= 160,
             fontSize: 11,
-            color: "#fff",
-            formatter: (params) => {
-              const score = (params.value as number[])[2];
+            fontWeight: 600,
+            color: "#ffffff",
+            textBorderColor: "rgba(15, 23, 42, 0.35)",
+            textBorderWidth: 2,
+            formatter: (params: { value?: unknown }) => {
+              const score = Array.isArray(params.value) ? Number(params.value[2]) : -1;
               return score >= 0 ? score.toFixed(2) : "";
             },
           },
-          emphasis: { itemStyle: { borderColor: "#2563eb", borderWidth: 1 } },
+          emphasis: {
+            itemStyle: {
+              borderColor: "#ffffff",
+              borderWidth: 4,
+              shadowBlur: 14,
+              shadowColor: "rgba(15, 23, 42, 0.18)",
+            },
+          },
         },
       ],
     };
@@ -133,30 +150,36 @@ export function MeanBars({ summary }: { summary: MetricSummary[] }) {
   );
   const option = useMemo<echarts.EChartsOption>(
     () => ({
-      tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, confine: true },
-      grid: { left: 8, right: 150, top: 8, bottom: 8, containLabel: true },
+      textStyle: { fontFamily: CHART_FONT },
+      animationDuration: 640,
+      animationEasing: "cubicOut" as const,
+      tooltip: chartTooltip({
+        trigger: "axis",
+        axisPointer: { type: "shadow", shadowStyle: { color: "rgba(37, 99, 235, 0.06)" } },
+      }),
+      grid: { left: 4, right: 156, top: 8, bottom: 4, containLabel: true },
       xAxis: { type: "value", min: 0, max: 1, show: false },
       yAxis: {
         type: "category",
         data: rows.map((item) => item.title),
-        axisLabel: { color: TEXT, fontSize: 11 },
-        axisLine: { lineStyle: { color: LINE } },
+        axisLabel: { color: CHART_TEXT, fontSize: 12 },
+        axisLine: { show: false },
         axisTick: { show: false },
       },
       series: [
         {
           type: "bar",
-          barMaxWidth: 14,
+          barMaxWidth: 12,
           showBackground: true,
-          backgroundStyle: { color: "#f3efe8", borderRadius: 7 },
+          backgroundStyle: { color: "#f1f5f9", borderRadius: 8 },
           data: rows.map((item) => ({
             value: item.overall,
-            itemStyle: { color: barColor(item.overall ?? 0), borderRadius: 7 },
+            itemStyle: { color: horizontalFill(scoreColor(item.overall ?? 0)), borderRadius: 8 },
             label: {
               show: true,
               position: "right",
               formatter: `${formatOverall(item)} · ${item.basisNote}`,
-              color: TEXT,
+              color: CHART_TEXT,
               fontSize: 11,
             },
           })),
@@ -175,24 +198,43 @@ export function StatusBars({ summary }: { summary: MetricSummary[] }) {
   const rows = useMemo(() => [...summary].reverse(), [summary]);
   const option = useMemo<echarts.EChartsOption>(
     () => ({
-      tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, confine: true },
-      legend: { top: 0, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: TEXT, fontSize: 11 } },
-      grid: { left: 8, right: 12, top: 28, bottom: 8, containLabel: true },
+      textStyle: { fontFamily: CHART_FONT },
+      animationDuration: 640,
+      animationEasing: "cubicOut" as const,
+      tooltip: chartTooltip({
+        trigger: "axis",
+        axisPointer: { type: "shadow", shadowStyle: { color: "rgba(37, 99, 235, 0.06)" } },
+      }),
+      legend: {
+        top: 0,
+        left: 0,
+        icon: "circle",
+        itemWidth: 8,
+        itemHeight: 8,
+        itemGap: 12,
+        textStyle: { color: CHART_TEXT, fontSize: 11 },
+      },
+      grid: { left: 4, right: 12, top: 32, bottom: 4, containLabel: true },
       xAxis: { type: "value", show: false, max: "dataMax" },
       yAxis: {
         type: "category",
         data: rows.map((item) => item.title),
-        axisLabel: { color: TEXT, fontSize: 11 },
-        axisLine: { lineStyle: { color: LINE } },
+        axisLabel: { color: CHART_TEXT, fontSize: 12 },
+        axisLine: { show: false },
         axisTick: { show: false },
       },
       series: STATUS_SERIES.filter((series) => rows.some((item) => Number(item[series.key]) > 0)).map(
         (series) => ({
-          type: "bar",
+          type: "bar" as const,
           name: series.name,
           stack: "all",
-          barMaxWidth: 14,
-          itemStyle: { color: series.color },
+          barMaxWidth: 12,
+          itemStyle: {
+            color: series.color,
+            borderColor: "#ffffff",
+            borderWidth: 1,
+            borderRadius: 4,
+          },
           data: rows.map((item) => Number(item[series.key]) || null),
         }),
       ),
@@ -239,12 +281,6 @@ function Chart({
     chartRef.current?.resize();
   }, [option, height]);
   return <div ref={ref} className="report-chart" style={{ height, cursor: onClick ? "pointer" : undefined }} />;
-}
-
-function barColor(value: number): string {
-  if (value >= 0.8) return SCALE[2];
-  if (value >= 0.5) return "#c9a227";
-  return SCALE[0];
 }
 
 function escapeHtml(value: string): string {

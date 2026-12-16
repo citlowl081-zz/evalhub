@@ -148,13 +148,29 @@ describe("experiments page", () => {
       undeclaredChanges: ["dataset_version_id", "benchmark_version_id"],
       missingFactors: [],
       reason: "runs contain missing controls or undeclared changes",
-      checks: [
-        { key: "dataset_version_id", label: "数据集版本", status: "BLOCKED" },
-        { key: "benchmark_version_id", label: "评测方案版本", status: "BLOCKED" },
+      factors: [
+        {
+          factor: "dataset_version_id",
+          left: "dataset-v1",
+          right: "dataset-v2",
+          status: "UNDECLARED_CHANGE",
+          allowed: false,
+          required: true,
+        },
+        {
+          factor: "benchmark_version_id",
+          left: "benchmark-v1",
+          right: "benchmark-v2",
+          status: "UNDECLARED_CHANGE",
+          allowed: false,
+          required: true,
+        },
       ],
+      leftMetrics: ["recall_at_k"],
+      rightMetrics: ["recall_at_k"],
       verdict: {
         status: "INCOMPARABLE",
-        label: "不可比",
+        label: "固定条件不可比",
         summary: "固定条件不一致，不能比较分数。",
         reasons: [],
       },
@@ -172,10 +188,11 @@ describe("experiments page", () => {
         expect.any(AbortSignal),
       ),
     );
-    expect(screen.getAllByText("知识库 · 质量管理 v2 · 生成评测").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("知识库 · 质量管理 v1 · 检索评测").length).toBeGreaterThan(0);
-    expect(screen.getByText("数据集版本不同")).toBeTruthy();
-    expect(screen.getByText("评测方案版本不同")).toBeTruthy();
+    expect(screen.getAllByText(/知识库 · 质量管理 v2 · 生成评测/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/知识库 · 质量管理 v1 · 检索评测/).length).toBeGreaterThan(0);
+    expect(screen.getByText("数据集版本")).toBeTruthy();
+    expect(screen.getByText("评测方案版本")).toBeTruthy();
+    expect(screen.getAllByText("未声明的变化").length).toBe(2);
   });
 
   it("shows per-metric differences when runs are comparable", async () => {
@@ -210,33 +227,26 @@ describe("experiments page", () => {
       undeclaredChanges: [],
       missingFactors: [],
       reason: "runs share required controls and differ only in declared variables",
-      checks: [
-        { key: "dataset_version_id", label: "数据集版本", status: "MATCH" },
-        { key: "target_version_id", label: "被测系统版本", status: "ALLOWED" },
-      ],
-      metrics: [
+      factors: [
         {
-          metricKey: "recall_at_k",
-          title: "召回率",
-          category: "QUALITY",
-          critical: false,
-          direction: "HIGHER_IS_BETTER",
-          unit: "",
-          countsAvailable: true,
-          left: {
-            value: 0.7,
-            validCount: 5,
-            notApplicableCount: 0,
-          },
-          right: {
-            value: 0.8,
-            validCount: 5,
-            notApplicableCount: 0,
-          },
-          delta: 0.1,
-          change: "IMPROVED",
+          factor: "dataset_version_id",
+          left: "dataset-v1",
+          right: "dataset-v1",
+          status: "SAME",
+          allowed: false,
+          required: true,
+        },
+        {
+          factor: "target_version_id",
+          left: "target-a",
+          right: "target-b",
+          status: "ALLOWED_CHANGE",
+          allowed: true,
+          required: true,
         },
       ],
+      leftMetrics: ["recall_at_k"],
+      rightMetrics: ["recall_at_k"],
       verdict: {
         status: "IMPROVED",
         label: "整体改善",
@@ -244,21 +254,36 @@ describe("experiments page", () => {
         reasons: [],
       },
     });
-    vi.spyOn(api, "listTrials").mockResolvedValue({
-      data: [],
-      pagination: { page: 1, pageSize: 100, hasMore: false, total: 0 },
+    vi.spyOn(api, "report").mockImplementation(async (_token, _projectId, runId) => {
+      const value = runId === "run-a" ? 0.7 : 0.8;
+      return {
+        metricResults: [
+          {
+            trialId: `trial-${runId}`,
+            trialIndex: 0,
+            caseKey: "case-1",
+            metricKey: "recall_at_k",
+            status: "PASSED",
+            value,
+            normalized: value,
+            ratio: null,
+            reason: "",
+          },
+        ],
+      };
     });
+    vi.spyOn(api, "listJudgeScores").mockResolvedValue({ data: [] });
 
     renderPage();
 
-    expect(await screen.findByText("指标对比")).toBeTruthy();
+    expect(await screen.findByText("逐项指标")).toBeTruthy();
     expect(screen.getByText("整体改善")).toBeTruthy();
-    expect(screen.getByText("召回率")).toBeTruthy();
-    expect(screen.getByText("0.700")).toBeTruthy();
-    expect(screen.getByText("0.800")).toBeTruthy();
-    expect(screen.getByText("+0.100")).toBeTruthy();
-    expect(screen.getByText("改善")).toBeTruthy();
-    expect(screen.getByText("被测系统版本不同")).toBeTruthy();
+    expect(screen.getAllByText("召回率").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/0\.700/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/0\.800/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/0\.100/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "查看完整诊断" })).toBeTruthy();
+    expect(screen.getByText("被测系统版本")).toBeTruthy();
   });
 
   it("prefers a same-configuration pair over newer mismatched runs", () => {
@@ -302,6 +327,18 @@ describe("experiments page", () => {
     ];
 
     expect(chooseDefaultRunPair(runs, "RAG")).toEqual(["same-old", "same-new"]);
+  });
+
+  it("never pairs cancelled runs", () => {
+    const runs = [
+      runRow({ id: "cancelled", status: "CANCELLED", createdAt: "2026-12-16T05:20:00+00:00" }),
+      runRow({ id: "completed-1", createdAt: "2026-12-16T05:10:00+00:00" }),
+      runRow({ id: "completed-2", createdAt: "2026-12-16T05:00:00+00:00" }),
+    ];
+
+    const pair = chooseDefaultRunPair(runs, "RAG");
+    expect(pair).not.toContain("cancelled");
+    expect(pair).toEqual(["completed-2", "completed-1"]);
   });
 
   it("shortens long run selector labels while keeping the full title for hover", () => {

@@ -15,6 +15,7 @@ from evalhub.domain.models import (
     TestCase,
 )
 from evalhub.evaluators.base import boolean_score, data_missing, non_applicable, numeric_score
+from evalhub.evaluators.case_expectation import resolve_case_expected
 from evalhub.protocols.core import EvaluationRuntime
 
 
@@ -70,7 +71,9 @@ class JSONSchemaEvaluator:
         execution: ExecutionResult,
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
-        del case, runtime
+        del runtime
+        if resolve_case_expected(case.evaluation_context.expected).source == "business":
+            return non_applicable(self.name, "海关报告是正文，不按 JSON 对象打分")
         raw = (execution.output or {}).get("answer")
         if raw is None:
             return data_missing(self.name, "target output.answer was not collected")

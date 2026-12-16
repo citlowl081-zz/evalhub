@@ -518,3 +518,15 @@
 - 回归测试：`platform.test.ts`、`evaluators/catalog.test.ts`、`scoringLanes.test.ts`、`DatasetsPage.test.tsx`、`EvaluatorsPage.test.tsx`、`ModelsPage.test.tsx`、`StandardsPage.test.tsx`、`TargetsPage.test.tsx`、`BenchmarksPage.test.tsx`、`OverviewPage.test.tsx`、`TraceRecordsPage.test.tsx`、`RunCreatePage.test.tsx`、`RunDetailPage.test.tsx`；真实浏览器分别在知识库与 Agent 项目检查全部 10 个工作台页面。
 - 防复发规则：项目作用域只能从统一归一后的平台值派生；所有分页列表必须在后端过滤类型；异步按钮必须给出 loading 和可观察的成功/失败结果。未分类项目才允许展示跨类型分类。
 - 当前状态：已解决。
+
+## LL-044 两个分支重做同一前端流程时，直接二选一会丢失已经验收的能力
+
+- 发生阶段：将 `origin/ljc` 的通用报告、Benchmark 和实验对比重构合入 `codex/rag-evaluation`。
+- 问题描述：双方都重写了评测方案、实验对比、报告、流水线和 Trace 页面；直接保留任一侧都会丢掉一侧已完成的项目类型过滤、知识库检索报告、完整诊断或新的 Benchmark 总览/整批 Trace 分析。合并后还出现两个真实集成缺陷：`Trace` 分析把可空 Token 直接相加，实验自动配对标成了已取消运行。
+- 触发条件：两个分支从同一分叉点各自实现完整页面后，再进行普通 Git merge；页面都重新挂载同一路由，但 API 字段契约存在差异。
+- 根本原因：冲突解决只按文本块选择一边，没有同时核对功能清单、路由入口和共享 API 字段；两个页面各自定义了“可用运行”的集合，自动配对与列表过滤没有共用同一语义。
+- 修复措施：以我们的 `5ff7a54` 为保护点，合并 `ljc` 的 `c39b6de`；保留现有 `/runs`、`/trace-records` 和分类作用域，接入 `Benchmark` 总览、`CaseGrid`、`RunProgress`、`Experiment factors/metrics`、`TracePage` 整批分析及后端只读接口。修复可空 Usage 加总、自动配对排除 `CANCELLED`，并把 `/reports` 保留为重定向、`/reports/:runId` 兼容到现有 Run 详情。
+- 涉及文件：`frontend/src/pages/BenchmarksPage.tsx`、`ExperimentsPage.tsx`、`RunDetailPage.tsx`、`TracePage.tsx`、`LaneReport.tsx`、`frontend/src/App.tsx`、`src/evalhub/services/evalhub.py`、`src/evalhub/application/trace_analysis.py`。
+- 回归测试：`ExperimentsPage.test.tsx`（6 项）、`BenchmarksPage.test.tsx`（2 项）、`test_trace_analysis.py`（6 项）、原有项目类型和报告测试；真实 API/浏览器验证覆盖知识库与 Agent 项目。
+- 防复发规则：分支页面重做冲突必须以“功能清单 + 路由 + API 字段”逐项合并验证，不能简单保留一侧；合并后重新运行类型检查、前后端测试、真实 API 和关键浏览器页面。
+- 当前状态：已解决。

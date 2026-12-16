@@ -3,6 +3,7 @@ import { Button } from "antd";
 import { useMemo, useState } from "react";
 import { api, ApiError, type JsonRecord } from "../api/client";
 import { KnowledgeReview, type Review } from "../components/KnowledgeReview";
+import { scoreColor } from "../charts/theme";
 import { QueryState } from "../components/States";
 import { asRecord, formatMetric, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
@@ -10,15 +11,16 @@ import {
   buildMatrix,
   conclusionText,
   formatOverall,
+  groupByKind,
   JUDGE_KEY,
   keyMetrics,
-  missingGroups,
   summarize,
   type Matrix,
   type MetricInput,
   type MetricSummary,
 } from "./matrix";
-import { CaseHeatmap, MeanBars, StatusBars } from "./ReportFigures";
+import { CaseGrid } from "./CaseGrid";
+import { RunProgress } from "./RunProgress";
 import { shownScore } from "./scoreView";
 import type { ReportLane } from "./sections";
 
@@ -118,10 +120,18 @@ export function LaneReport({
   const notReady = report.error instanceof ApiError && report.error.status === 404;
 
   if (notReady) {
+    if (active) {
+      return (
+        <RunProgress
+          samples={samples}
+          detail="图表要等样本跑完才出现。下面是每个样本现在的状态，页面会自己更新。"
+        />
+      );
+    }
     return (
       <section className="trace-waiting">
-        <h2>{active ? "这条测评还在跑" : "这条测评没有汇总结果"}</h2>
-        <p>{active ? "跑完以后这里会出现图表和分析，页面会自己更新。" : "没有可以展示的指标。可以在「用例」里看每个样本的执行情况。"}</p>
+        <h2>这条测评没有汇总结果</h2>
+        <p>没有可以展示的指标。可以在「用例」里看每个样本的执行情况。</p>
       </section>
     );
   }
@@ -199,50 +209,56 @@ function ReportCharts({
   summary: MetricSummary[];
   onOpenCase: (caseKey: string) => void;
 }) {
-  const counted = summary.filter((item) => item.basis === "count" && item.countMean !== null);
-  const missing = missingGroups(summary);
+  const groups = groupByKind(summary, (item) => item.kind);
   return (
     <>
+      <div className="metric-groups">
+        {groups.map((group) => (
+          <section key={group.kind} className="metric-group">
+            <h2>
+              {group.kind}
+              <span>{group.items.length} 项</span>
+            </h2>
+            {group.items.map((item) => (
+              <MetricLine key={item.key} item={item} />
+            ))}
+          </section>
+        ))}
+      </div>
       <section className="report-card">
         <header>
-          <h2>用例 × 指标</h2>
-          <p className="muted">颜色是 0 到 1 的得分。点一格打开这个用例的 Trace。</p>
+          <h2>每个用例</h2>
+          <p className="muted">点一行打开这个用例的 Trace。悬停看原因。「—」不适用，「缺」缺少数据，「错」出错，都不是 0 分。</p>
         </header>
-        <CaseHeatmap matrix={matrix} summary={summary} onPick={onOpenCase} />
+        <CaseGrid matrix={matrix} summary={summary} onPick={onOpenCase} />
       </section>
-      <div className="report-figures">
-        <section className="report-card">
-          <header>
-            <h2>各指标总体</h2>
-            <p className="muted">
-              调用类指标把所有用例的分子、分母加总再相除；通过类指标是通过的用例占比；评分类指标是有数用例的平均。右侧写明口径。
-            </p>
-          </header>
-          <MeanBars summary={summary} />
-        </section>
-        <section className="report-card">
-          <header>
-            <h2>各指标状态</h2>
-            <p className="muted">没数是因为缺数据、不适用还是出错。</p>
-          </header>
-          <StatusBars summary={summary} />
-        </section>
-      </div>
-      {counted.length > 0 || missing.length > 0 ? (
-        <section className="report-card report-notes">
-          {counted.map((item) => (
-            <p key={item.key}>
-              <b>{item.title}</b> 是计数，不在总体图里，{item.basisNote}。
-            </p>
-          ))}
-          {missing.map((group) => (
-            <p key={group.reason}>
-              <b>{group.titles.length} 项没有数值</b>：{group.titles.join("、")}。原因：{group.reason}。
-            </p>
-          ))}
-        </section>
-      ) : null}
     </>
+  );
+}
+
+function MetricLine({ item }: { item: MetricSummary }) {
+  const count = item.basis === "count";
+  const score = item.overall;
+  const flags = [
+    item.failed > 0 && !count ? `未通过 ${item.failed}` : "",
+    item.errors > 0 ? `出错 ${item.errors}` : "",
+  ].filter(Boolean);
+  const empty = !count && score === null;
+  const emptyWord = item.notApplicable === item.total ? "不适用" : item.errors > 0 ? "出错" : "缺少数据";
+  return (
+    <div className="metric-line" title={item.reasons[0] ?? ""}>
+      <span className="metric-line-name">{item.title}</span>
+      <span className="metric-line-bar">
+        {score !== null ? <i style={{ width: `${Math.max(score, 0.02) * 100}%`, background: scoreColor(score) }} /> : null}
+      </span>
+      <b className={empty ? "metric-line-value empty" : "metric-line-value"}>
+        {count ? formatOverall(item) : empty ? emptyWord : formatOverall(item)}
+      </b>
+      <small>
+        {count ? `${item.basisNote}，只记次数` : empty ? item.reasons[0] ?? "" : item.basisNote}
+        {flags.length > 0 ? <em> · {flags.join(" · ")}</em> : null}
+      </small>
+    </div>
   );
 }
 

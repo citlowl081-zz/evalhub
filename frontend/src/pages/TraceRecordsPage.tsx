@@ -119,6 +119,9 @@ export function TraceRecordsPage() {
               : "这里列出当前项目已经保存的执行轨迹。"}
             输入、输出、耗时和观测都来自后端，未采集的 Token 不会显示成 0。
           </p>
+          <Button style={{ marginTop: 10 }} onClick={() => navigate("/trace-records/analysis")}>
+            整批分析
+          </Button>
         </div>
         <Input.Search
           allowClear

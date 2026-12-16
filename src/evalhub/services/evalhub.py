@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
+from evalhub.adapters.customs import STAGE_GROUPS as CUSTOMS_STAGE_GROUPS
 from evalhub.adapters.electric import (
     electric_kb_ids,
     login_access_token,
@@ -20,7 +21,7 @@ from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.application.agent_attribution import attribute_agent_trial
 from evalhub.application.agent_observability import build_agent_trace_view
 from evalhub.application.agent_stability import build_stability_from_records
-from evalhub.application.comparison import compare_runs
+from evalhub.application.comparison import compare_runs, comparison_factors
 from evalhub.application.dataset_files import parse_dataset_bundle, parse_uploaded_dataset
 from evalhub.application.metric_ratios import metric_ratio
 from evalhub.application.pipeline_codes import assign_pipeline_codes
@@ -50,6 +51,7 @@ from evalhub.application.target_naming import (
     canonical_target_name,
     target_type_label,
 )
+from evalhub.application.trace_analysis import case_trace_row, stage_order
 from evalhub.application.trace_records import (
     group_trace_records,
     matches_trace_query,
@@ -95,6 +97,10 @@ from evalhub.repositories.memory import RepositoryError
 from evalhub.secrets import EnvSecretResolver, reject_inline_secrets
 from evalhub.services.kb_review import preview, review_row
 from evalhub.worker.factory import builtin_evaluators
+
+_ADAPTER_STAGE_GROUPS: dict[str, dict[str, tuple[str, str]]] = {
+    "customs-gateway": CUSTOMS_STAGE_GROUPS,
+}
 
 
 class EvalHubService:
@@ -1371,11 +1377,12 @@ class EvalHubService:
         standard_id: str | None,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        """Score every executed trial with the active scoring model of the run's lane."""
+        """Rescore saved answers: the lane's judge, plus the run's other metrics."""
         run = self.repository.get_run(run_id)
         model, standard, judge_id = self._scoring_judge(run.spec.dataset_version_id, standard_id)
         self.ensures_builtin_evaluators()
         rubric_id = self._evaluator_id("rubric_judge")
+        metric_ids = list(dict.fromkeys([*run.spec.evaluator_version_ids, rubric_id]))
         executions = [
             trial.execution_result_id
             for trial in self.repository.list_trials(run_id)
@@ -1387,7 +1394,7 @@ class EvalHubService:
             self.rescore(
                 run_id=run_id,
                 execution_result_id=execution_id,
-                evaluator_version_ids=[rubric_id],
+                evaluator_version_ids=metric_ids,
                 idempotency_key=f"{idempotency_key}:{execution_id}"[:200],
                 judge_config_version_id=judge_id,
             )
@@ -1882,6 +1889,38 @@ class EvalHubService:
             return execution.model_copy(update={"tool_calls_collected": None})
         return execution
 
+    def run_trace_analysis(self, run_id: str) -> dict[str, Any]:
+        """Per-case stage timings read from saved executions; the target is not called."""
+        run = self.repository.get_run(run_id)
+        try:
+            adapter_name = self.repository.get_target(run.spec.target_version_id).adapter_name
+        except RepositoryError:
+            adapter_name = ""
+        stage_groups = _ADAPTER_STAGE_GROUPS.get(adapter_name)
+        rows = [
+            case_trace_row(
+                (
+                    self.repository.get_execution(trial.execution_result_id)
+                    if trial.execution_result_id
+                    else None
+                ),
+                trial_id=trial.id,
+                case_key=trial.case_key,
+                trial_index=trial.trial_index,
+                trial_status=trial.status.value,
+                stage_groups=stage_groups,
+            )
+            for trial in self.repository.list_trials(run_id)
+        ]
+        return {
+            "runId": run.id,
+            "pipelineCode": self._pipeline_codes().get(str(run.id)),
+            "name": run.spec.name,
+            "status": run.status.value,
+            "stages": stage_order(rows),
+            "cases": rows,
+        }
+
     def agent_trace_view(
         self,
         *,
@@ -2140,7 +2179,7 @@ class EvalHubService:
         dataset_names = {
             str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
         }
-        return build_run_comparison(
+        result = build_run_comparison(
             comparability=comparability,
             left=self._comparison_run_metadata(
                 left,
@@ -2167,6 +2206,12 @@ class EvalHubService:
                 trial.case_key for trial in self.repository.list_trials(right.id)
             },
         )
+        result.update(
+            factors=comparison_factors(left.spec, right.spec),
+            leftMetrics=self._metric_names(left.spec.evaluator_version_ids),
+            rightMetrics=self._metric_names(right.spec.evaluator_version_ids),
+        )
+        return result
 
     def run_diagnosis(
         self,
@@ -2319,6 +2364,98 @@ class EvalHubService:
             ),
             "manifest": run.spec.manifest,
         }
+
+    def _metric_names(self, evaluator_version_ids: list[str]) -> list[str]:
+        names = []
+        for evaluator_id in evaluator_version_ids:
+            try:
+                names.append(self.repository.get_evaluator(evaluator_id).name)
+            except RepositoryError:
+                names.append(evaluator_id)
+        return sorted(names)
+
+    def benchmark_overview(self) -> list[dict[str, Any]]:
+        """Benchmarks with their frozen versions and every run that used them; read only."""
+        datasets: dict[str, dict[str, Any]] = {}
+        dataset_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
+        }
+
+        def dataset_info(version_id: str) -> dict[str, Any]:
+            if version_id not in datasets:
+                try:
+                    dataset = self.repository.get_dataset(version_id)
+                    datasets[version_id] = {
+                        "datasetId": dataset.dataset_id,
+                        "datasetName": dataset_names.get(dataset.dataset_id),
+                        "datasetVersion": dataset.version,
+                        "caseCount": len(dataset.cases),
+                    }
+                except Exception:  # noqa: BLE001
+                    datasets[version_id] = {
+                        "datasetId": None,
+                        "datasetName": None,
+                        "datasetVersion": None,
+                        "caseCount": None,
+                    }
+            return datasets[version_id]
+
+        board = self.run_board(
+            lane=None, status=None, query=None, newest_first=True, page=1, page_size=1000
+        )["data"]
+        runs_by_version: dict[str, list[dict[str, Any]]] = {}
+        for row in board:
+            spec = row["spec"]
+            runs_by_version.setdefault(str(spec.get("benchmarkVersionId")), []).append(
+                {
+                    "id": row["id"],
+                    "pipelineCode": row.get("pipelineCode"),
+                    "name": row["name"],
+                    "status": row["status"],
+                    "lane": row["lane"],
+                    "targetName": row["targetName"],
+                    "targetVersionId": spec.get("targetVersionId"),
+                    "createdAt": row["createdAt"],
+                    "averageScore": row.get("averageScore"),
+                    "scoredCount": row.get("scoredCount"),
+                    "metricCount": len(spec.get("evaluatorVersionIds") or []),
+                    "benchmarkVersionId": spec.get("benchmarkVersionId"),
+                }
+            )
+        listed = []
+        for benchmark in self.repository.list_benchmarks():
+            versions = []
+            runs: list[dict[str, Any]] = []
+            for version in self.repository.list_versions("benchmark", str(benchmark["id"])):
+                detail = self.repository.describe_benchmark_version(str(version["id"]))
+                version_runs = runs_by_version.get(str(version["id"]), [])
+                for run in version_runs:
+                    run["benchmarkVersion"] = detail["version"]
+                runs.extend(version_runs)
+                versions.append(
+                    {
+                        "id": detail["id"],
+                        "version": detail["version"],
+                        "status": detail["status"],
+                        "createdAt": detail["createdAt"],
+                        "datasetVersionId": detail["datasetVersionId"],
+                        **dataset_info(str(detail["datasetVersionId"])),
+                        "metrics": self._metric_names(list(detail["evaluatorVersionIds"] or [])),
+                        "trialsPerCase": detail["trialsPerCase"],
+                        "ragMode": detail["ragMode"],
+                        "runCount": len(version_runs),
+                    }
+                )
+            runs.sort(key=lambda item: item["createdAt"], reverse=True)
+            listed.append(
+                {
+                    **benchmark,
+                    "auto": str(benchmark.get("name") or "").endswith("·自动"),
+                    "versions": versions,
+                    "runs": runs,
+                }
+            )
+        return listed
 
     def compare_batches(self, left_batch_id: str, right_batch_id: str) -> dict[str, Any]:
         left = self.repository.get_batch(left_batch_id)

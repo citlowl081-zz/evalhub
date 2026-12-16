@@ -54,7 +54,7 @@ const groups: NavGroup[] = [
 ];
 
 function selectedKey(pathname: string): string {
-  if (pathname.startsWith("/runs")) {
+  if (pathname.startsWith("/reports") || pathname.startsWith("/runs")) {
     return "/runs";
   }
   if (pathname.startsWith("/trace-records")) {
@@ -325,7 +325,7 @@ export function AppShell() {
 }
 
 function projectChangePath(pathname: string): string {
-  if (/^\/runs\/[^/]+$/.test(pathname)) {
+  if (/^\/(?:runs|reports)\/[^/]+$/.test(pathname)) {
     return "/runs";
   }
   if (pathname.startsWith("/trace-records/")) {
