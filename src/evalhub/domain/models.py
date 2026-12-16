@@ -462,19 +462,25 @@ class TargetVersion(StrictModel):
 
     @model_validator(mode="after")
     def fill_hash(self) -> TargetVersion:
+        payload = {
+            "version": self.version,
+            "adapter_name": self.adapter_name,
+            "capabilities": sorted(item.value for item in self.capabilities),
+            "adapter_config": self.adapter_config,
+        }
+        expected = content_hash(payload)
+        if self.config_sha256 and self.config_sha256 != expected:
+            # Phase 4 catalog versions hashed with this initial implementation label.
+            historical = content_hash({**payload, "implementation_version": "evalhub-v1"})
+            if self.config_sha256 != historical:
+                raise ValueError("TargetVersion hash mismatch")
+            return self
         object.__setattr__(
             self,
             "config_sha256",
             verify_or_set_hash(
                 self.config_sha256,
-                content_hash(
-                    {
-                        "version": self.version,
-                        "adapter_name": self.adapter_name,
-                        "capabilities": sorted(item.value for item in self.capabilities),
-                        "adapter_config": self.adapter_config,
-                    }
-                ),
+                expected,
                 "TargetVersion",
             ),
         )
@@ -893,6 +899,8 @@ class ExecutionResult(StrictModel):
     tool_calls_collected: bool | None = None
     trace_collected: bool | None = None
     environment_snapshot_collected: bool | None = None
+    evidence_coverage: dict[str, Any] | None = None
+    evidence_provenance: dict[str, Any] | None = None
     result_schema_version: int = Field(default=3, ge=1)
     recorded_at: datetime = Field(default_factory=utc_now)
     content_sha256: str = ""
@@ -1223,6 +1231,10 @@ _EXECUTION_V2_NESTED_DEFAULT_FIELDS = {
     "parallelGroup",
 }
 _EXECUTION_HASH_IGNORED_FIELDS = {"resultSchemaVersion"}
+_EXECUTION_OPTIONAL_EVIDENCE_FIELDS = {
+    "evidenceCoverage",
+    "evidenceProvenance",
+}
 
 
 def _execution_hash_payload(value: Any) -> Any:
@@ -1248,15 +1260,18 @@ def _strip_execution_hash_defaults(
             for key, item in value.items()
             if key not in _EXECUTION_HASH_IGNORED_FIELDS
             if not (
-                (root and key in _EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS)
-                or (
-                    key in _EXECUTION_V2_NESTED_DEFAULT_FIELDS
-                    and (key != "toolCalls" or parent_key == "messages")
-                )
+                root
+                and key in _EXECUTION_OPTIONAL_EVIDENCE_FIELDS
+                and item is None
             )
-            or not (
-                key
-                in (_EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS | _EXECUTION_V2_NESTED_DEFAULT_FIELDS)
+            if not (
+                (
+                    (root and key in _EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS)
+                    or (
+                        key in _EXECUTION_V2_NESTED_DEFAULT_FIELDS
+                        and (key != "toolCalls" or parent_key == "messages")
+                    )
+                )
                 and item in (None, "", [], {})
             )
         }

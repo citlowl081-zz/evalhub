@@ -434,3 +434,15 @@
 - 回归测试：`test_shared_conversation_is_replaced_before_asking_the_question`；真实后端 3 路并发验证得到 3 个不同 conversation id。
 - 防复发规则：外部系统提供“获取或复用”对象语义时，评测适配器必须在发送业务输入前验证对象为本次 Trial 独占；不得假定创建接口每次都返回新对象。
 - 当前状态：已解决。
+
+## LL-037 分支切换后旧 schema 数据不可读导致历史 Run 返回 500
+
+- 发生阶段：从 `codex/phase4-convergence` 切回 `main/ljc` 基线后，打开截图项目的历史 `PL-0001` Trace。
+- 问题描述：历史 TargetVersion 因哈希包含 Phase 4 的 `implementation_version=evalhub-v1` 而校验失败；195 条 schema v4 ExecutionResult 带有 `evidenceCoverage`、`evidenceProvenance` 字段，当前模型 `extra=forbid` 直接拒绝，API 返回 Internal Server Error。
+- 触发条件：当前代码读取由另一条分支写入、随后数据库迁移被降级掉字段的历史记录。
+- 根本原因：哈希协议和持久化 schema 演进后，没有保留旧分支数据的只读兼容路径；数据库对齐不能代替应用层兼容校验。
+- 修复措施：TargetVersion 仅接受当前哈希和精确的 `evalhub-v1` 历史变体；ExecutionResult 保留可选证据字段并按 Phase 4 同一规则校验历史哈希；不修改数据库账本历史，新记录仍按当前默认 schema 写入。
+- 涉及文件：`src/evalhub/domain/models.py`、`tests/unit/test_models.py`。
+- 回归测试：`test_target_version_accepts_phase4_catalog_hash`、`test_execution_result_accepts_phase4_evidence_fields`；只读校验当前库 172 个 TargetVersion、195 条 schema v4 ExecutionResult 全部通过，`PL-0001` 报告与 Trace 接口返回 200。
+- 防复发规则：修改冻结哈希或持久化字段前，必须同时设计跨分支只读兼容验证；不得静默重写历史账本行，也不得在降级后假设旧数据不存在。
+- 当前状态：已解决。
