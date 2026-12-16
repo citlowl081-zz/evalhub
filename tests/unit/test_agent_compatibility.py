@@ -85,6 +85,35 @@ def test_agent_compatibility_accepts_explicit_white_box_capability() -> None:
     assert result["availableMetrics"][0]["name"] == "tool_selection"
 
 
+def test_customs_gateway_exposes_the_environment_snapshot_it_collects() -> None:
+    service, benchmark_id, target_id, _evaluator_id = _fixture()
+    evaluator = EvaluatorVersion(
+        name="task_completion",
+        applies_to={CaseType.AGENT},
+        required_fields={"execution.environmentSnapshot.state"},
+    )
+    service.repository.save_evaluator(evaluator)
+    target = service.repository.get_target(target_id)
+    service.repository.save_target(
+        target.model_copy(
+            update={
+                "adapter_name": "customs-gateway",
+                "adapter_config": {"agent_execution_mode": "SANDBOX"},
+                "capabilities": {Capability.TOOLS, Capability.TRACE},
+            }
+        )
+    )
+
+    result = service.agent_compatibility(
+        benchmark_version_id=benchmark_id,
+        target_version_id=target.id,
+        evaluator_version_ids=[evaluator.id],
+    )
+
+    assert result["incompatibleMetrics"] == []
+    assert result["availableMetrics"][0]["name"] == "task_completion"
+
+
 def test_agent_http_target_requires_explicit_isolated_execution_mode() -> None:
     service, benchmark_id, target_id, evaluator_id = _fixture()
     target = service.repository.get_target(target_id)

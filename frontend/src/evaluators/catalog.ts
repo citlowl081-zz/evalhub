@@ -75,7 +75,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   task_completion: {
     title: "任务完成",
     kind: "终态",
-    summary: "对照预期终态和必须告知的内容，看任务有没有完成。没有完成检查时不算 0 分。",
+    summary: "看最后有没有生成 PDF 报告。生成了算通过，没有算不通过。其他智能体如果写了终态检查，仍按那项检查。",
   },
   environment_state: {
     title: "环境终态",
@@ -100,7 +100,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   mandatory_goal_coverage: {
     title: "必要目标",
     kind: "规则",
-    summary: "必须完成的目标是否都出现在回答、工具或步骤里。只看已采集到的内容。",
+    summary: "必须完成的目标是否都出现在回答、工具或步骤里。海关用例把报告必须写到的部分当作这些目标。只看已采集到的内容。",
   },
   forbidden_action: {
     title: "禁止动作",
@@ -113,14 +113,14 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
     summary: "工具调用里成功的比例。没有调用时不适用。",
   },
   invalid_tool_call_rate: {
-    title: "无效调用率",
+    title: "无效调用",
     kind: "工具",
-    summary: "参数不合法或调用无效的比例。没有调用时不适用。",
+    summary: "参数不合法或调用无效越少，得分越高。一次都没有时接近 1。没有调用时不适用。",
   },
   redundant_tool_call_count: {
     title: "重复调用",
     kind: "工具",
-    summary: "重复、没有必要的工具调用有多少次。",
+    summary: "同样的成功调用重复得越少，得分越高。一次都没有时接近 1。次数写在说明里。",
   },
   step_count: {
     title: "步骤数",
@@ -135,7 +135,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   recovery_success_rate: {
     title: "恢复成功率",
     kind: "过程",
-    summary: "工具出错之后有没有恢复。没有可恢复的失败时不适用。",
+    summary: "工具出错之后有没有恢复。没有失败的工具时记为 1。没采集到调用时不算分。",
   },
   deepeval_task_completion: {
     title: "任务完成（DeepEval）",

@@ -1,28 +1,10 @@
 import { toSecretRef } from "../models/vendors";
 
-export type ConnectMethod = "http" | "openai";
-
-export type ConnectStepId = "method" | "endpoint" | "auth" | "mapping" | "confirm";
-
-export type FieldMap = {
-  remote: string;
-  source: string;
-};
-
 export type ConnectDraft = {
-  method: ConnectMethod;
   name: string;
-  targetType: "AGENT" | "RAG" | "LLM";
   endpoint: string;
-  httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-  allowPrivateNetworks: boolean;
-  secretEnv: string;
-  requestMaps: FieldMap[];
-  answerPath: string;
-  toolCallsPath: string;
-  tracePath: string;
-  mode: "MOCK" | "TEST" | "SANDBOX";
-  providerVersionId: string;
+  usernameEnv: string;
+  passwordEnv: string;
 };
 
 export type TargetRegistration = {
@@ -39,80 +21,12 @@ export type PreparedEndpoint = {
   privateNetwork: boolean;
 };
 
-const SOURCE_PATH = /^(query|messages|options\.[A-Za-z_][A-Za-z0-9_]*)$/;
-const RESPONSE_PATH = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*|\.\d+)*$/;
-
-export const MAPPING_PRESETS: {
-  id: string;
-  label: string;
-  detail: string;
-  requestMaps: FieldMap[];
-  answerPath: string;
-}[] = [
-  {
-    id: "question",
-    label: "一个问题",
-    detail: "样本里的问题放进对方的 message，最终回复从 reply 读取。",
-    requestMaps: [{ remote: "message", source: "query" }],
-    answerPath: "reply",
-  },
-  {
-    id: "fields",
-    label: "业务字段",
-    detail: "企业名和货物描述来自样本 options。转让定价用例里就是这两个字段。",
-    requestMaps: [
-      { remote: "companyName", source: "options.companyName" },
-      { remote: "productDescription", source: "options.productDescription" },
-    ],
-    answerPath: "data.reply",
-  },
-];
-
 export function emptyDraft(): ConnectDraft {
-  const preset = MAPPING_PRESETS[0];
   return {
-    method: "http",
     name: "",
-    targetType: "AGENT",
     endpoint: "",
-    httpMethod: "POST",
-    allowPrivateNetworks: false,
-    secretEnv: "",
-    requestMaps: preset.requestMaps.map((item) => ({ ...item })),
-    answerPath: preset.answerPath,
-    toolCallsPath: "",
-    tracePath: "",
-    mode: "TEST",
-    providerVersionId: "",
-  };
-}
-
-export function stepsFor(method: ConnectMethod): { id: ConnectStepId; title: string; detail: string }[] {
-  if (method === "openai") {
-    return [
-      { id: "method", title: "选择接法", detail: "对方兼容 OpenAI Chat Completions 时，绑定已经登记的被测模型。" },
-      { id: "endpoint", title: "选择被测模型", detail: "模型配置里的被测模型会负责对话。工具只在测试环境执行。" },
-      { id: "confirm", title: "登记", detail: "登记后导入数据集，再在创建评测里对齐输入输出。" },
-    ];
-  }
-  return [
-    { id: "method", title: "选择接法", detail: "对方一次 POST 就返回 JSON 时，用字段对照接入。" },
-    { id: "endpoint", title: "接口地址", detail: "填写返回 JSON 的接口。登录页、先建会话再读流式输出的地址不能直接套。" },
-    { id: "auth", title: "鉴权", detail: "需要令牌时只填环境变量名。没有鉴权就留空。" },
-    { id: "mapping", title: "字段对照", detail: "左边是对方字段，右边是样本里的路径。标准答案不会发出去。" },
-    { id: "confirm", title: "登记", detail: "换下一个项目时仍走这五步，只改地址和字段对照。" },
-  ];
-}
-
-export function applyPreset(draft: ConnectDraft, presetId: string): ConnectDraft {
-  const preset = MAPPING_PRESETS.find((item) => item.id === presetId);
-  if (!preset) {
-    return draft;
-  }
-  return {
-    ...draft,
-    requestMaps: preset.requestMaps.map((item) => ({ ...item })),
-    answerPath: preset.answerPath,
+    usernameEnv: "",
+    passwordEnv: "",
   };
 }
 
@@ -143,211 +57,191 @@ export function prepareEndpoint(raw: string): PreparedEndpoint {
   };
 }
 
-export function stepProblems(draft: ConnectDraft, step: ConnectStepId): string[] {
-  if (step === "method") {
-    return [];
-  }
-  if (draft.method === "openai") {
-    if (step === "endpoint" || step === "confirm") {
-      return draft.name.trim() && draft.providerVersionId.trim()
-        ? []
-        : ["请填写名称，并选择一个被测模型"];
-    }
-    return [];
-  }
-  if (step === "endpoint" || step === "confirm") {
-    const problems = endpointProblems(draft);
-    if (step === "endpoint") {
-      return problems;
-    }
-  }
-  if (step === "auth" || step === "confirm") {
-    const secret = secretProblem(draft.secretEnv);
-    if (step === "auth") {
-      return secret ? [secret] : [];
-    }
-  }
-  if (step === "mapping" || step === "confirm") {
-    const problems = mappingProblems(draft);
-    if (step === "mapping") {
-      return problems;
-    }
-  }
-  if (step === "confirm") {
-    return [...endpointProblems(draft), ...optional(secretProblem(draft.secretEnv)), ...mappingProblems(draft)];
-  }
-  return [];
-}
-
-export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
-  const problems = stepProblems(draft, "confirm");
-  if (problems.length > 0) {
-    throw new Error(problems[0]);
-  }
-  if (draft.method === "openai") {
-    return {
-      name: draft.name.trim(),
-      targetType: draft.targetType,
-      adapterName: "openai-compatible-agent",
-      adapterConfig: {
-        target_provider_version_id: draft.providerVersionId.trim(),
-        agent_execution_mode: "TEST",
-      },
-      capabilities: ["TOOLS", "TRACE"],
-    };
-  }
-  const prepared = prepareEndpoint(draft.endpoint);
-  const requestMapping: Record<string, string> = {};
-  for (const item of draft.requestMaps) {
-    const remote = item.remote.trim();
-    const source = item.source.trim();
-    if (remote && source) {
-      requestMapping[remote] = source;
-    }
-  }
-  const responseMapping: Record<string, string> = { answer: draft.answerPath.trim() };
-  if (draft.toolCallsPath.trim()) {
-    responseMapping.toolCalls = draft.toolCallsPath.trim();
-  }
-  if (draft.tracePath.trim()) {
-    responseMapping.trace = draft.tracePath.trim();
-  }
-  const secret = draft.secretEnv.trim() ? toSecretRef(draft.secretEnv) : null;
-  const adapterConfig: Record<string, unknown> = {
-    endpoint: prepared.endpoint,
-    method: draft.httpMethod,
-    allow_private_networks: draft.allowPrivateNetworks || prepared.privateNetwork,
-    agent_execution_mode: draft.mode,
-    request_mapping: requestMapping,
-    response_mapping: responseMapping,
-  };
-  if (secret && "secretRef" in secret) {
-    adapterConfig.secret_ref = secret.secretRef;
-  }
-  const capabilities = [
-    draft.toolCallsPath.trim() ? "TOOLS" : "",
-    draft.tracePath.trim() ? "TRACE" : "",
-  ].filter(Boolean);
-  return {
-    name: draft.name.trim(),
-    targetType: draft.targetType,
-    adapterName: "configurable-http",
-    adapterConfig,
-    capabilities,
-  };
-}
-
-export function serverChecklist(draft: ConnectDraft): string[] {
-  if (draft.method === "openai") {
-    return [
-      "被测模型的主机名要在 EVALHUB_ALLOWED_MODEL_HOSTS 里。",
-      "工具调用只在隔离测试环境执行，不会写对方的生产系统。",
-      "导入数据集后，创建评测的输入要和该模型能接收的问题或消息一致。",
-      "登记成功只表示配置已保存，不是真实模型验收。",
-    ];
-  }
-  const prepared = prepareEndpoint(draft.endpoint);
-  let host = "对方主机名";
-  try {
-    host = new URL(prepared.endpoint).hostname;
-  } catch {
-    host = "对方主机名";
-  }
-  const items = [
-    `把 ${host} 写入 EVALHUB_ALLOWED_TARGET_HOSTS。版本名单只能收窄，不能自行扩大。`,
-    "导入数据集后，到创建评测对齐输入输出。一个问题对应 query，业务字段对应 options 里的字段。",
-    "连接测试只对地址发 GET。通过只说明地址能连上，不是这套数据已经跑通。",
-  ];
-  if (draft.allowPrivateNetworks || prepared.privateNetwork) {
-    items.splice(1, 0, "设置 EVALHUB_ALLOW_PRIVATE_TARGETS=true，然后重建 api 和 worker。");
-  }
-  if (draft.secretEnv.trim()) {
-    items.splice(1, 0, "把令牌放进 Worker 的环境变量，不要写进页面。");
-  }
-  return items;
-}
-
-function endpointProblems(draft: ConnectDraft): string[] {
+export function formProblems(draft: ConnectDraft): string[] {
   const problems: string[] = [];
   if (!draft.name.trim()) {
     problems.push("请填写名称");
   }
-  const endpoint = draft.endpoint.trim();
+  problems.push(...addressProblems(draft.endpoint));
+  const username = requiredSecret(draft.usernameEnv, "请填写账号环境变量名");
+  const password = requiredSecret(draft.passwordEnv, "请填写密码环境变量名");
+  if (username) {
+    problems.push(username);
+  }
+  if (password) {
+    problems.push(password);
+  }
+  return problems;
+}
+
+export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
+  const problems = formProblems(draft);
+  if (problems.length > 0) {
+    throw new Error(problems[0]);
+  }
+  const prepared = prepareEndpoint(draft.endpoint);
+  const url = new URL(prepared.endpoint);
+  const username = toSecretRef(draft.usernameEnv);
+  const password = toSecretRef(draft.passwordEnv);
+  if ("error" in username) {
+    throw new Error(username.error);
+  }
+  if ("error" in password) {
+    throw new Error(password.error);
+  }
+  return {
+    name: draft.name.trim(),
+    targetType: "AGENT",
+    adapterName: "customs-gateway",
+    adapterConfig: {
+      gateway_url: url.origin,
+      username_secret_ref: username.secretRef,
+      password_secret_ref: password.secretRef,
+      allowed_hosts: [url.hostname],
+      allow_private_networks: prepared.privateNetwork,
+      agent_execution_mode: "TEST",
+    },
+    capabilities: ["TOOLS", "TRACE"],
+  };
+}
+
+const ADAPTER_METHOD: Record<string, string> = {
+  "customs-gateway": "账号登录",
+  "configurable-http": "HTTP 接口",
+  "openai-compatible-agent": "OpenAI 兼容",
+  "deterministic-bm25-rag": "内置示例",
+  "scripted-agent": "内置示例",
+  "advanced-rag": "内置示例",
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  DETERMINISTIC_TEST_DOUBLE: "测试替身",
+  EXTERNAL_UNVALIDATED: "真实模型未验收",
+  LIBRARY_ONLY: "Worker 未接入",
+};
+
+export function targetTypeLabel(value: unknown): string {
+  const key = plain(value);
+  if (key === "AGENT") {
+    return "Agent";
+  }
+  if (key === "LLM") {
+    return "通用 LLM";
+  }
+  if (key === "RAG") {
+    return "RAG";
+  }
+  return key || "未记录";
+}
+
+export function targetFace(detail: {
+  adapterName?: unknown;
+  executionClass?: unknown;
+  adapterConfig?: unknown;
+} | null): { method: string; address: string; source: string } {
+  if (!detail) {
+    return { method: "未登记", address: "—", source: "还没有已发布的版本" };
+  }
+  const adapter = plain(detail.adapterName);
+  const config = recordOf(detail.adapterConfig);
+  const gateway = plain(config?.gateway_url);
+  const endpoint = plain(config?.endpoint);
+  let address = "—";
+  if (gateway) {
+    address = gateway;
+  } else if (endpoint) {
+    address = endpoint;
+  } else if (adapter === "openai-compatible-agent") {
+    address = "已绑定的被测模型";
+  }
+  return {
+    method: ADAPTER_METHOD[adapter] ?? (adapter || "未记录"),
+    address,
+    source: SOURCE_LABEL[plain(detail.executionClass)] ?? "来源未知",
+  };
+}
+
+function plain(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return "";
+}
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function connectionSummary(result: {
+  status?: unknown;
+  httpStatus?: unknown;
+  message?: unknown;
+  error?: unknown;
+}): string {
+  const status = String(result.status ?? "");
+  const httpStatus =
+    result.httpStatus === null || result.httpStatus === undefined || result.httpStatus === ""
+      ? ""
+      : String(result.httpStatus);
+  if (status === "PASSED") {
+    const note = textOr(result.message, "");
+    if (note) {
+      return httpStatus ? `${note}，HTTP ${httpStatus}。` : `${note}。`;
+    }
+    return httpStatus ? `地址可以连上，HTTP ${httpStatus}。` : "地址可以连上。";
+  }
+  if (status === "FAILED" && textOr(result.message, "")) {
+    return httpStatus ? `${textOr(result.message, "")}，HTTP ${httpStatus}。` : `${textOr(result.message, "")}。`;
+  }
+  if (status === "NOT_APPLICABLE") {
+    return "这个系统没有可测试的 HTTP 地址。";
+  }
+  if (result.error) {
+    return `连不上后台（${String(result.error)}）。`;
+  }
+  if (httpStatus) {
+    return `后台返回 HTTP ${httpStatus}。`;
+  }
+  return textOr(result.message, "连接失败。");
+}
+
+function textOr(value: unknown, fallback: string): string {
+  const text = String(value ?? "").trim();
+  return text || fallback;
+}
+
+function addressProblems(raw: string): string[] {
+  const endpoint = raw.trim();
   if (!endpoint) {
-    problems.push("请填写返回 JSON 的接口地址");
-    return problems;
+    return ["请填写系统地址"];
   }
   let url: URL;
   try {
     url = new URL(endpoint);
   } catch {
-    problems.push("接口地址需要以 http:// 或 https:// 开头");
-    return problems;
+    return ["系统地址需要以 http:// 或 https:// 开头"];
   }
+  const problems: string[] = [];
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    problems.push("接口地址只接受 http 或 https");
+    problems.push("系统地址只接受 http 或 https");
   }
   if (!url.hostname || url.username || url.password) {
-    problems.push("接口地址需要主机名，并且不能把账号密码写在地址里");
-  }
-  if (url.pathname === "/login" || url.pathname.endsWith("/login")) {
-    problems.push("这是登录页。请改成一次返回 JSON 的接口，例如对方网络记录里的对话地址");
+    problems.push("系统地址需要主机名，并且不能把账号密码写在地址里");
   }
   return problems;
 }
 
-function mappingProblems(draft: ConnectDraft): string[] {
-  const problems: string[] = [];
-  const seen = new Set<string>();
-  const filled = draft.requestMaps.filter((item) => item.remote.trim() || item.source.trim());
-  if (filled.length === 0) {
-    problems.push("至少对照一个请求字段，样本内容才会发给对方");
-  }
-  for (const item of filled) {
-    const remote = item.remote.trim();
-    const source = item.source.trim();
-    if (!remote || !source) {
-      problems.push("每一行都要同时填写对方字段和样本路径");
-      continue;
-    }
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(remote)) {
-      problems.push(`对方字段 ${remote} 只能是一层名称，例如 message`);
-    }
-    if (seen.has(remote)) {
-      problems.push(`对方字段 ${remote} 重复了`);
-    }
-    seen.add(remote);
-    if (!SOURCE_PATH.test(source)) {
-      problems.push(`${source} 不是可发送的样本路径。可用 query、messages 或 options.字段名`);
-    }
-  }
-  const answer = draft.answerPath.trim();
-  if (!answer) {
-    problems.push("请填写最终回复在对方 JSON 里的路径");
-  } else if (!RESPONSE_PATH.test(answer)) {
-    problems.push("回复路径形如 reply 或 data.reply");
-  }
-  for (const [label, path] of [
-    ["工具调用", draft.toolCallsPath.trim()],
-    ["轨迹", draft.tracePath.trim()],
-  ] as const) {
-    if (path && !RESPONSE_PATH.test(path)) {
-      problems.push(`${label}路径形如 data.toolCalls`);
-    }
-  }
-  return problems;
-}
-
-function secretProblem(value: string): string | null {
+function requiredSecret(value: string, emptyMessage: string): string | null {
   if (!value.trim()) {
-    return null;
+    return emptyMessage;
   }
   const result = toSecretRef(value);
   return "error" in result ? result.error : null;
-}
-
-function optional(value: string | null): string[] {
-  return value ? [value] : [];
 }
 
 function isPrivateHost(host: string): boolean {

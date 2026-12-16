@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Collapse, Form, Input, InputNumber, Segmented, Select } from "antd";
+import { Alert, Button, Checkbox, Collapse, Form, Input, InputNumber, Segmented, Select } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
@@ -17,6 +17,7 @@ import {
   type AgentOutputShape,
 } from "../flows/agentContract";
 import { EVALUATION_FLOWS, writeTaskFlowId } from "../flows/evaluationFlows";
+import { groupMetricChoices, metricChoices } from "../flows/metricChoice";
 import {
   EVAL_MODULES,
   arrayOfIds,
@@ -26,6 +27,8 @@ import {
   type EvalModule,
 } from "../flows/runModules";
 import { errorPresentation, idempotencyKey, text } from "../lib/display";
+import { toast } from "../lib/toast";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 type RunFormValues = {
@@ -47,27 +50,32 @@ export function RunCreateRedirect() {
 
 export function RunCreateForm({
   initialDatasetId = "",
+  initialModule = "AGENT",
   onCreated,
   onCancel,
 }: {
   initialDatasetId?: string;
+  initialModule?: EvalModule;
   onCreated: (runId: string) => void;
   onCancel: () => void;
 }) {
   const { session } = useSession();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const keyRef = useRef(idempotencyKey());
   const [form] = Form.useForm<RunFormValues>();
-  const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const [evalModule, setEvalModule] = useState<EvalModule>("AGENT");
+  const [evalModule, setEvalModule] = useState<EvalModule>(platform ?? initialModule);
   const [inputShape, setInputShape] = useState<AgentInputShape>("fields");
   const [outputShape, setOutputShape] = useState<AgentOutputShape>("fields");
   const [demoFlowId, setDemoFlowId] = useState("");
   const [datasetId, setDatasetId] = useState(initialDatasetId);
+  const [metricIds, setMetricIds] = useState<string[]>([]);
+  const [metricsTouched, setMetricsTouched] = useState(false);
   const benchmarkVersionId = Form.useWatch("benchmarkVersionId", form);
+  const targetVersionId = Form.useWatch("targetVersionId", form);
   const pickedDatasetVersionId = Form.useWatch("datasetVersionId", form);
   const demoFlow = EVALUATION_FLOWS.find((item) => item.id === demoFlowId);
 
@@ -100,6 +108,11 @@ export function RunCreateForm({
     enabled: Boolean(benchmarkVersionId),
     queryFn: ({ signal }) => api.getBenchmarkVersion(token, projectId, benchmarkVersionId ?? "", signal),
   });
+  const targetVersion = useQuery({
+    queryKey: ["target-version", projectId, targetVersionId],
+    enabled: Boolean(targetVersionId),
+    queryFn: ({ signal }) => api.getTargetVersion(token, projectId, targetVersionId ?? "", signal),
+  });
   const datasetVersionId = benchmarkVersionId
     ? text(benchmarkVersion.data?.datasetVersionId)
     : (pickedDatasetVersionId ?? "");
@@ -121,15 +134,45 @@ export function RunCreateForm({
     evalModule,
   );
   const dataset = (datasets.data?.data ?? []).find((row) => text(row.id) === datasetId);
-  const lane = datasetLane(text(dataset?.kind));
+  const caseLane = samples.map((item) => datasetLane(item.caseType)).find((item) => item) ?? null;
+  const lane = datasetLane(text(dataset?.kind)) ?? caseLane;
   const scoringModel = (providers.data ?? []).find(
     (row) => text(row.purpose) === "JUDGE" && text(row.caseType) === lane && row.active === true,
   );
   const scoringStandard = (standards.data ?? []).find((row) => text(row.caseType) === lane);
+  const adapterConfig = targetVersion.data?.adapterConfig;
+  const choices = useMemo(
+    () =>
+      metricChoices({
+        lane,
+        metrics: (evaluators.data ?? []).map(metricOffer),
+        capabilities: Array.isArray(targetVersion.data?.capabilities)
+          ? targetVersion.data.capabilities.map(String)
+          : [],
+        adapterName: text(targetVersion.data?.adapterName),
+        adapterConfig:
+          adapterConfig !== null && typeof adapterConfig === "object"
+            ? (adapterConfig as Record<string, unknown>)
+            : null,
+        hasJudge: Boolean(scoringModel && scoringStandard),
+      }),
+    [adapterConfig, evaluators.data, lane, scoringModel, scoringStandard, targetVersion.data],
+  );
+  const defaultMetricKey = choices
+    .filter((item) => item.defaultOn)
+    .map((item) => item.id)
+    .join(",");
+  useEffect(() => {
+    setMetricsTouched(false);
+  }, [datasetId, targetVersionId]);
+  useEffect(() => {
+    if (!metricsTouched) {
+      setMetricIds(defaultMetricKey ? defaultMetricKey.split(",") : []);
+    }
+  }, [defaultMetricKey, metricsTouched]);
 
   async function submit(values: RunFormValues) {
     setBusy(true);
-    setError(null);
     const common = {
       name: values.name,
       targetVersionId: values.targetVersionId,
@@ -144,13 +187,34 @@ export function RunCreateForm({
     try {
       if (!values.benchmarkVersionId) {
         if (!values.datasetVersionId) {
-          setError("请选择数据集");
+          toast("请选择数据集", "bad");
           return;
         }
+        const datasetMode = evalModule === "RAG" ? values.ragMode || null : null;
+        if (evalModule === "RAG" && !datasetMode) {
+          toast("RAG 要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
+          return;
+        }
+        if (values.targetVersionId && targetVersion.isLoading) {
+          toast("被测系统还在加载", "bad");
+          return;
+        }
+        if (lane && evaluators.isLoading) {
+          toast("指标还在加载", "bad");
+          return;
+        }
+        const enabled = new Set(choices.filter((item) => item.enabled).map((item) => item.id));
         const created = await api.createRun(
           token,
           projectId,
-          { ...common, datasetVersionId: values.datasetVersionId },
+          {
+            ...common,
+            datasetVersionId: values.datasetVersionId,
+            ...(lane ? { evaluatorVersionIds: metricIds.filter((id) => enabled.has(id)) } : {}),
+            ...(datasetMode
+              ? { ragMode: datasetMode, experimentAllowedChanges: ["target_version_id", "rag_mode"] }
+              : {}),
+          },
           keyRef.current,
         );
         onCreated(text(created.id));
@@ -158,17 +222,17 @@ export function RunCreateForm({
       }
       const problems = contractBlockers(contract, samples);
       if (problems.length > 0) {
-        setError(problems[0]);
+        toast(problems[0], "bad");
         return;
       }
       const ragMode = evalModule === "RAG" ? values.ragMode || text(benchmarkVersion.data?.ragMode) || null : null;
       if (evalModule === "RAG" && !ragMode) {
-        setError("RAG 模块要选择评测方式：只评检索、只评生成，或检索加生成。");
+        toast("RAG 模块要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
         return;
       }
       if (modulePlan.selected.length === 0) {
         const present = modulePlan.skipped.map((item) => item.name).join("、") || "无";
-        setError(`这份基准没有适用于${moduleLabel(evalModule)}的指标。基准里现有指标是：${present}。`);
+        toast(`这份基准没有适用于${moduleLabel(evalModule)}的指标。基准里现有指标是：${present}。`, "bad");
         return;
       }
       const evaluatorVersionIds = modulePlan.selected.map((item) => item.id);
@@ -180,8 +244,12 @@ export function RunCreateForm({
       });
       if (Array.isArray(compatibility.incompatibleMetrics) && compatibility.incompatibleMetrics.length > 0) {
         setPreview(compatibility);
-        setError(incompatibilityText(compatibility.incompatibleMetrics, compatibility.targetCapabilities));
+        toast(incompatibilityText(compatibility.incompatibleMetrics, compatibility.targetCapabilities), "bad");
         return;
+      }
+      const allowedChanges = new Set(values.experimentAllowedChanges ?? ["target_version_id"]);
+      if (ragMode) {
+        allowedChanges.add("rag_mode");
       }
       const created = await api.createRun(
         token,
@@ -191,13 +259,13 @@ export function RunCreateForm({
           benchmarkVersionId: values.benchmarkVersionId,
           evaluatorVersionIds,
           ragMode,
-          experimentAllowedChanges: values.experimentAllowedChanges,
+          experimentAllowedChanges: [...allowedChanges],
         },
         keyRef.current,
       );
       onCreated(text(created.id));
     } catch (caught) {
-      setError(errorPresentation(caught).detail);
+      toast(errorPresentation(caught).detail, "bad");
     } finally {
       setBusy(false);
     }
@@ -206,7 +274,7 @@ export function RunCreateForm({
   return (
     <div className="run-create">
       <p className="muted">选一份数据集和一个被测系统就能开始。参考答案只留在评测侧，不会发给被测系统。</p>
-      {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
+      {platform ? <p className="muted">这个项目只做{platformLabel(platform)}测评。</p> : null}
       <Form form={form} layout="vertical" onFinish={submit} requiredMark={false}>
         <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
           <Input placeholder="例如 海关智能体 第一轮" />
@@ -216,7 +284,7 @@ export function RunCreateForm({
           label="数据集"
           versionName="datasetVersionId"
           kind="datasets"
-          parents={datasets.data?.data ?? []}
+          parents={(datasets.data?.data ?? []).filter((row) => !platform || datasetLane(text(row.kind)) === platform)}
           parentId={datasetId}
           onParentChange={setDatasetId}
           required={!benchmarkVersionId}
@@ -244,9 +312,49 @@ export function RunCreateForm({
           lane={lane}
           model={scoringModel}
           standard={scoringStandard}
+          metricsReady={Boolean(targetVersionId) && targetVersion.isSuccess}
         />
+        {!benchmarkVersionId && lane && targetVersion.isSuccess ? (
+          <MetricPicker
+            choices={choices}
+            selected={metricIds}
+            onChange={(ids) => {
+              setMetricsTouched(true);
+              setMetricIds(ids);
+            }}
+          />
+        ) : null}
+        {!benchmarkVersionId && lane && !targetVersion.isSuccess ? (
+          <p className="muted">选好被测系统后，再勾选这次要算的指标。比较重要的几项会默认勾上。</p>
+        ) : null}
         {pickedDatasetVersionId && !benchmarkVersionId && cases.isSuccess ? (
           <p className="muted">会发给被测系统的字段：{sentInputSummary(samples).join("、") || "没有可发送的输入"}</p>
+        ) : null}
+        {evalModule === "RAG" ? (
+          <>
+            <Form.Item name="ragMode" label="RAG 评测方式" rules={[{ required: true, message: "请选择评测方式" }]}>
+              <Select
+                placeholder="选择只评检索、只评生成，或检索加生成"
+                options={[
+                  { value: "RETRIEVAL_ONLY", label: "只评检索" },
+                  { value: "GENERATION_ONLY", label: "只评生成" },
+                  { value: "END_TO_END", label: "检索加生成" },
+                ]}
+              />
+            </Form.Item>
+            <p className="muted">没有自己的测试集时，可以载入仓库里的未审核候选集。它配的是确定性检索替身，不是公司黄金集。</p>
+            <Button
+              onClick={async () => {
+                try {
+                  setPreview(await api.bootstrap(token, projectId, "rag"));
+                } catch (caught) {
+                  toast(errorPresentation(caught).detail, "bad");
+                }
+              }}
+            >
+              载入 RAG 未审核候选集
+            </Button>
+          </>
         ) : null}
         <Collapse
           ghost
@@ -270,29 +378,23 @@ export function RunCreateForm({
                   <p className="muted">选了 Benchmark 就按它的数据集和指标跑，上面的数据集不再使用。</p>
                   {benchmarkVersionId ? (
                     <>
-                      <Form.Item label="评测模块">
-                        <Segmented
-                          block
-                          value={evalModule}
-                          options={EVAL_MODULES.map((item) => ({ value: item.value, label: item.label }))}
-                          onChange={(value) => setEvalModule(value as EvalModule)}
-                        />
+                      {platform ? (
                         <p className="muted">
                           本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这份基准里还没有该模块的指标"}
                         </p>
-                      </Form.Item>
-                      {evalModule === "RAG" ? (
-                        <Form.Item name="ragMode" label="RAG 评测方式">
-                          <Select
-                            placeholder="选择只评检索、只评生成，或检索加生成"
-                            options={[
-                              { value: "RETRIEVAL_ONLY", label: "只评检索" },
-                              { value: "GENERATION_ONLY", label: "只评生成" },
-                              { value: "END_TO_END", label: "检索加生成" },
-                            ]}
+                      ) : (
+                        <Form.Item label="评测模块">
+                          <Segmented
+                            block
+                            value={evalModule}
+                            options={EVAL_MODULES.map((item) => ({ value: item.value, label: item.label }))}
+                            onChange={(value) => setEvalModule(value as EvalModule)}
                           />
+                          <p className="muted">
+                            本次使用：{modulePlan.selected.map((item) => item.name).join("、") || "这份基准里还没有该模块的指标"}
+                          </p>
                         </Form.Item>
-                      ) : null}
+                      )}
                       <section className="contract-board">
                         <h2>智能体接口</h2>
                         <div className="contract-grid">
@@ -335,6 +437,7 @@ export function RunCreateForm({
                       </Form.Item>
                     </>
                   ) : null}
+                  {platform === "RAG" || platform === "LLM" ? null : (
                   <Form.Item label="没有真实轨迹时的示例">
                     <Select
                       value={demoFlowId}
@@ -350,13 +453,20 @@ export function RunCreateForm({
                       ]}
                     />
                   </Form.Item>
+                  )}
                   <Form.Item name="maxConcurrency" label="最大并发" initialValue={2}>
                     <InputNumber min={1} max={8} />
                   </Form.Item>
                   <Form.Item name="timeoutSeconds" label="单次超时（秒）" initialValue={300}>
                     <InputNumber min={1} max={600} />
                   </Form.Item>
-                  <BootstrapActions token={token} projectId={projectId} onError={setError} onNotice={setPreview} />
+                  <BootstrapActions
+                    token={token}
+                    projectId={projectId}
+                    platform={platform}
+                    onError={(value) => toast(value, "bad")}
+                    onNotice={setPreview}
+                  />
                 </>
               ),
             },
@@ -377,11 +487,13 @@ function ScoringNote({
   lane,
   model,
   standard,
+  metricsReady,
 }: {
   benchmark: boolean;
   lane: string | null;
   model: JsonRecord | undefined;
   standard: JsonRecord | undefined;
+  metricsReady: boolean;
 }) {
   if (benchmark) {
     return <Alert type="info" showIcon style={{ marginBottom: 16 }} message="按 Benchmark 的指标打分；项目里有使用中的打分模型时也会一起打分。" />;
@@ -409,9 +521,70 @@ function ScoringNote({
       type="success"
       showIcon
       style={{ marginBottom: 16 }}
-      message={`跑完自动用 ${text(model.name) || text(model.modelId)} 打分，提示词「${text(standard.name)}」。分数在详情页「打分」里看。`}
+      message={
+        metricsReady
+          ? `提示词评分使用 ${text(model.name) || text(model.modelId)}，标准「${text(standard.name)}」。比较重要的指标已经勾上，可以再改。`
+          : `提示词评分会使用 ${text(model.name) || text(model.modelId)}，标准「${text(standard.name)}」。`
+      }
     />
   );
+}
+
+function MetricPicker({
+  choices,
+  selected,
+  onChange,
+}: {
+  choices: ReturnType<typeof metricChoices>;
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const groups = groupMetricChoices(choices);
+  return (
+    <section className="metric-picker">
+      <h2>这次计算的指标</h2>
+      <p className="muted">
+        默认勾上现在会自动算的几项。其余能选的可以加上；灰掉的是这个被测系统给不出结果，或者还缺打分模型、向量模型。
+      </p>
+      {groups.map((group) => (
+        <div key={group.kind} className="metric-choice-group">
+          <h3>{group.kind}</h3>
+          <div className="metric-choice-grid">
+            {group.rows.map((row) => (
+              <div key={row.id} className={row.enabled ? "metric-choice" : "metric-choice is-disabled"}>
+                <Checkbox
+                  checked={row.enabled && selected.includes(row.id)}
+                  disabled={!row.enabled}
+                  onChange={(event) =>
+                    onChange(
+                      event.target.checked
+                        ? [...selected, row.id]
+                        : selected.filter((id) => id !== row.id),
+                    )
+                  }
+                />
+                <span>
+                  <strong>{row.title}</strong>
+                  <span className="muted">{row.reason ?? row.summary}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function metricOffer(item: JsonRecord) {
+  const config = item.config;
+  return {
+    id: text(item.id),
+    name: text(item.name),
+    appliesTo: Array.isArray(item.appliesTo) ? item.appliesTo.map(String) : [],
+    requiredFields: Array.isArray(item.requiredFields) ? item.requiredFields.map(String) : [],
+    config: config !== null && typeof config === "object" ? (config as Record<string, unknown>) : null,
+  };
 }
 
 function moduleLabel(module: EvalModule): string {
@@ -497,30 +670,37 @@ function VersionPicker({
 function BootstrapActions({
   token,
   projectId,
+  platform,
   onError,
   onNotice,
 }: {
   token: string;
   projectId: string;
+  platform: ReturnType<typeof projectPlatform>;
   onError: (value: string) => void;
   onNotice: (value: unknown) => void;
 }) {
+  if (platform === "RAG" || platform === "LLM") {
+    return null;
+  }
   return (
     <div style={{ marginTop: 16 }}>
-      <p className="muted">候选集按钮会导入仓库中的未审核样本，并登记确定性测试替身。它不会把这些样本标成公司黄金集。</p>
+      <p className="muted">候选集会导入仓库中的未审核样本，并登记确定性测试替身。它不会把这些样本标成公司黄金集。</p>
+      {platform ? null : (
+        <Button
+          onClick={async () => {
+            try {
+              onNotice(await api.bootstrap(token, projectId, "rag"));
+            } catch (caught) {
+              onError(errorPresentation(caught).detail);
+            }
+          }}
+        >
+          载入 RAG 未审核候选集
+        </Button>
+      )}
       <Button
-        onClick={async () => {
-          try {
-            onNotice(await api.bootstrap(token, projectId, "rag"));
-          } catch (caught) {
-            onError(errorPresentation(caught).detail);
-          }
-        }}
-      >
-        载入 RAG 未审核候选集
-      </Button>
-      <Button
-        style={{ marginLeft: 8 }}
+        style={{ marginLeft: platform ? 0 : 8 }}
         onClick={async () => {
           try {
             onNotice(await api.bootstrap(token, projectId, "agent"));

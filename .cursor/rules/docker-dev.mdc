@@ -1,0 +1,13 @@
+---
+description: 页面改动不重建镜像，构建缓存不得再撑满磁盘
+alwaysApply: true
+---
+
+# Docker 与前端开发
+
+- 只改 `frontend/` 时，在 `frontend` 里运行 `npm run dev`，用 `http://127.0.0.1:5173`。接口走已有的 `127.0.0.1:58000`。
+- 本机 `compose.override.yaml` 把 `frontend/dist` 挂进 web 容器。要更新 `http://127.0.0.1:58080` 时，在 `frontend` 里运行 `npm run build`，然后 `docker compose up -d --no-build --no-deps web`。不要 `docker compose build web`。
+- 本机 `compose.override.yaml` 也把 `./src` 只读挂进 api 和 worker（镜像里 evalhub 是从 `/app/src` 的可编辑安装）。只改 `src/evalhub` 时运行 `docker compose up -d --no-build --no-deps api` 或 `docker compose restart api`，不重建。评分逻辑改了要 `docker compose restart worker`，Celery 不会自动加载。
+- 只有根 `Dockerfile`、`uv.lock`、`frontend/package-lock.json` 或 `frontend/Dockerfile` 变了，才重建对应服务。根 `Dockerfile` 先 `COPY src` 再装依赖，重建会重新下载全部 Python 依赖。重建时设置 `COMPOSE_BAKE=false`，一次只重建变了的服务。
+- 禁止 `docker system prune -a`、`docker volume prune` 和删除 `evalhub_postgres` / `evalhub_redis`。可以 `docker builder prune -af`。
+- 构建缓存上限在 `%USERPROFILE%\.docker\daemon.json` 的 `builder.gc.defaultKeepStorage`（8GB）。不要删掉 `registry-mirrors`。

@@ -435,6 +435,20 @@ def list_targets(
     return repository.list_targets()
 
 
+@router.delete("/projects/{project_id}/targets/{target_id}", status_code=204)
+def delete_target(
+    target_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_target(target_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "引用" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="target not found") from exc
+
+
 @router.post("/projects/{project_id}/model-providers")
 def create_model_provider(
     payload: ModelProviderCreateRequest,
@@ -1020,6 +1034,20 @@ def get_run_progress(
     return _not_found(service.run_progress, run_id, "run")
 
 
+@router.delete("/projects/{project_id}/runs/{run_id}", status_code=204)
+def delete_run(
+    run_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_run(run_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "进行" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="run not found") from exc
+
+
 @router.post("/projects/{project_id}/runs/{run_id}/cancel")
 def cancel_run(
     run_id: str,
@@ -1075,9 +1103,17 @@ def list_trace_records(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     query: str | None = Query(default=None, alias="q", max_length=200),
+    group_by: str | None = Query(default=None, alias="groupBy", pattern="^run$"),
+    hide_legacy: bool = Query(default=False, alias="hideLegacy"),
     service: EvalHubService = Depends(get_service),
 ) -> dict:
-    return service.list_trace_records(page=page, page_size=page_size, query=query)
+    return service.list_trace_records(
+        page=page,
+        page_size=page_size,
+        query=query,
+        group_by=group_by,
+        hide_legacy=hide_legacy,
+    )
 
 
 @router.get("/projects/{project_id}/traces/{trace_id}")
@@ -1195,6 +1231,19 @@ def list_judge_scores(
         return {"data": sanitize_value(service.judge_scores(run_id))}
     except RepositoryError as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc
+
+
+@router.post("/projects/{project_id}/runs/{run_id}/analysis")
+async def analyze_run(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(await service.analyze_run(run_id))
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/report")

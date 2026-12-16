@@ -905,6 +905,22 @@ def test_a_run_can_start_from_a_dataset_without_a_benchmark(
     ).json()["spec"]
     assert len(spec["judgeConfigVersionIds"]) == 1
     assert spec["benchmarkVersionId"] == benchmarks[0]["spec"]["benchmarkVersionId"]
+    evaluators = {
+        item["id"]: item["name"]
+        for item in client.get(
+            f"/api/v1/projects/{project_id}/evaluators",
+            headers=headers,
+        ).json()
+    }
+    assert {
+        evaluators[item] for item in spec["evaluatorVersionIds"]
+    } >= {
+        "rubric_judge",
+        "tool_execution_success_rate",
+        "invalid_tool_call_rate",
+        "redundant_tool_call_count",
+        "recovery_success_rate",
+    }
     board = client.get(
         f"/api/v1/projects/{project_id}/runs/board",
         headers=headers,
@@ -1019,3 +1035,79 @@ def test_scoring_models_can_be_selected_and_standards_stay_separate(
         headers=headers,
     )
     assert deleted.status_code == 204, deleted.text
+
+
+@pytest.mark.postgres
+def test_agent_demo_bootstrap_creates_frozen_matching_assets(client: TestClient) -> None:
+    project_id, token = create_project(client)
+    headers = auth_headers(token)
+
+    response = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "agent_demo"},
+    )
+
+    assert response.status_code == 200, response.text
+    bootstrap = response.json()
+    assert bootstrap["kind"] == "agent_demo"
+    assert bootstrap["reviewStatus"] == "DEMO"
+    assert bootstrap["executionClass"] == "DETERMINISTIC_TEST_DOUBLE"
+    assert bootstrap["workerExecutable"] is True
+    assert bootstrap["caseCount"] == 6
+    assert bootstrap["trialsPerCase"] == 1
+    assert "not a company golden set" in bootstrap["note"]
+
+    evaluation_view = client.get(
+        f"/api/v1/projects/{project_id}/dataset-versions/{bootstrap['datasetVersionId']}/evaluation-view",
+        headers=headers,
+    )
+    assert evaluation_view.status_code == 200, evaluation_view.text
+    cases = evaluation_view.json()["cases"]
+    assert len(cases) == 6
+    assert {case["caseKey"] for case in cases} == {
+        "normal-completion",
+        "argument-error",
+        "permission-violation",
+        "tool-recovery",
+        "alternate-path",
+        "false-success",
+    }
+    assert all(case["metadata"]["reviewStatus"] == "DEMO" for case in cases)
+    assert all(case["metadata"]["executionClass"] == "DETERMINISTIC_TEST_DOUBLE" for case in cases)
+
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        headers={**headers, "Idempotency-Key": "agent-demo-golden-path"},
+        json={
+            "name": "agent-demo-golden-path",
+            "benchmarkVersionId": bootstrap["benchmarkVersionId"],
+            "targetVersionId": bootstrap["targetVersionId"],
+            "maxConcurrency": 2,
+            "timeoutSeconds": 30,
+            "maxAttempts": 1,
+            "evaluatorMaxAttempts": 1,
+            "seed": 42,
+        },
+    )
+    assert run.status_code == 202, run.text
+    assert run.json()["totalTrials"] == 6
+
+    second = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "agent_demo"},
+    )
+    assert second.status_code == 200, second.text
+    second_bootstrap = second.json()
+    assert second_bootstrap["datasetVersionId"] != bootstrap["datasetVersionId"]
+    assert second_bootstrap["targetVersionId"] != bootstrap["targetVersionId"]
+    assert second_bootstrap["benchmarkVersionId"] != bootstrap["benchmarkVersionId"]
+    assert second_bootstrap["caseCount"] == 6
+
+    unknown = client.post(
+        f"/api/v1/projects/{project_id}/workspace/bootstrap",
+        headers=headers,
+        json={"kind": "unknown"},
+    )
+    assert unknown.status_code == 422

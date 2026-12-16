@@ -356,3 +356,51 @@
 - 回归测试：`test_workspace_queries_keep_hidden_context_and_real_pagination`。
 - 防复发规则：一个列表响应只能有一处分页，并返回 total。
 - 当前状态：已解决。
+
+## LL-031 Judge 只看到截断的报告和无用的附件编码
+
+- 发生阶段：Phase 4 海关 Target 联调。
+- 问题描述：海关报告约 30 万字，适配器只存前 2 万字，Judge 一直只评了约 6.6% 的报告；同时 `{input}` 带着 7 万多字符的审计报告 PDF base64。把完整数据放进 `output` 后，Judge 提示词达到 1.4 MB，返回 HTTP 400，Trial 变成 INCOMPLETE。
+- 触发条件：Target 返回大报告或用例带附件，且使用通用 `rubric_judge`。
+- 根本原因：适配器用字符数截断代替内容处理；报告 93% 是内联样式 HTML；Judge 把整个 `target_input` 和 `output` 原样序列化。
+- 修复措施：`output.report` 存去样式后的完整正文（约 2.2 万字）；原始报告和结构化结果放业务终态；Judge 省略 `contentBase64`，提示词超过预算时按 `##` 章节分段评分并按字数加权汇总，任一段失败即 JUDGE_ERROR。Judge 输入从 62,924 token 降到 16,214 token，且覆盖完整报告。
+- 涉及文件：`src/evalhub/adapters/customs.py`、`src/evalhub/evaluators/judge_backed.py`。
+- 回归测试：`tests/unit/test_rubric_judge_report.py`、`test_intake_cases_submit_the_form_and_start_the_analysis`。
+- 防复发规则：不要按字符数截断要评测的内容；先确认 Judge 实际收到的提示词大小和内容。
+- 当前状态：已解决。
+
+## LL-032 页面改动反复构建镜像，把 Docker 虚拟磁盘撑满
+
+- 发生阶段：Phase 4 工作台联调。
+- 问题描述：每次改页面都 `docker compose up --build web`。BuildKit 留下约 1.25GB 的依赖层，缓存堆到几十 GB。`docker_data.vhdx` 只增不减，并且当时不是稀疏文件，引擎在构建时内存不足后停止，工作台打不开。
+- 触发条件：为了看前端改动而重建 web 镜像。
+- 根本原因：镜像构建把 `npm ci` 和 `vite build` 放进 BuildKit；虚拟磁盘的高水位不会随缓存删除下降。
+- 修复措施：页面用宿主机 `npm run build`，`compose.override.yaml` 把 `frontend/dist` 只读挂进 web。构建缓存已清空，虚拟磁盘压缩后约 16.7GB。本机 `daemon.json` 把 BuildKit 保留量限在 8GB。
+- 涉及文件：`AGENTS.md`、`.cursor/rules/docker-dev.mdc`、本机 `compose.override.yaml`（不入库）。
+- 回归测试：无自动化测试。核对 `docker system df` 的 Build Cache 为 0，且 `58080` 返回宿主机包名。
+- 防复发规则：改 `frontend/` 不重建镜像。只有 Python、Dockerfile 或锁文件变了才重建对应服务，并设置 `COMPOSE_BAKE=false`。禁止 `docker system prune -a` 和删除数据卷。
+- 当前状态：已解决。
+
+## LL-033 空项目的实验对比没有去处，切换项目还会留下上一次的选择
+
+- 发生阶段：Phase 4 实验对比页。来自 `wz` 分支，合入时没有改本仓库的页面配色。
+- 问题描述：项目没有评测任务时，两个 Run 下拉框是空的，页面仍提示去选择。切换 Run 后，上一次的批次选择还在；切换项目后，页面本地状态也可能留在上一个项目。
+- 触发条件：空项目打开实验对比，或选中 Run 后切换 Run、切换右上角项目。
+- 根本原因：只处理了比较结果，没有处理 Run 列表为空；上游选择变化时没有清空批次；页面没有按项目重新挂载。
+- 修复措施：没有任务时给出创建入口；左右 Run 不能选同一条；更换 Run 时清空对应批次；项目变化时按 `projectId` 重新挂载页面。
+- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`。
+- 回归测试：`frontend/src/pages/ExperimentsPage.test.tsx`。
+- 防复发规则：远端数据驱动的控件要写明没有数据时怎么办；上游选择一变就清空下游；项目切换要隔离页面本地状态。
+- 当前状态：已解决。
+
+## LL-034 重复 Bootstrap 会撞上同名数据集的唯一约束
+
+- 发生阶段：Phase 4 Agent Golden Path。来自 `wz` 分支。
+- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，再插入同名 Dataset，触发 `datasets_project_id_name_key`。
+- 触发条件：同一项目重复执行 Workspace Bootstrap。
+- 根本原因：Bootstrap 每次都新建父资产，没有把“名称唯一的父资产”和“可以追加的冻结版本”分开。
+- 修复措施：先按名称复用 Dataset、Target、Benchmark，再创建新的版本。旧版本保持不变。
+- 涉及文件：`src/evalhub/services/evalhub.py`。
+- 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
+- 防复发规则：可以重复点的引导只能追加新版本或返回已有快照，不能再插入同名父资产，也不能覆盖旧版本。
+- 当前状态：已解决。

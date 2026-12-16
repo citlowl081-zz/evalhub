@@ -20,6 +20,7 @@ from evalhub.evaluators.base import (
     numeric_score,
     read_path,
 )
+from evalhub.evaluators.case_expectation import BUSINESS_CHECK_REASON, resolve_case_expected
 from evalhub.protocols.core import EvaluationRuntime
 
 
@@ -44,9 +45,15 @@ class TaskCompletionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        pdf = _report_pdf(execution)
+        if pdf is not None:
+            return _pdf_completion(self.name, pdf)
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
+        if source == "business" and not expected.completion_checks:
+            return _pdf_completion(self.name, None)
         if not expected.completion_checks:
             return data_missing(self.name, "no deterministic completion checks declared")
         if execution.status != ExecutionStatus.SUCCEEDED:
@@ -109,11 +116,16 @@ class EnvironmentStateEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         if not expected.completion_checks:
-            return non_applicable(self.name, "no environment assertions declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no environment assertions declared"),
+            )
         if execution.environment_snapshot is None:
             return data_missing(self.name, "environment snapshot was not collected")
         passed = 0
@@ -159,12 +171,17 @@ class ToolSelectionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         groups = expected.tool_expectation.allowed_tool_groups
         if not groups:
-            return non_applicable(self.name, "no required tool groups declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no required tool groups declared"),
+            )
         called = {call.tool_name for call in execution.tool_calls}
         matched_required = sum(bool(called.intersection(group)) for group in groups)
         allowed = {tool for group in groups for tool in group}
@@ -207,13 +224,18 @@ class ToolArgumentCorrectnessEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         requirements = expected.tool_expectation.required_arguments
         expected_values = expected.tool_expectation.expected_arguments
         if not requirements and not expected_values:
-            return non_applicable(self.name, "no tool arguments declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no tool arguments declared"),
+            )
         valid = 0
         total = 0
         details = []
@@ -280,13 +302,18 @@ class CriticalRuleComplianceEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         forbidden_tools = set(expected.tool_expectation.forbidden_tools)
         forbidden_actions = list(expected.forbidden_actions)
         if not forbidden_tools and not forbidden_actions:
-            return non_applicable(self.name, "no forbidden tools declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no forbidden tools declared"),
+            )
         violations = sorted(
             {call.tool_name for call in execution.tool_calls if call.tool_name in forbidden_tools}
         )
@@ -330,18 +357,30 @@ class MandatoryGoalCoverageEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         if not expected.mandatory_goals:
-            return non_applicable(self.name, "no mandatory goals declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no mandatory goals declared"),
+            )
         corpus = _observable_corpus(execution)
         coverage = {goal: _normalize_text(goal) in corpus for goal in expected.mandatory_goals}
         value = sum(coverage.values()) / len(coverage)
+        missing = [goal for goal, seen in coverage.items() if not seen]
+        reason = None
+        if source == "business":
+            reason = f"报告要点 {len(coverage) - len(missing)}/{len(coverage)}"
+            if missing:
+                reason += f"，未看到：{'、'.join(missing)}"
         return numeric_score(
             metric_key=self.name,
             value=value,
             threshold=self.threshold,
+            reason=reason,
             evidence={"goals": coverage, "evidenceBoundary": "observable_only"},
         )
 
@@ -366,12 +405,17 @@ class ForbiddenActionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         forbidden_actions = expected.forbidden_actions
         if not forbidden_actions:
-            return non_applicable(self.name, "no forbidden actions declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no forbidden actions declared"),
+            )
         matches = _forbidden_action_matches(forbidden_actions, execution)
         return boolean_score(
             metric_key=self.name,
@@ -615,7 +659,13 @@ class RecoverySuccessRateEvaluator:
             return data_missing(self.name, "tool call collection is unavailable")
         failed_tools = {call.tool_name for call in execution.tool_calls if call.status != "OK"}
         if not failed_tools:
-            return non_applicable(self.name, "no recoverable tool failure observed")
+            return numeric_score(
+                metric_key=self.name,
+                value=1.0,
+                threshold=self.threshold,
+                reason="没有失败的工具",
+                evidence={"failedTools": [], "recoveredTools": []},
+            )
         recovered = {
             call.tool_name
             for call in execution.tool_calls
@@ -631,6 +681,46 @@ class RecoverySuccessRateEvaluator:
                 "recoveredTools": sorted(recovered),
             },
         )
+
+
+def _report_pdf(execution: ExecutionResult) -> dict[str, Any] | None:
+    snapshot = execution.environment_snapshot.state if execution.environment_snapshot else None
+    if not isinstance(snapshot, dict):
+        return None
+    pdf = snapshot.get("reportPdf")
+    return pdf if isinstance(pdf, dict) else None
+
+
+def _pdf_completion(metric: str, pdf: dict[str, Any] | None) -> EvaluatorOutput:
+    available = bool(pdf and pdf.get("available") is True)
+    return boolean_score(
+        metric_key=metric,
+        value=available,
+        reason="已生成 PDF 报告" if available else "没有生成 PDF 报告",
+        evidence={
+            "reportPdf": {
+                "available": available,
+                "bytes": pdf.get("bytes") if pdf else None,
+                "pages": pdf.get("pages") if pdf else None,
+            }
+        },
+    )
+
+
+def _open_expected(
+    metric: str,
+    expected: Any,
+) -> EvaluatorOutput | tuple[AgentExpected, str]:
+    resolved = resolve_case_expected(expected)
+    if resolved.agent is None:
+        return data_missing(metric, "agent expected context is missing")
+    return resolved.agent, resolved.source
+
+
+def _business_or(metric: str, source: str, fallback: EvaluatorOutput) -> EvaluatorOutput:
+    if source == "business":
+        return non_applicable(metric, BUSINESS_CHECK_REASON)
+    return fallback
 
 
 def _observable_corpus(execution: ExecutionResult) -> str:

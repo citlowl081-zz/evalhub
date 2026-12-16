@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import {
   SCORING_LANES,
   laneOf,
@@ -61,8 +62,6 @@ export function ModelsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [viewing, setViewing] = useState<ScoringRow | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<unknown>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const vendor = vendorById(vendorId);
@@ -95,7 +94,6 @@ export function ModelsPage() {
     setEditingId(null);
     setLane(nextLane);
     setVendorId("custom");
-    setError(null);
     form.resetFields();
     form.setFieldsValue({ timeoutSeconds: 120, temperature: 0, maxTokens: 2048 });
     setAdding(true);
@@ -106,7 +104,6 @@ export function ModelsPage() {
     setEditingId(row.providerId);
     setLane(row.lane ?? "AGENT");
     setVendorId(nextVendor);
-    setError(null);
     form.setFieldsValue({
       name: row.name,
       caseType: row.lane ?? "AGENT",
@@ -132,8 +129,6 @@ export function ModelsPage() {
           <p>只配置打分模型，按 RAG、通用 LLM 和 Agent 分开。正在使用的模型带标签。提示词在「提示词管理」里按项目单独管理。运行时自动调用正在使用的模型和该项目对应的提示词。</p>
         </div>
       </div>
-      {notice ? <Alert type="success" showIcon message={notice} /> : null}
-      {error ? <Alert type="error" showIcon message={error} /> : null}
       {providers.isError ? <Alert type="error" showIcon message={errorPresentation(providers.error).detail} /> : null}
 
       <div className="model-tables">
@@ -183,13 +178,12 @@ export function ModelsPage() {
                           <Button
                             size="small"
                             onClick={async () => {
-                              setError(null);
                               try {
                                 await api.activateModelProvider(token, projectId, row.providerId);
-                                setNotice(`已改用 ${row.name}`);
+                                toast(`已改用 ${row.name}`);
                                 await refresh();
                               } catch (caught) {
-                                setError(errorPresentation(caught).detail);
+                                toast(errorPresentation(caught).detail, "bad");
                               }
                             }}
                           >
@@ -201,11 +195,10 @@ export function ModelsPage() {
                           loading={testingId === row.versionId}
                           onClick={async () => {
                             setTestingId(row.versionId);
-                            setError(null);
                             try {
                               setDetail(await api.testModelProvider(token, projectId, row.versionId));
                             } catch (caught) {
-                              setError(errorPresentation(caught).detail);
+                              toast(errorPresentation(caught).detail, "bad");
                             } finally {
                               setTestingId(null);
                             }
@@ -217,13 +210,12 @@ export function ModelsPage() {
                           title="删除这个打分模型？"
                           description="已被评测任务引用时不能删除。"
                           onConfirm={async () => {
-                            setError(null);
                             try {
                               await api.deleteModelProvider(token, projectId, row.providerId);
-                              setNotice(`已删除 ${row.name}`);
+                              toast(`已删除 ${row.name}`);
                               await refresh();
                             } catch (caught) {
-                              setError(errorPresentation(caught).detail);
+                              toast(errorPresentation(caught).detail, "bad");
                             }
                           }}
                         >
@@ -264,17 +256,16 @@ export function ModelsPage() {
           }) => {
             const secret = toSecretRef(values.secretEnv);
             if ("error" in secret) {
-              setError(secret.error);
+              toast(secret.error, "bad");
               return;
             }
             const baseUrl = (vendor.id === "custom" ? values.baseUrl : vendor.baseUrl)?.trim() ?? "";
             const modelId = values.modelId.trim();
             if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
-              setError("接口地址需要以 http:// 或 https:// 开头");
+              toast("接口地址需要以 http:// 或 https:// 开头", "bad");
               return;
             }
             const nextLane = values.caseType ?? lane;
-            setError(null);
             try {
               const current = rows.find((item) => item.providerId === editingId);
               const providerId = editingId
@@ -318,12 +309,12 @@ export function ModelsPage() {
                   }),
                 );
               }
-              setNotice(editingId ? "已保存修改。密钥本身不会出现在页面上。" : "已保存。这一类里还没有使用中的模型时，会先用这一条。");
+              toast(editingId ? "已保存修改。密钥本身不会出现在页面上。" : "已保存。这一类里还没有使用中的模型时，会先用这一条。");
               setAdding(false);
               form.resetFields();
               await refresh();
             } catch (caught) {
-              setError(errorPresentation(caught).detail);
+              toast(errorPresentation(caught).detail, "bad");
             }
           }}
         >

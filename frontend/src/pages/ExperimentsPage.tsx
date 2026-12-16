@@ -1,15 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Select, Space, Table } from "antd";
+import { Alert, Button, Empty, Select, Space, Table } from "antd";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { QueryState, SafeJson, SafeText } from "../components/States";
 import { asRecord, formatMetric, numberOrNull, text } from "../lib/display";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 export function ExperimentsPage() {
   const { session } = useSession();
+  const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const [leftRunId, setLeftRunId] = useState("");
   const [rightRunId, setRightRunId] = useState("");
   const [leftBatchId, setLeftBatchId] = useState("");
@@ -40,8 +44,10 @@ export function ExperimentsPage() {
   });
   const options = (runs.data?.data ?? []).map((item) => ({
     value: text(item.id),
-    label: `${text(asRecord(item.spec)?.name)} · ${text(item.status)}`,
+    label: runLabel(item),
   }));
+  const leftOptions = options.filter((item) => item.value !== rightRunId);
+  const rightOptions = options.filter((item) => item.value !== leftRunId);
 
   return (
     <div className="page">
@@ -51,9 +57,18 @@ export function ExperimentsPage() {
           <p>先判断两次运行是否可比。不可比时只说明原因，不展示性能提升结论。</p>
         </div>
       </div>
-      <Space style={{ marginBottom: 12 }}>
-        <Select style={{ width: 320 }} placeholder="左侧 Run" options={options} value={leftRunId || undefined} onChange={setLeftRunId} />
-        <Select style={{ width: 320 }} placeholder="右侧 Run" options={options} value={rightRunId || undefined} onChange={setRightRunId} />
+      <QueryState isLoading={runs.isLoading} error={runs.error}>
+        {options.length === 0 ? (
+          <Empty description="当前项目还没有评测任务">
+            <Button type="primary" onClick={() => navigate(platform ? `/runs?create=1&module=${platform}` : "/runs?create=1")}>
+              {platform ? `创建${platformLabel(platform)}测评` : "创建评测"}
+            </Button>
+          </Empty>
+        ) : (
+          <>
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Select aria-label="左侧 Run" style={{ width: 320 }} placeholder="左侧 Run" options={leftOptions} value={leftRunId || undefined} onChange={(value) => { setLeftRunId(value); setLeftBatchId(""); }} />
+        <Select aria-label="右侧 Run" style={{ width: 320 }} placeholder="右侧 Run" options={rightOptions} value={rightRunId || undefined} onChange={(value) => { setRightRunId(value); setRightBatchId(""); }} />
       </Space>
       <QueryState isLoading={comparison.isLoading} error={comparison.error}>
         {comparison.data ? (
@@ -100,8 +115,19 @@ export function ExperimentsPage() {
           <p>选择两次不同的运行后显示可比性。</p>
         )}
       </QueryState>
+          </>
+        )}
+      </QueryState>
     </div>
   );
+}
+
+function runLabel(value: unknown): string {
+  const run = asRecord(value);
+  const spec = asRecord(run?.spec);
+  const experiment = asRecord(spec?.experiment);
+  const name = text(experiment?.name) || text(spec?.name) || text(run?.id).slice(0, 8) || "未命名运行";
+  return `${name} · ${text(run?.status) || "UNKNOWN"}`;
 }
 
 function scoreNumber(value: unknown): number | null {

@@ -7,6 +7,8 @@ import { QueryState, SafeJson } from "../components/States";
 import { DATASET_LANES, categoryOf, datasetLane, type DatasetListItem } from "../datasets/catalog";
 import { DatasetSetupModal } from "../datasets/DatasetSetupModal";
 import { asRecord, errorPresentation, reviewStatusLabel, text } from "../lib/display";
+import { toast } from "../lib/toast";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 type StructureCase = {
@@ -25,6 +27,7 @@ export function DatasetsPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const [datasetId, setDatasetId] = useState<string | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -33,8 +36,6 @@ export function DatasetsPage() {
   const [editingCase, setEditingCase] = useState<StructureCase | null>(null);
   const navigate = useNavigate();
   const startRun = (row: DatasetListItem) => navigate(`/runs?create=1&datasetId=${encodeURIComponent(row.id)}`);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -63,7 +64,7 @@ export function DatasetsPage() {
     [datasets.data],
   );
   const listed = items.filter((item) => item.id);
-  const lanes = DATASET_LANES.map((lane) => ({
+  const lanes = DATASET_LANES.filter((lane) => !platform || lane.kind === platform).map((lane) => ({
     ...lane,
     rows: listed.filter((item) => datasetLane(item.kind) === lane.kind),
   }));
@@ -93,7 +94,10 @@ export function DatasetsPage() {
         <div>
           <h1>数据集</h1>
           <p>
-            {session?.projectName || "当前项目"}的数据按 RAG、Agent、通用 LLM 分表，共 {totalCases} 条。新建时在悬浮框里选择类别和一种文件格式。点一行，从右侧弹出参考答案和预期终态。这些内容不会发给被测系统。
+            {platform
+              ? `${session?.projectName || "当前项目"}只收${platformLabel(platform)}数据，共 ${lanes.reduce((sum, lane) => sum + lane.rows.reduce((inner, row) => inner + row.caseCount, 0), 0)} 条。`
+              : `${session?.projectName || "当前项目"}的数据按 RAG、Agent、通用 LLM 分表，共 ${totalCases} 条。`}
+            新建时选择一种文件格式。点一行，从右侧弹出参考答案和预期终态。这些内容不会发给被测系统。
           </p>
         </div>
         <Button
@@ -106,8 +110,6 @@ export function DatasetsPage() {
           新建数据集
         </Button>
       </div>
-      {message ? <Alert type="success" showIcon message={message} style={{ marginBottom: 12 }} /> : null}
-      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
       <div className="dataset-board">
         <div className="dataset-tables">
           <QueryState isLoading={datasets.isLoading} error={datasets.error} empty={false}>
@@ -131,23 +133,22 @@ export function DatasetsPage() {
                   onEdit={setEditingId}
                   onRun={startRun}
                   onDelete={async (row) => {
-                    setError(null);
                     try {
                       await api.deleteDataset(token, projectId, row.id);
                       if (datasetId === row.id) {
                         setDatasetId(null);
                         setVersionId(null);
                       }
-                      setMessage(`已删除 ${row.name || "数据集"}`);
+                      toast(`已删除 ${row.name || "数据集"}`);
                       await refresh();
                     } catch (caught) {
-                      setError(errorPresentation(caught).detail);
+                      toast(errorPresentation(caught).detail, "bad");
                     }
                   }}
                 />
               </section>
             ))}
-            {uncategorized.length > 0 ? (
+            {!platform && uncategorized.length > 0 ? (
               <section className="manage-block">
                 <div className="panel-head">
                   <div>
@@ -167,17 +168,16 @@ export function DatasetsPage() {
                   onEdit={setEditingId}
                   onRun={startRun}
                   onDelete={async (row) => {
-                    setError(null);
                     try {
                       await api.deleteDataset(token, projectId, row.id);
                       if (datasetId === row.id) {
                         setDatasetId(null);
                         setVersionId(null);
                       }
-                      setMessage(`已删除 ${row.name || "数据集"}`);
+                      toast(`已删除 ${row.name || "数据集"}`);
                       await refresh();
                     } catch (caught) {
-                      setError(errorPresentation(caught).detail);
+                      toast(errorPresentation(caught).detail, "bad");
                     }
                   }}
                 />
@@ -226,9 +226,9 @@ export function DatasetsPage() {
           setCreating(false);
           setImportingId(null);
         }}
+        lane={platform ?? undefined}
         onDone={(notice, nextDatasetId, nextVersionId) => {
-          setMessage(notice);
-          setError(null);
+          toast(notice);
           setCreating(false);
           setImportingId(null);
           setDatasetId(nextDatasetId);
@@ -248,27 +248,26 @@ export function DatasetsPage() {
             layout="vertical"
             initialValues={{
               name: editing.name,
-              category: datasetLane(editing.kind) ?? undefined,
+              category: platform ?? datasetLane(editing.kind) ?? undefined,
               description: editing.description,
             }}
             onFinish={async (values: { name: string; category: string; description?: string }) => {
               const category = datasetLane(values.category || "");
               if (!category) {
-                setError("请选择 RAG、Agent 或通用 LLM");
+                toast("请选择 RAG、Agent 或通用 LLM", "bad");
                 return;
               }
-              setError(null);
               try {
                 await api.updateDataset(token, projectId, editing.id, {
                   name: values.name.trim(),
                   kind: category,
                   description: values.description?.trim() || "",
                 });
-                setMessage(`已修改 ${values.name.trim()}`);
+                toast(`已修改 ${values.name.trim()}`);
                 setEditingId(null);
                 await refresh();
               } catch (caught) {
-                setError(errorPresentation(caught).detail);
+                toast(errorPresentation(caught).detail, "bad");
               }
             }}
           >
@@ -276,7 +275,12 @@ export function DatasetsPage() {
               <Input />
             </Form.Item>
             <Form.Item name="category" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-              <Select options={DATASET_LANES.map((item) => ({ value: item.kind, label: item.label }))} />
+              <Select
+                options={(platform ? DATASET_LANES.filter((item) => item.kind === platform) : DATASET_LANES).map((item) => ({
+                  value: item.kind,
+                  label: item.label,
+                }))}
+              />
             </Form.Item>
             <Form.Item name="description" label="说明">
               <Input />
@@ -305,17 +309,16 @@ export function DatasetsPage() {
               const fields = Object.fromEntries(
                 editingCase.fields.filter((field) => field.editable).map((field) => [field.name, values[field.name] ?? ""]),
               );
-              setError(null);
               try {
                 await api.updateCase(token, projectId, versionId, editingCase.id, {
                   query: values.query ?? "",
                   fields,
                 });
-                setMessage(`已修改 ${editingCase.caseKey || "用例"}`);
+                toast(`已修改 ${editingCase.caseKey || "用例"}`);
                 setEditingCase(null);
                 await refresh();
               } catch (caught) {
-                setError(errorPresentation(caught).detail);
+                toast(errorPresentation(caught).detail, "bad");
               }
             }}
           >

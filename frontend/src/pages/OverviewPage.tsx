@@ -1,142 +1,184 @@
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "antd";
+import { Button, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
-import { api, type JsonRecord } from "../api/client";
+import { api } from "../api/client";
 import { CapabilityCharts } from "../components/CapabilityCharts";
-import { categoryOf } from "../datasets/catalog";
 import { EVALUATION_FLOWS, flowById, readTaskFlowId } from "../flows/evaluationFlows";
-import { asRecord, text } from "../lib/display";
+import { formatMetric, isActiveRun, numberOrNull, text } from "../lib/display";
+import { overviewPulse } from "../overview/boardCharts";
+import { projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
-const SAMPLE_PREVIEWS = [
-  {
-    title: "可比公司样本",
-    kind: "Agent",
-    lines: ["沪关可比A", "行业分类", "营收 / 利润", "独立性"],
-  },
-  {
-    title: "附件解析样本",
-    kind: "解析",
-    lines: ["营收字段", "利润字段", "资产字段", "改动前后"],
-  },
-  {
-    title: "问答样本",
-    kind: "RAG",
-    lines: ["问题", "检索片段", "回答", "证据"],
-  },
-];
+const STATUS_LABEL: Record<string, { label: string; color: string }> = {
+  QUEUED: { label: "排队中", color: "default" },
+  RUNNING: { label: "运行中", color: "processing" },
+  COMPLETED: { label: "已完成", color: "success" },
+  COMPLETED_WITH_ERRORS: { label: "评测不完整", color: "warning" },
+  INCOMPLETE: { label: "未完成", color: "warning" },
+  FAILED: { label: "失败", color: "error" },
+  CANCELLED: { label: "已取消", color: "default" },
+};
 
 export function OverviewPage() {
   const { session } = useSession();
   const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const datasets = useQuery({
-    queryKey: ["datasets", projectId],
-    queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
+  const platform = projectPlatform(session?.category);
+  const board = useQuery({
+    queryKey: ["run-board", projectId, "overview", platform],
+    queryFn: ({ signal }) =>
+      api.runBoard(token, projectId, { page: 1, pageSize: 30, order: "desc", lane: platform ?? undefined }, signal),
+    refetchInterval: (state) =>
+      (state.state.data?.data ?? []).some((row) => isActiveRun(row.status)) ? 5000 : false,
   });
+  const rows = board.data?.data ?? [];
+  const pulse = overviewPulse(board.data?.statusCounts, rows);
   const flow = flowById(EVALUATION_FLOWS, readTaskFlowId());
-  const live = (datasets.data?.data ?? []).slice(0, 3);
-  const liveKey = live.map((row) => text(row.id)).join(",");
-  const details = useQuery({
-    queryKey: ["overview-dataset-preview", projectId, liveKey],
-    enabled: datasets.isSuccess && live.length > 0,
-    queryFn: ({ signal }) => loadPreviews(token, projectId, live, signal),
-  });
-  const previews: PreviewCard[] = datasets.isSuccess && live.length === 0
-    ? SAMPLE_PREVIEWS.map((item) => ({ ...item, key: item.title, sample: true, snippet: "", count: "" }))
-    : (details.data ??
-      live.map((row) => ({
-        key: text(row.id),
-        title: text(row.name) || "未命名数据集",
-        kind: categoryOf(text(row.kind)).label,
-        lines: [],
-        sample: false,
-        snippet: "",
-        count: "",
-      })));
+  const openRun = (runId: string) => navigate(`/runs/${runId}`);
 
   return (
     <div className="page overview-page">
-      <div className="page-heading">
-        <div className="overview-title">
+      <div className="page-heading overview-heading">
+        <div>
           <h1>项目总览</h1>
-          <p>
-            {session?.category || "未分类"} / {session?.projectName}
-          </p>
+          <p>已保存的测评。没有分数的不画进图里，也不写成 0。</p>
         </div>
       </div>
       <div className="overview-board">
         <section className="panel overview-panel">
           <div className="panel-head">
-            <h2>评估能力</h2>
-            <span className="effect-badge">效果示意，不是本次评分</span>
+            <h2>结果</h2>
             <Button type="link" onClick={() => navigate("/reports")}>
               报告
             </Button>
           </div>
-          <CapabilityCharts />
+          <div className="overview-pulse">
+            <PulseTile label="测评" value={String(pulse.total)} />
+            <PulseTile label="已完成" value={String(pulse.completed)} tone="good" />
+            <PulseTile label="需要关注" value={String(pulse.attention)} tone={pulse.attention > 0 ? "warn" : undefined} />
+            <PulseTile label="最近分数" value={pulse.latestScore === null ? "未评分" : formatMetric(pulse.latestScore)} tone={pulse.latestScore === null ? "empty" : undefined} />
+          </div>
+          {board.isLoading ? <p className="muted">正在读取</p> : null}
+          {board.error ? <p className="trace-status bad">测评没有读到</p> : null}
+          {board.isSuccess ? (
+            <CapabilityCharts
+              rows={rows}
+              statusCounts={board.data?.statusCounts}
+              laneCounts={board.data?.laneCounts}
+              hideLanes={Boolean(platform)}
+              onOpen={openRun}
+            />
+          ) : null}
         </section>
         <div className="overview-lower">
           <section className="panel overview-panel">
             <div className="panel-head">
-              <h2>数据集预览</h2>
-              <Button type="link" onClick={() => navigate("/datasets")}>
+              <h2>最近测评</h2>
+              <Button type="link" onClick={() => navigate("/runs")}>
                 全部
               </Button>
             </div>
-            {datasets.isLoading ? <p className="muted">正在读取</p> : null}
-            {datasets.error ? <p className="trace-status bad">数据集没有读到</p> : null}
-            <div
-              className="preview-board"
-              style={{ gridTemplateColumns: `repeat(${Math.max(previews.length, 1)}, minmax(0, 1fr))` }}
-            >
-              {previews.map((item) => (
-                <article key={item.key} className="preview-sheet">
-                  <header>
-                    <strong>{item.title}</strong>
-                    <span>{item.sample ? "预览示意" : [item.kind, item.count].filter(Boolean).join(" · ")}</span>
-                  </header>
-                  <div className="preview-page">
-                    <p>{item.snippet || (item.sample ? item.lines[0] : "还没有可预览的条目")}</p>
-                    {item.sample ? (
-                      <div className="preview-tags">
-                        {item.lines.slice(1).map((line) => (
-                          <em key={line}>{line}</em>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="preview-lines" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
+            {board.isLoading ? <p className="muted">正在读取</p> : null}
+            {board.error ? <p className="trace-status bad">测评没有读到</p> : null}
+            {board.isSuccess && rows.length === 0 ? <p className="muted">还没有测评。</p> : null}
+            {rows.length > 0 ? (
+              <div className="overview-runs">
+                {rows.slice(0, 8).map((row) => {
+                  const status = STATUS_LABEL[text(row.status)];
+                  const score = numberOrNull(row.averageScore);
+                  return (
+                    <button key={text(row.id)} type="button" className="overview-run" onClick={() => openRun(text(row.id))}>
+                      <span className="pipeline-code">{text(row.pipelineCode) || "—"}</span>
+                      <span className="overview-run-name">{text(row.name) || "未命名"}</span>
+                      <Tag color={status?.color}>{status?.label ?? text(row.status)}</Tag>
+                      <strong className={score === null ? "is-empty" : undefined}>{score === null ? "未评分" : formatMetric(score)}</strong>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </section>
           <section className="panel overview-panel">
             <div className="panel-head">
-              <h2>测评流程</h2>
-              <Button type="link" onClick={() => navigate("/traces")}>
-                完整轨迹
-              </Button>
+              <h2>{platform === "AGENT" ? "测评流程" : "评测方式"}</h2>
+              {platform === "AGENT" ? (
+                <Button type="link" onClick={() => navigate("/traces")}>
+                  完整轨迹
+                </Button>
+              ) : null}
             </div>
-            <p className="overview-kicker">{flow.name} · 流程示例，不是模型结果</p>
-            <ol className="process-map">
-              {flow.steps.map((step, index) => (
-                <li key={step.id}>
-                  <span>{index + 1}</span>
-                  <div>
-                    <strong>{step.name}</strong>
-                    <small>{step.summary}</small>
-                  </div>
-                  {step.confirmBefore ? <em className="flow-gate">确认</em> : null}
-                </li>
-              ))}
-            </ol>
+            {platform === "RAG" ? (
+              <>
+                <p className="overview-kicker">创建测评时选一种。没有公司测试集时，可以载入仓库里的未审核候选集，它不是黄金集。</p>
+                <ol className="process-map">
+                  <li>
+                    <span>1</span>
+                    <div>
+                      <strong>只评检索</strong>
+                      <small>看召回、精确率、MRR 和 nDCG。不评生成的回答。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <strong>只评生成</strong>
+                      <small>问题里已经带上上下文，只看回答。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <strong>检索加生成</strong>
+                      <small>先检索，再根据检索到的内容生成回答，两边都评。</small>
+                    </div>
+                  </li>
+                </ol>
+              </>
+            ) : platform === "LLM" ? (
+              <>
+                <p className="overview-kicker">只看最终回答。没有检索指标，也没有工具轨迹。</p>
+                <ol className="process-map">
+                  <li>
+                    <span>1</span>
+                    <div>
+                      <strong>准备问答</strong>
+                      <small>数据集里是问题和参考答案。参考答案不会发给被测系统。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <strong>调用被测模型</strong>
+                      <small>记录实际回答。失败和没采集到的字段分开写。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <strong>对照打分</strong>
+                      <small>用这个项目正在使用的提示词和打分模型。没有分数不写成 0。</small>
+                    </div>
+                  </li>
+                </ol>
+              </>
+            ) : (
+              <>
+                <p className="overview-kicker">{flow.name} · 流程示例，不是模型结果</p>
+                <ol className="process-map">
+                  {flow.steps.map((step, index) => (
+                    <li key={step.id}>
+                      <span>{index + 1}</span>
+                      <div>
+                        <strong>{step.name}</strong>
+                        <small>{step.summary}</small>
+                      </div>
+                      {step.confirmBefore ? <em className="flow-gate">确认</em> : null}
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
           </section>
         </div>
       </div>
@@ -144,47 +186,11 @@ export function OverviewPage() {
   );
 }
 
-type PreviewCard = {
-  key: string;
-  title: string;
-  kind: string;
-  lines: string[];
-  sample: boolean;
-  snippet: string;
-  count: string;
-};
-
-async function loadPreviews(
-  token: string,
-  projectId: string,
-  rows: JsonRecord[],
-  signal: AbortSignal,
-): Promise<PreviewCard[]> {
-  const cards: PreviewCard[] = [];
-  for (const row of rows) {
-    const id = text(row.id);
-    let snippet = "";
-    let count = "";
-    try {
-      const versions = await api.listVersions(token, projectId, "datasets", id, signal);
-      const versionId = text(versions[0]?.id);
-      if (versionId) {
-        const page = await api.listCases(token, projectId, versionId, 1, signal);
-        snippet = text(asRecord(page.data[0]?.targetInput)?.query);
-        count = `${page.pagination.total} 条`;
-      }
-    } catch {
-      snippet = "";
-    }
-    cards.push({
-      key: id,
-      title: text(row.name) || "未命名数据集",
-      kind: categoryOf(text(row.kind)).label,
-      lines: [],
-      sample: false,
-      snippet,
-      count,
-    });
-  }
-  return cards;
+function PulseTile({ label, value, tone }: { label: string; value: string; tone?: "good" | "warn" | "empty" }) {
+  return (
+    <article className={tone ? `overview-tile ${tone}` : "overview-tile"}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </article>
+  );
 }

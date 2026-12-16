@@ -75,6 +75,7 @@
 - 不得用 SQLite 或纯 Mock 测试替代 PostgreSQL 并发、Fencing、Outbox 语义验证。
 - 不得宣称对外部 Target 实现 Exactly Once；只能保证受控数据库中的唯一有效提交和可恢复补偿。
 - Docker 不可用或凭据缺失时必须如实记录阻塞，不得伪造 Compose/E2E/真实模型通过。
+- 改前端页面用 Vite（`http://127.0.0.1:5173`，接口代理到 `58000`）。不要为了看页面执行 `docker compose build` 或 `docker compose up --build`。只有镜像里的 Python、Dockerfile 或锁文件变了，才重建对应服务，并设置 `COMPOSE_BAKE=false`。禁止 `docker system prune -a` 和删除数据卷；构建缓存只用 `docker builder prune`。
 - 纯读取、概念问答和代码浏览任务不得触发全量测试；变更相关 Hook 必须使用文件指纹节流。
 - Stop Hook 自动续跑最多 1 次；超过上限必须停止并保留失败报告。
 

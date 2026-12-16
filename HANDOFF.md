@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: c4abe617cc0725919cc7335e7fcf6dde8e6c9123
-worktree_fingerprint: 11ed67140fd434d847b303e82b7beedad7608ed0b4bdcf45347d54a0be967c18
+git_head: dfb6fa0fa3e20b56e5de955c57df598048b67721
+worktree_fingerprint: 51d4aae1cff3cdb5d8c2338c774d348d13e338c9f7f3ecf3c2676f63b6bda77c
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-15T02:45:32.390648+00:00
+last_verified_at: 2026-12-16T02:31:09.107812+00:00
 -->
 
 ## 1. 项目目标
@@ -103,10 +103,10 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 - 前端：`frontend` 下 `npm ci` 已完成。
 - API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`。
 - OpenAPI：`http://127.0.0.1:58000/docs`
-- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200，当前包是 `index-LCnqeReY.js`。提示词页恢复原来的分表，每条标明所属项目。创建评测时，如果该项目这一类已有提示词和正在使用的打分模型，会自动带上。评测指标按 RAG、Agent 和通用分表，并有中文说明。Vite `http://127.0.0.1:5173` 仍是同一套源码。
+- 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200。页面来自宿主机 `frontend/dist`，当前包是 `index-BFiAGAck.js`。创建测评可以勾选指标。打分页打开是指标表。报告上方是折线和柱状图，末尾是综合分析。项目下拉和创建项目只在项目总览。
 - Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
 - PostgreSQL：`127.0.0.1:55432`，库内 Alembic 版本 `c8e1a4b72d09`。
-- Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 只改宿主机端口。
+- Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 改宿主机端口，并把 `frontend/dist` 只读挂进 web 容器。
 - 本机另有 `python3.cmd`，供 Windows 上的项目 Hook 调用 `python3`。它不是产品代码。
 - 未开启私网放行，未设置 Mock Judge Secret，未启动本地 Mock OpenAI。
 - 本轮没有运行 Quality Gate、容器 E2E 或真实模型验收。Hook 不能代替手工 Quality Gate。
@@ -311,6 +311,14 @@ cd frontend && npm run lint                             passed
 2026-12-15 项目「海关」的打分模型补上 Qwen3.6-27B。公网 `http://113.128.201.101:8000/v1`，模型名必须是 `Qwen3.6-27B`。RAG 与通用 LLM 新建并标为使用中，并发 8；Agent 沿用已有的「Qwen3.6-27B 评分」，同一公网地址，并发 4。密钥只在未跟踪的 `compose.override.yaml` 里，变量名 `EVALHUB_QWEN27_API_KEY`。内网 `172.16.0.61` 没有启用。三类提示词都写入「海关可比分析」。RAG 连接测试返回 `MODEL_STRUCTURED_OUTPUT_INVALID`：评分连接测试要求 32 token 内返回 `{"ok":true}`，这个模型会先消耗推理 token，不能当成真实模型验收。没有 Quality Gate，没有进入 Phase 5。
 
 2026-12-15 「海关可比分析」改回上一版，仍只在 Agent。上一版按画像、财务、关联交易、行业分类、可比公司和报告打分。按收集五项重写的那一版已撤回。`cd frontend && npm test -- src/models/scorePrompts.test.ts` 为 3 passed。项目「海关」的 Agent 标准已写回这份提示词。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 Agent 测评详情标题改为测评名称，不再用运行编号。Trace 页默认打开第一个样本，可以切换样本，并按保存的阶段展示全链路。没有 Trace 时不补造。`cd frontend && npm test -- src/traces/runTrace.test.ts` 为 3 passed，随后 `npx tsc -b --pretty false` 和 `npm run lint` 通过。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 测评流水线和评测报告增加流水号。同名测评按项目内创建顺序编成 PL-0001，筛选和翻页不改号。详情标题是流水号加测评名称。`uv run pytest -q tests/unit/test_pipeline_codes.py` 为 1 passed，`uv run ruff check` 针对这三处通过，前端 `npx tsc -b --pretty false` 通过。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 项目总览上半改为已保存测评的最近分数、状态和类别。没有提示词分数的不画进图，也不当成 0。左下的数据集卡片换成最近测评表，点一条打开该次测评。`cd frontend && npm test -- src/overview/boardCharts.test.ts` 为 2 passed，随后 `npx tsc -b --pretty false` 和 `npm run lint` 通过。没有 Quality Gate，没有进入 Phase 5。
+
+2026-12-15 测评详情里的 Trace 改为撑满标题和页签下面的剩余高度，时间轴和右侧内容一起到底。没有 Quality Gate，没有进入 Phase 5。
 
 2026-12-14 数据集页。列表按数据类别分组，类别可以沿用黄金集、候选集，也可以自己写。悬停卡片选择 RAG、Agent 或通用 LLM，并填写要接收的文件格式。JSON、JSONL、CSV 会导入；其他格式会标明暂不能解析。普通预览只显示输入，参考答案仍在评测查看侧。核对时在项目「海关」创建了「候选问答」和「报关问答」，并为前者导入了一条草稿样本。实际执行：
 
@@ -554,6 +562,84 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 同日测评流水线管理。新增只读 `GET /runs/board`（`EvalHubService.run_board`）：每条测评带类别（按用例类型 AGENT/RAG/LLM）、数据集名与版本、被测系统名、是否挂 Judge、平均分与已评分条数、创建/结束时间和用时；支持 `lane`、`status`（可逗号多选）、`q`、`order=asc|desc`，并返回各类别和各状态计数。平均分只算有分数的 Trial，没有分数为 null。`evaluation_runs.started_at` 从未写入，用时按创建到结束计算（含排队）。前端流水线页：状态计数卡、类别页签、搜索、最新/最早排序、取消、再跑一次（按原 spec 新建 run，会重新调用被测系统）、重新打分。board 断言加在 `test_a_run_can_start_from_a_dataset_without_a_benchmark`，1 passed；ruff、typecheck、eslint 通过。部署时 Docker 引擎崩溃重启，构建缓存里的 evalhub wheel 损坏（`Invalid Wheel-Version`），`docker builder prune --filter type=exec.cachemount` 后重建成功，58080 返回 200。没有运行 `scripts/quality_gate.py`。
 
 同日测评流水线管理。新增只读 `GET /runs/board`（`EvalHubService.run_board`）：每条测评带类别（按用例类型 AGENT/RAG/LLM）、数据集名与版本、被测系统名、是否挂 Judge、平均分与已评分条数、创建/结束时间和用时；支持 `lane`、`status`（可逗号多选）、`q`、`order=asc|desc`，并返回各类别和各状态计数。平均分只算有分数的 Trial，没有分数为 null。`evaluation_runs.started_at` 从未写入，用时按创建到结束计算（含排队）。前端流水线页：状态计数卡（全部/进行中/已完成/需要关注/已取消，可点选筛选）、类别页签、搜索、最新/最早排序、取消、再跑一次（按原 spec 重新建 run，会重新调用被测系统）、重新打分。`test_a_run_can_start_from_a_dataset_without_a_benchmark` 补了 board 断言，1 passed；ruff、typecheck、eslint 通过。部署时 Docker 引擎崩溃重启，构建缓存里的 evalhub wheel 损坏（`Invalid Wheel-Version`），已 `docker builder prune --filter type=exec.cachemount` 后重建。没有运行 `scripts/quality_gate.py`。
+
+2026-12-15 评测报告按 Agent、RAG、通用 LLM 分表。点开一条后，指标按这一类分节并画柱状图；缺失和不适用不画成 0，也不合成总分。分析助手调用这一类正在使用的打分模型（海关 Agent 是已配置的 Qwen），只解释已经算出的数字，不打新的分数，不重新调用被测系统。模型没配好或调用失败时页面显示失败，不编一段分析。说明不入库。`tests/unit/test_report_analysis.py` 2 项通过，`sections.test.ts` 通过，ruff 和前端 typecheck、eslint 通过。`http://127.0.0.1:58080/reports` 上 Agent 17 条，点开最新一条能看到工具成功率 1.000、重复调用 0、恢复成功率不适用，以及提示词分数 0.650；点「生成分析」后 Qwen3.6-27B 评分写出说明。当前项目没有 RAG 和通用 LLM 运行，这两栏是空的。Trace 记录详情和测评详情里的 Trace 改成卡片内部滚动，时间轴和右侧内容不再把整页撑长。评测报告列表里点「查看」会打开这条测评的报告页，不再把报告接在表格最下面。柱状图曾把 1.000 画成铺满的绿条、纵轴名字被裁掉；已改成细柱，纵轴只写指标名，0 到 1 的数值固定刻度。质量门禁没有运行。
+
+2026-12-15 Trace 记录、测评流水线和评测报告共用同一个流水号。Trace 列表按运行分组时不再展开下面的会话，点「查看」打开该运行的第一条轨迹。三个列表按一屏高度分页，满一屏后换页。时间轴行距拉开，横条占满卡片剩余宽度，滚动仍在卡片内部。质量门禁没有运行。
+
+2026-12-15 海关用例的业务标准答案不写进评分提示词，也不当成智能体协议。报告必须写到的部分会作为必要目标，对照已经采到的报告正文计算。工具、参数、终态、禁令和 DeepEval 这几项没有声明时记为不适用。质量门禁没有运行。
+
+2026-12-15 被测系统、测评流水线、评测报告和 Trace 记录可以删除。查看和删除排在同一行。点删除后弹出确认框，要点「确认删除」才会删。删一条测评会同时去掉它的报告、分数和 Trace。正在进行的测评要先取消。已经被测评用过的被测系统会拒绝删除。质量门禁没有运行。
+
+2026-12-15 Agent 分析自动挂上三条轨迹指标：工具成功率、重复调用、恢复成功率。报告质量仍用「海关可比分析」提示词。被测系统没有 TOOLS 能力时不挂。画像、工具选择、参数和任务完成仍不挂，因为用例期望不是平台的完成检查，参数也是空的。详情页「打分」在提示词分数下面列出这三项的状态、数值和说明；不适用显示为不适用，不显示成 0。事后只重算这三项时，提示词分数仍留在原来的批次上，不会被过程指标顶掉。会话 5884：工具成功率 1.000（7/7 通过），重复调用 0（通过），恢复成功率不适用。`test_a_run_can_start_from_a_dataset_without_a_benchmark` 通过。质量门禁没有运行。
+
+2026-12-15 海关 Trace 不再把阶段开始时的「→ 调用 Skill」当成成功的工具调用。一个阶段只宣布一个 Skill 时，该 Skill 继承阶段结论并计入工具调用；企业画像同时宣布四个 Skill、网关没有各自结果时，记成「计划调用」，不进工具执行成功率。报告润色若报告长度与草稿相同，且没有新的文件名，记成「沿用 报告生成」，不再算第二次调用；文件名或长度变了才再计一次。`test_customs_gateway.py` 11 项通过。新跑会话 5884（run `ba89e0b9`）：计入的工具调用 7 次且都有阶段结论；企业画像四个 Skill 显示为计划调用；报告润色显示为沿用报告生成。已保存的旧 Trace 不会变。质量门禁没有运行。
+
+2026-12-15 微调 Agent 提示词「海关可比分析」。Judge 实际只收到结论 `answer` 和去样式后的报告 `report`，提示词改为只评这两段文字：附件正文已省略；企业名单、阶段结构化结果和工具调用不在材料里，缺了不扣分；可比公司只有报告或结论点了名才核对，没有名单时写明缺失且不打 0 分；报告要点含义到了即可，不因用词不同扣分。模板在 `frontend/src/models/scorePrompts.ts`，项目「海关」的标准 `8ff0f262` 已按同一文本保存。下一次打分会据此新建 Judge 配置，已有分数仍用旧配置。`scorePrompts.test.ts` 3 项通过。质量门禁没有运行。
+
+2026-12-15 海关 Trace 全链路。`src/evalhub/adapters/customs.py` 重写：对话改为流式读取并按到达时间打点；登录、建会话、每一轮提交/对话、读取报告都记成 HTTP 观测；阶段 `stage_start/done/error` 成为父节点，日志按 `stage_id`、当前阶段或刚结束的阶段挂到下面；工具日志按 (tool, field) 合并 before/after 两条，参数去掉 phase 等元字段，结果和耗时写回；只规划未执行的标为未执行事件；「→ 调用 Skill: X」算工具，没有名字的 tool 日志是结果行，不再算工具；嵌套 detail 递归保留（深度 6、列表 20、字符串 2000）；每个观测都有 `input`/`output` 和结束时间。用例带 `companyName`、`productDescription`（可附 `auditReport`）时，适配器走完整可比分析：`/submit` 上传表单字段和 PDF（校验 sha256，≤20MB），没有 final 时再发「开始分析」，最多两次「继续执行」；final 没带正文时读 `/report`。参考 Langfuse 的观测分类，在 span 属性里加 `observationType`（AGENT/CHAIN/TOOL/GENERATION/EVENT/SPAN）和 `level`（DEBUG/DEFAULT/WARNING/ERROR），没有改领域模型；进度行是 DEBUG，不进 AgentStep。根 span 标 `usageCollected=false`，Token 仍按未采集显示。`trace_records` 返回 `observationType`、`level`，旧数据从 span_type 推导，分类计数按 observationType。前端 Trace 详情：树按父子和开始时间排序，事件画成时间点，默认隐藏调试事件，右侧输入/输出/元数据用 `PayloadView`（字段列表、Markdown、表格、折叠、复制、原始 JSON）。实测：数据集「海关可比分析实测」（ny-terminal，虚构未审核用例），run `2f2ed192` 走完七个阶段，103 个观测：Agent 1、阶段 9、工具 12、请求 4、事件 77（调试 33），报告正文已取回；浏览器看过轨迹详情。海关后台不回传提示词、原始推理、Token 和单个 Skill 的结果，这些显示为未采集；同一时刻登记的多个 Skill 时长为 0。`tests/unit/test_customs_gateway.py` 9 passed，`test_trace_records.py` 通过；ruff、typecheck、eslint 通过。没有运行 `scripts/quality_gate.py`，未提交。
+
+同日 Trace 时间轴分层收缩。默认收到阶段：每个阶段一行，带「N 个 Skill」「+N 条记录」，箭头逐层展开，另有「收到阶段」「全部展开」。阶段详情按 输入 → 使用的 Skill（点选跳转）→ 输出 排列，中间事件收进「过程记录」折叠列表。只改前端展示，后端仍保存全部观测。typecheck、eslint 通过，只重建 web，浏览器看过 run `2f2ed192` 的轨迹。
+
+同日阶段输入输出改为 Agent 多步粒度。阶段输入是「上游」（前一阶段名称和结论；第一阶段取所属请求的输入）加计划 Skill、预期 MCP 工具和参数；输出是 结论、要点（该阶段的普通结果日志）、调用的工具和明细。空字段用 `_prune` 去掉，不再显示空对象和空列表。JSONB 会重排键，前端 `PayloadView` 按固定顺序显示这些键。`test_customs_gateway.py` 9 项通过，ruff、typecheck、eslint 通过。重新部署后跑了 run `ba21211b`（会话 5877，89 s 完成）：9 个阶段都有输入，浏览器看过硬性筛选的输入输出。质量门禁没有运行。
+
+同日 Trace 记录列表按评测运行收纳。`GET /projects/{id}/traces` 新增可选参数 `groupBy=run`（按运行分页，每行带运行名称、运行状态、会话数、失败数、平均延迟、观测合计和该运行的轨迹）和 `hideLegacy`（隐藏没有 observationType 分类的早期轨迹）。轨迹摘要新增 `legacy` 字段。不带参数时返回原来的平铺列表。前端默认按运行分组、隐藏旧版，可切回「全部轨迹」，点运行行展开会话。`test_trace_records.py` 3 项通过，ruff、typecheck、eslint 通过，重建 api 和 web 后在浏览器里看过：默认 3 个运行，关闭隐藏后 9 个运行，其中 6 个标为旧版。质量门禁没有运行。
+
+同日海关适配器补齐分析结果采集。查过海关 demo 源码和真实接口后确认：原来报告只存前 2 万字（真实报告约 30 万字，存了约 6.6%），各阶段结构化结果、企业名单和 PDF 都没取。现在分析结束后多读四个接口：`messages?limit=1` 的 `pipeline_snapshot`（9 个阶段的结构化结果）、`scoring-board`、`hard-screening-candidates` 和 `/api/dashboard/cases/{id}/report.pdf`（只记录能否导出、字节数、页数、sha256，不存文件）。读取失败只记一条请求，不让 Trial 失败。完整报告和这些数据放进 `environmentSnapshot.state`（`environmentSnapshotCollected=true`）；`output` 保持原样，只多了 `reportChars`/`reportTruncated`。原因：第一次把这些都放进 `output` 时（run `ff1e9013`），通用 Judge 把 1.4 MB 全塞进提示词，返回 HTTP 400，Trial 变成 INCOMPLETE。见 KI-024、KI-025。Trace 里每个阶段的输出多了「结构化结果」；只调用一个 Skill 的阶段，把阶段输入输出交给这个 Skill，并标 `resultSource`（12 个 Skill 中 8 个有了输入输出，企业画像的 4 个 Skill 仍未采集）。对话历史里没有思考正文，流式日志也不入库，这两项确实拿不到。Trace 详情接口新增 `finalState`，根步骤显示「业务终态」卡片；`PayloadView` 长文本先显示 1.2 万字、长列表先显示 50 项。`test_customs_gateway.py` 和 `test_trace_records.py` 共 12 项通过，ruff、typecheck、eslint 通过。重新部署后跑了 run `db5af88a`（会话 5879）：Run COMPLETED，Judge PASSED，业务终态有完整报告 303,337 字、9 个阶段、246 家定量精筛企业、14 页 PDF 指纹，浏览器看过。质量门禁没有运行。
+
+同日 Judge 改为评完整报告（用户选择「去样式、超长分章节评」）。报告去掉内联样式 HTML 后从约 30 万字降到约 2.2 万字，`output.report` 改存这份完整正文（`reportFormat=text`），原始报告仍在业务终态。`rubric_judge` 不再把 `contentBase64` 附件编码放进 `{input}`；提示词超过 6 万字符时按 `##` 章节分段评分，按字数加权汇总，证据里列出每段得分和理由，任一段失败即 JUDGE_ERROR。新增 `tests/unit/test_rubric_judge_report.py`（4 项）；全部单元测试 136 项通过，ruff 通过。重新部署后跑了 run `4d7abb1a`（会话 5880）：Run COMPLETED，Judge PASSED，一次评完 21,668 字正文；Judge 输入从上一轮 62,924 token 降到 16,214 token。KI-024 降为 Low，记 LL-031。质量门禁没有运行。
+
+同日先把分析结束后的五次读取收成「收集分析结果」。随后确认这五步是评测侧自己去拉报告、阶段结果、名单和 PDF，不是海关 Agent 的步骤，时间轴上不再生成这些观测，也不再保留分组行。读取仍然执行，结果留在业务终态：完整报告、pipeline、企业名单、PDF 指纹。`test_customs_gateway.py` 9 项通过。已重建 worker 并新跑 run `b7988ddd`（会话见 trace `8211d7f0`）：时间轴在「最终报告」结束，业务终态仍有完整报告、9 个阶段、239 家名单和 14 页 PDF 指纹，Judge PASSED。Docker Desktop 引擎在构建时崩溃后已重新拉起。崩溃原因是构建上下文带上了 `frontend/node_modules`（约 270 MB），已把它加入 `.dockerignore`（镜像内仍 `npm ci`）。`docker compose build` 默认的 Bake 在这份上下文里找不到 `frontend/`，重建用 `COMPOSE_BAKE=false`。质量门禁没有运行。
+
+2026-12-15 被测系统的连接测试改到表格右侧。点「连接测试」只显示一句话，不再把版本配置 JSON 摊在列表下面。在 Vite `http://127.0.0.1:5173/targets` 上看过海关智能体：按钮在「操作」列，结果是「海关智能体：地址可以连上，HTTP 401。」这是对网关 `/api/auth/me` 的无登录探测，401 表示地址有响应。`cd frontend && npm test -- src/targets/connectFlow.test.ts` 为 7 passed，`npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，`http://127.0.0.1:58080/` 现在返回 `index-9QeBwmoH.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 被测系统页改成已接入表格。列是名称、类型、接法、地址、来源、最近测试和右侧的连接测试。结果写在这一行。内置示例默认收起。在 Vite `http://127.0.0.1:5173/targets` 上看过海关智能体：接法是海关后台，地址是 `http://host.docker.internal:8888`，来源是真实模型未验收，测试结果是「地址可以连上，HTTP 401。」`cd frontend && npm test -- src/targets/connectFlow.test.ts` 为 8 passed，`npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，`http://127.0.0.1:58080/` 现在返回 `index-6GuxSkxH.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 项目总览顶栏去掉项目名和下拉框，标题顶到内容区上方，右侧只留创建项目。点创建项目仍打开原来的创建框。其他页面右上角仍保留项目切换和创建项目。在 Vite `http://127.0.0.1:5173/` 上看过，并在数据集页确认下拉框还在。`cd frontend && npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，`http://127.0.0.1:58080/` 现在返回 `index-CJM7Ta4-.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 创建项目只留在项目总览。总览右上角仍是项目下拉和创建项目，标题在左侧顶上。数据集等其他页面右上角只剩项目下拉。在 Vite `http://127.0.0.1:5173/` 和 `/datasets` 上看过。`cd frontend && npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，`http://127.0.0.1:58080/` 现在返回 `index-DaD_vnUr.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 项目下拉和创建项目只留在项目总览。数据集页右上角不再显示「Agent / 海关」。在 Vite `http://127.0.0.1:5173/` 和 `/datasets` 上看过。`cd frontend && npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，`http://127.0.0.1:58080/` 现在返回 `index-d_kTQ4B_.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 打分页改成卡片。提示词分数在右上，过程指标在下面。重复调用的原始次数仍是 0，页面显示已保存的归一化得分 1.000，说明仍是「重复 0 次，共 7 次调用」。恢复成功率没有失败工具时仍是不适用。以后的 Agent 任务还会带上无效调用。接口已返回 `normalized`。`cd frontend && npm test -- src/reports/scoreView.test.ts` 为 2 passed，`npm run typecheck` 通过。`docker compose up -d --build api web` 重试后退出码为 0，包是 `index-BhAZS2aO.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 打分页改回指标表，打开就能看到用例、指标、状态、得分和说明。重复调用仍用归一化得分。报告页上方增加各用例折线和指标对比柱状图，缺失和不适用不画成 0。末尾是综合分析，先根据已有数字写一段，再列出提示词理由。`cd frontend && npm test -- src/reports/figures.test.ts src/reports/sections.test.ts src/reports/scoreView.test.ts` 为 5 passed，`npm run typecheck` 通过。`docker compose up -d --build web` 退出码为 0，包是 `index-Devap51Z.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 测评详情顶部不再放 Trial、完成、失败、运行中、等待、不完整、已取消。这些进度改到测评流水线每一行。详情仍用流水号和名称作标题。`npm run typecheck` 通过，`ruff check src/evalhub/services/evalhub.py` 通过。随后 `docker compose up -d --build api web` 因 Docker 内存不足失败，打包页面还是上一版 `index-Devap51Z.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 开始测评后如果样本还在跑，详情页不再只留一句「没有 Trace」。Trace 页显示 Trial、完成、运行中、等待、失败和不完整，并每 3 秒刷新；已经有执行结果的样本会先打开。创建测评里的指标要等选好被测系统才出现，比较重要的几项默认勾上。`src/traces/runTrace.test.ts` 4 项通过，eslint 和 `npm run typecheck` 通过。随后 `docker compose up -d --build web` 卡在 Vite，进程被停掉，Docker 引擎接着返回 500。这次没有再构建镜像：在宿主机 `npm run build` 后，`58080` 直接提供 `frontend/dist` 里的 `index-D4Q9yJHU.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 构建缓存把 `docker_data.vhdx` 撑到约 71GB，文件本身不是稀疏的，删缓存不会把空间还给 Windows。`docker builder prune -af` 清掉 18.87GB 构建缓存，镜像和两个数据卷都还在。退出 Docker 后把该虚拟磁盘标成稀疏并压缩，文件变为约 16.7GB（17,980,981,248 字节）。BuildKit 缓存上限写在本机 `daemon.json`：`builder.gc.defaultKeepStorage` 为 8GB，原有镜像站保留。页面改动改为宿主机 `npm run build`，经 `compose.override.yaml` 挂进 web，不再 `docker compose build web`。重启后 api、worker、dispatcher、recovery、postgres、redis 为 healthy，`/api/v1/health` 为 ok，`58080` 返回 `index-D4Q9yJHU.js`，构建缓存为 0。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 测评详情从七个页签收成概览、用例、Trace、诊断。概览：用例数、有回答、执行失败、覆盖率等一行小标签；最多四张关键指标卡；「用例 × 指标」热力图（0 到 1 着色，缺少数据、不适用、出错为灰格，点格子打开该用例 Trace）；各指标平均分横条（写有数的用例数）；各指标状态堆叠条；整列没数的指标按原因合成一句；计数类指标不进 0 到 1 的图；一个数都没有时只写一句原因。原来的分节明细表和折线图去掉。条件质量分把计数和分数混着平均（PL-0018 为 9.133），页面不再显示，记为 KI-026，后台聚合没改。用例页每个用例一行，展开看提示词理由（按编号分条）、各项指标、原始回答。诊断页合并稳定性和失败归因，同一用例同一原因只留一行，证据不足时只写一句。重新打分改成页头按钮，弹窗写明打分模型和提示词，仍调用 `POST /runs/{id}/judge-scores`；原来手填 ExecutionResult 和 EvaluatorVersion 的重新评分界面去掉，接口没删。常见英文原因（预期上下文缺失、没有标准答案、JSON 校验失败）在页面上写成中文。旧的 `?tab=report` 等地址映射到新页签。新增 `src/reports/matrix.test.ts` 4 项，`figures.test.ts`、`scoreView.test.ts` 补了用例；前端 `npx vitest run` 23 个文件 66 项通过，typecheck、eslint 通过。宿主机 `npm run build` 后 `58080` 返回 `index-DXVTjrjY.js`，在浏览器看过 PL-0018 的概览、用例、诊断和热力图跳转 Trace，PL-0002 显示「1 个用例执行失败」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 创建测评可以勾选这次要算的指标。不传指标时仍自动带上工具成功率、无效调用、重复调用、恢复成功率和提示词评分。传了列表就按列表算，可以少选，也可以加上步骤数、任务完成、工具选择等同一类里被测系统给得了结果的指标。缺终态、缺打分模型或向量模型的项在页面上不可选。DeepEval 可以加选，不在默认勾选里。海关后台按已采集的环境终态对待，所以任务完成可以选；用例没有完成检查时结果是数据缺失，不是 0 分。`tests/unit/test_run_metric_choice.py` 4 项、`tests/unit/test_agent_compatibility.py` 相关项共 8 项通过，`src/flows/metricChoice.test.ts` 2 项通过，ruff、eslint 和 `npm run typecheck` 通过。`COMPOSE_BAKE=false docker compose up -d --build api web` 退出码为 0，`http://127.0.0.1:58080/` 返回 `index-BVHp0LvQ.js`，包内有「这次计算的指标」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 报告里的总体数字改成按指标类别计算。报告接口 `metricResults[]` 新增 `ratio`（`numerator`、`denominator`），由 `src/evalhub/application/metric_ratios.py` 从评分证据算出：工具成功率、无效调用、重复调用按调用次数，恢复成功率按失败工具，步骤效率按步数；状态不是 PASSED/FAILED 或证据不全时为空，不补 0。页面上调用类指标把各用例分子、分母加总再相除；任务完成、环境终态、关键规则、禁止操作、JSON 结构、精确匹配写通过用例占比；提示词评分、Ragas、DeepEval 等写有数用例平均；步骤数写平均步数。指标卡、「各指标总体」横条和综合分析都写明口径，热力图仍是每个用例的值。后台 RunSummary 聚合没改，仍是按用例平均。`figures.ts` 被 `matrix.ts` 的 `conclusionText` 取代后删除。`tests/unit/test_metric_ratios.py` 2 项及相关 8 项通过，ruff 通过；前端 23 个文件 67 项通过，typecheck、eslint 通过。重建 api 镜像时依赖层要整体重下（`Dockerfile` 先复制 `src` 再装依赖），第一次卡住并占住 uv 缓存锁，没有建成；改为在本机 `compose.override.yaml` 把 `./src` 只读挂进 api，`docker compose up -d --no-build --no-deps api` 后 api healthy，PL-0018 的报告接口返回 `ratio`（例如每个用例工具调用 7/7）。`58080` 当前包是 `index-K9jVlb1L.js`，浏览器里 PL-0018 显示工具成功率 100%（35/35 次调用）、JSON 结构 0%（0/5 个用例通过）。worker 没有挂载源码，仍是旧镜像代码，这次改动只在读取路径上。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 从 GitHub `wz` 合入 Agent Golden Path。蓝色主题随后也接上了：浅色侧栏、蓝色主按钮和链接，内容区白底。布局仍是现有工作台，没有换成 `wz` 的旧页面结构。总览按 Agent、RAG、通用 LLM 分三栏。Agent 栏可以运行确定性脚本示例：`workspace/bootstrap` 增加 `agent_demo`，用六个匹配场景建数据集版本，父级 Dataset、Target、Benchmark 按名称复用，再次点击只追加冻结版本。用例标成 DEMO 和 DETERMINISTIC_TEST_DOUBLE，不是公司黄金集，也不是真实模型结果。RAG 和通用 LLM 栏进入现有创建测评，并带上对应模块。实验对比在没有任务时给出创建入口，左右不能选同一次运行，换运行会清空批次；切换项目时页面按项目重新挂载。`tests/unit/test_workspace_bootstrap.py` 2 项通过。没有把 `wz` 的创建页旧表单覆盖到当前创建流程。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 被测系统的连接测试不再把 HTTP 401 当成成功。海关后台改为 `POST /api/auth/login`，只有返回令牌才是 PASSED，令牌不回给页面；其它 HTTP 地址只接受 2xx。没有地址的适配器是 NOT_APPLICABLE，页面写「这个系统没有可测试的 HTTP 地址。」`tests/unit/test_target_connection.py` 1 项通过，`src/targets/connectFlow.test.ts` 8 项通过，ruff 通过。`docker compose restart api` 后源码挂载生效，没有重建镜像。在 `58080` 的被测系统页点过两行：脚本 Agent 确定性 Demo 是「这个系统没有可测试的 HTTP 地址。」；海关智能体是 FAILED，`CUSTOMS_SECRET_MISSING`，因为 api 容器里没有 `CUSTOMS_USERNAME`/`CUSTOMS_PASSWORD`，worker 容器里仍有。连接测试跑在 api 进程，不读 worker 的环境变量。当前包是 `index-Cez5oI3D.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 连接方式写成 `docs/adr/ADR-009-target-connection.md`。海关走登录适配器，一次返回 JSON 的系统走五步接入。密钥只进 git 忽略的 `.env`，api 和 worker 共用这份 `env_file`。同日按这份文件重建 api 后，海关智能体连接测试为 PASSED，HTTP 200，页面显示「海关账号已登录，HTTP 200。」令牌没有回给页面。worker 容器未重建，里面原有账号仍在。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 被测系统页去掉上方五张接入步骤卡片。五步仍留在「接入外部系统」弹窗里。宿主机 `npm run build` 后 `58080` 返回 `index-DN7JepH6.js`，浏览器里这一页只剩标题、两个接入按钮和已接入表格。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 删除、保存、登记这类操作结果改成右下角小卡片，3 秒后消失，不再占页面上方。列表页的同类提示一起改了。`src/lib/toast.test.ts` 2 项通过，`tsc` 通过。宿主机 `npm run build` 后 `58080` 是 `index-bFIs5s7i.js`。浏览器里登记并删除一条临时被测系统「提示检查」，无障碍树出现「已删除 提示检查」，页面上方没有成功条，删完只剩海关智能体。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 其余操作报错也改成同一张右下角卡片：登录失败、创建项目、新建或导入数据集、开始测评、重新打分、分析助手、接入外部系统点下一步时缺字段。对照说明、实验可比结论和列表加载失败仍留在页面上。`tsc` 通过。`58080` 当前包是 `index-CMLN5cIE.js`。浏览器里在接入弹窗不填名称和地址就点下一步，无障碍树出现「请填写名称；请填写返回 JSON 的接口地址」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 被测系统只保留一种接入：名称、系统根地址、账号环境变量、密码环境变量。HTTP JSON、OpenAI 兼容和单独的「连接海关后台」从页面拿掉。海关和电气填同一张表。登记仍是 `customs-gateway`，连接测试登录 `{地址}/api/auth/login`，有令牌才通过，文案改为「账号已登录」。`src/targets/connectFlow.test.ts` 3 项通过，`tests/unit/test_target_connection.py` 1 项通过，ruff 通过。`docker compose restart api` 后源码挂载生效。`58080` 当前包是 `index-BFiAGAck.js`。浏览器里弹窗只有这四项；临时记录「接入检查」已删除，列表只剩海关智能体。电气若不是这个登录路径，这张表还对不上。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-15 项目按评测类型分开。创建项目必须选 Agent、RAG 或通用 LLM，之后这个项目的总览、数据集、测评流水线和报告只显示这一类。已有分类「海关」在页面上当作 Agent。总览去掉「运行确定性示例」和三类并排入口；RAG 项目展示只评检索、只评生成、检索加生成，创建时可以载入未审核候选集。模型配置和提示词管理没有改。流水线在选定类别后，状态计数只统计这一类。`frontend/src/projects/platform.test.ts` 2 项通过，相关页面的 typecheck 和 eslint 通过，ruff 通过。宿主机 `npm run build` 后 `58080` 使用 `index-DAV305--.js`。`docker compose restart api` 让流水线状态计数按类别统计，没有重建镜像。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 总览去掉类型说明和「创建测评」卡片。创建入口留在测评流水线页头，按钮和弹窗按项目类型写成「创建 Agent 测评」「创建 RAG 测评」或「创建通用 LLM 测评」，表单仍停在这一类。实验对比没有任务时的按钮同样带上类型。`ExperimentsPage.test.tsx` 和 `platform.test.ts` 通过。宿主机 `npm run build` 后页面包是 `index-bFIs5s7i.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 项目总览改成看板。上方是真实计数：测评次数、已完成、需要关注、最近一次有分数的结果；没有分数写未评分，不写成 0。分数走势用蓝色面积，状态按完成、进行、失败着色。最近测评改成可点的行。`boardCharts.test.ts` 3 项通过。宿主机 `npm run build` 后页面包是 `index-1tPgVtIk.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 海关用例的任务完成和必要目标显示「没有预期上下文」，是因为评分在 worker 里跑，而 worker 没有挂上当前源码，不认识用例里的画像、财务和报告要点。本机 `compose.override.yaml` 给 worker 加上 `./src` 只读挂载，`docker compose up -d --no-build --no-deps worker` 后模块可导入。对 PL-0018 的 5 条已有执行做了重新评分，没有重新调用海关系统，旧分数保留。必要目标现在是 0.6（报告要点 3/5，未看到功能风险、转让定价方法）。任务完成仍不适用：这些用例没有环境终态检查。恢复成功率仍不适用：7 次工具调用都成功，没有失败可恢复。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 恢复成功率在工具都成功时记为 1，说明是「没有失败的工具」。没采集到工具调用时仍是数据缺失。`test_recovery_is_one_when_every_tool_succeeds` 通过，ruff 通过。重启 worker 后对 PL-0018 的 5 条已有执行重新评分，没有再调用海关系统。5 条都是 PASSED、1.0。页面包是 `index-58d6pWdA.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
 ## 13. 当前已知问题
 

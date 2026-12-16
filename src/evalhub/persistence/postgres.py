@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -2055,6 +2055,120 @@ class PostgresRepository:
                 )
                 if referenced is not None:
                     raise RepositoryError("数据集已被评测基准引用，不能删除")
+            session.delete(row)
+
+    def delete_target(self, target_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(TargetRow, target_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("target not found")
+            version_ids = list(
+                session.scalars(
+                    select(TargetVersionRow.id).where(
+                        TargetVersionRow.project_id == self.project_id,
+                        TargetVersionRow.target_id == target_id,
+                    )
+                ).all()
+            )
+            if version_ids:
+                referenced = session.scalar(
+                    select(EvaluationRunRow.id).where(
+                        EvaluationRunRow.project_id == self.project_id,
+                        EvaluationRunRow.target_version_id.in_(version_ids),
+                    )
+                )
+                if referenced is not None:
+                    raise RepositoryError("被测系统已被测评引用，不能删除")
+            session.delete(row)
+
+    def delete_run(self, run_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(EvaluationRunRow, run_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("run not found")
+            if row.status in {RunStatus.QUEUED.value, RunStatus.RUNNING.value}:
+                raise RepositoryError("测评还在进行，不能删除")
+            trial_ids = list(
+                session.scalars(
+                    select(TrialRow.id).where(
+                        TrialRow.project_id == self.project_id,
+                        TrialRow.run_id == run_id,
+                    )
+                ).all()
+            )
+            execution_ids = (
+                list(
+                    session.scalars(
+                        select(ExecutionResultRow.id).where(
+                            ExecutionResultRow.project_id == self.project_id,
+                            ExecutionResultRow.trial_id.in_(trial_ids),
+                        )
+                    ).all()
+                )
+                if trial_ids
+                else []
+            )
+            batch_ids = (
+                list(
+                    session.scalars(
+                        select(EvaluationBatchRow.id).where(
+                            EvaluationBatchRow.project_id == self.project_id,
+                            EvaluationBatchRow.trial_id.in_(trial_ids),
+                        )
+                    ).all()
+                )
+                if trial_ids
+                else []
+            )
+            result_filters = []
+            if batch_ids:
+                result_filters.append(EvaluationResultRow.evaluation_batch_id.in_(batch_ids))
+            if execution_ids:
+                result_filters.append(EvaluationResultRow.execution_result_id.in_(execution_ids))
+            result_ids = (
+                list(
+                    session.scalars(
+                        select(EvaluationResultRow.id).where(
+                            EvaluationResultRow.project_id == self.project_id,
+                            or_(*result_filters),
+                        )
+                    ).all()
+                )
+                if result_filters
+                else []
+            )
+            if result_ids:
+                session.execute(delete(ScoreRow).where(ScoreRow.evaluation_result_id.in_(result_ids)))
+                session.execute(delete(EvaluationResultRow).where(EvaluationResultRow.id.in_(result_ids)))
+            if batch_ids:
+                session.execute(
+                    delete(EvaluationAttemptRow).where(
+                        EvaluationAttemptRow.evaluation_batch_id.in_(batch_ids)
+                    )
+                )
+                session.execute(delete(EvaluationBatchRow).where(EvaluationBatchRow.id.in_(batch_ids)))
+            if execution_ids:
+                trace_ids = list(
+                    session.scalars(
+                        select(TraceRow.id).where(TraceRow.execution_result_id.in_(execution_ids))
+                    ).all()
+                )
+                if trace_ids:
+                    session.execute(delete(SpanRow).where(SpanRow.trace_id.in_(trace_ids)))
+                    session.execute(delete(TraceRow).where(TraceRow.id.in_(trace_ids)))
+                session.execute(
+                    delete(ExecutionResultRow).where(ExecutionResultRow.id.in_(execution_ids))
+                )
+            if trial_ids:
+                session.execute(delete(AttemptRow).where(AttemptRow.trial_id.in_(trial_ids)))
+                session.execute(delete(TrialRow).where(TrialRow.id.in_(trial_ids)))
+            aggregate_ids = [run_id, *trial_ids, *execution_ids]
+            session.execute(
+                delete(OutboxEventRow).where(
+                    OutboxEventRow.project_id == self.project_id,
+                    OutboxEventRow.aggregate_id.in_(aggregate_ids),
+                )
+            )
             session.delete(row)
 
     def dataset_structure(self, version_id: str) -> dict[str, Any]:

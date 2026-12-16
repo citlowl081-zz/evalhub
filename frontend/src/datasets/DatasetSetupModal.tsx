@@ -1,7 +1,8 @@
-import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Upload } from "antd";
+import { Button, Checkbox, Form, Input, Modal, Radio, Upload } from "antd";
 import { useRef, useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import {
   DATASET_LANES,
   PARSEABLE_FORMATS,
@@ -19,6 +20,7 @@ export function DatasetSetupModal({
   item,
   token,
   projectId,
+  lane,
   onClose,
   onDone,
 }: {
@@ -27,54 +29,58 @@ export function DatasetSetupModal({
   item: DatasetListItem | null;
   token: string;
   projectId: string;
+  lane?: DatasetLane;
   onClose: () => void;
   onDone: (message: string, datasetId: string, versionId: string | null) => void;
 }) {
   const [format, setFormat] = useState<(typeof PARSEABLE_FORMATS)[number]>("json");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const folder = files.some((entry) => entry.webkitRelativePath);
   const shape = folder ? folderShape(files.map((entry) => entry.webkitRelativePath || entry.name)) : null;
 
   async function submit(values: {
     name: string;
-    category: DatasetLane;
+    category?: DatasetLane;
     description?: string;
     publish?: boolean;
   }) {
     if (mode === "import" && files.length === 0) {
-      setError("请选择一个文件，或一个文件夹");
+      toast("请选择一个文件，或一个文件夹", "bad");
       return;
     }
     if (shape && !shape.parseable) {
-      setError(shape.label);
+      toast(shape.label, "bad");
       return;
     }
     if (!folder) {
       for (const entry of files) {
         const decision = fileDecision(entry.name, [format]);
         if (!decision.ok) {
-          setError(decision.reason);
+          toast(decision.reason, "bad");
           return;
         }
       }
     }
     const total = files.reduce((sum, entry) => sum + entry.size, 0);
     if (total > 10 * 1024 * 1024) {
-      setError("文件超过 10MB");
+      toast("文件超过 10MB", "bad");
+      return;
+    }
+    const category = lane ?? values.category;
+    if (!category) {
+      toast("请选择类别", "bad");
       return;
     }
     setBusy(true);
-    setError(null);
     let datasetId = item?.id ?? "";
     let createdNow = false;
     try {
       if (mode === "create") {
         const created = await api.createDataset(token, projectId, {
           name: values.name.trim(),
-          kind: values.category,
+          kind: category,
           description: values.description?.trim() || null,
         });
         datasetId = text(created.id);
@@ -82,7 +88,7 @@ export function DatasetSetupModal({
       } else if (item) {
         await api.updateDataset(token, projectId, item.id, {
           name: values.name.trim(),
-          kind: values.category,
+          kind: category,
           description: values.description?.trim() || "",
         });
       }
@@ -97,7 +103,7 @@ export function DatasetSetupModal({
         } else if (files[0]) {
           form.set("file", files[0]);
         }
-        form.set("caseType", values.category);
+        form.set("caseType", category);
         form.set("publish", String(Boolean(values.publish)));
         const imported = await api.importDataset(token, projectId, datasetId, form);
         versionId = text(imported.id);
@@ -109,7 +115,7 @@ export function DatasetSetupModal({
       if (createdNow && datasetId) {
         await api.deleteDataset(token, projectId, datasetId).catch(() => undefined);
       }
-      setError(errorPresentation(caught).detail);
+      toast(errorPresentation(caught).detail, "bad");
     } finally {
       setBusy(false);
     }
@@ -125,19 +131,20 @@ export function DatasetSetupModal({
       onCancel={() => {
         if (!busy) {
           setFiles([]);
-          setError(null);
           onClose();
         }
       }}
     >
       <p className="muted">
-        类别和文件格式都选一个。单个文件必须是所选格式。文件夹会按里面的 JSON、JSONL、CSV 或 case.json 识别数据类型。
+        {lane
+          ? "文件格式选一个。单个文件必须是所选格式。文件夹会按里面的 JSON、JSONL、CSV 或 case.json 识别数据类型。"
+          : "类别和文件格式都选一个。单个文件必须是所选格式。文件夹会按里面的 JSON、JSONL、CSV 或 case.json 识别数据类型。"}
       </p>
       <Form
         layout="vertical"
         initialValues={{
           name: item?.name ?? "",
-          category: datasetLane(item?.kind ?? "") ?? "LLM",
+          category: lane ?? datasetLane(item?.kind ?? "") ?? "LLM",
           description: item?.description ?? "",
           publish: false,
         }}
@@ -146,15 +153,17 @@ export function DatasetSetupModal({
         <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
           <Input placeholder="例如 报关问答" />
         </Form.Item>
-        <Form.Item name="category" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-          <Radio.Group>
-            {DATASET_LANES.map((lane) => (
-              <Radio key={lane.kind} value={lane.kind}>
-                {lane.label}
-              </Radio>
-            ))}
-          </Radio.Group>
-        </Form.Item>
+        {lane ? null : (
+          <Form.Item name="category" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
+            <Radio.Group>
+              {DATASET_LANES.map((item) => (
+                <Radio key={item.kind} value={item.kind}>
+                  {item.label}
+                </Radio>
+              ))}
+            </Radio.Group>
+          </Form.Item>
+        )}
         <Form.Item name="description" label="说明">
           <Input.TextArea rows={2} placeholder="这批数据用来做什么" />
         </Form.Item>
@@ -209,7 +218,6 @@ export function DatasetSetupModal({
                 : "导入需要选择文件或文件夹。"}
           </p>
         )}
-        {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
         <Button type="primary" htmlType="submit" loading={busy}>
           {mode === "import" ? "导入" : files.length > 0 ? "创建并导入" : "创建"}
         </Button>
