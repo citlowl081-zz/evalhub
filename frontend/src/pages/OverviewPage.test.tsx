@@ -61,6 +61,11 @@ function renderPage(strict = false) {
 function mockEmptyProject() {
   vi.spyOn(api, "listDatasets").mockResolvedValue(emptyPage());
   vi.spyOn(api, "listRuns").mockResolvedValue(emptyPage());
+  vi.spyOn(api, "runBoard").mockResolvedValue({
+    ...emptyPage(),
+    laneCounts: { ALL: 0 },
+    statusCounts: {},
+  });
 }
 
 function RunDetailProbe() {

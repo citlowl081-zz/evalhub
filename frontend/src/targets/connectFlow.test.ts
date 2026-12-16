@@ -1,99 +1,80 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyPreset,
+  connectionSummary,
   emptyDraft,
+  formProblems,
   prepareEndpoint,
   registrationFromDraft,
-  stepProblems,
-  stepsFor,
+  targetFace,
+  targetTypeLabel,
 } from "./connectFlow";
 
 describe("connect flow", () => {
-  it("uses the same five steps for any HTTP project", () => {
-    expect(stepsFor("http").map((item) => item.title)).toEqual([
-      "选择接法",
-      "接口地址",
-      "鉴权",
-      "字段对照",
-      "登记",
-    ]);
+  it("describes a registered system without its config", () => {
+    expect(targetTypeLabel("LLM")).toBe("通用 LLM");
+    expect(
+      targetFace({
+        adapterName: "customs-gateway",
+        executionClass: "EXTERNAL_UNVALIDATED",
+        adapterConfig: {
+          gateway_url: "http://host.docker.internal:8888",
+          password_secret_ref: "env://CUSTOMS_PASSWORD",
+        },
+      }),
+    ).toEqual({
+      method: "海关账号",
+      address: "http://host.docker.internal:8888",
+      source: "真实模型未验收",
+    });
+    expect(targetFace(null)).toEqual({
+      method: "未登记",
+      address: "—",
+      source: "还没有已发布的版本",
+    });
   });
 
-  it("builds a question mapping and rewrites localhost for the worker", () => {
+  it("states a connection result without dumping the response", () => {
+    expect(connectionSummary({ status: "FAILED", httpStatus: 401, message: "登录被拒绝" })).toBe(
+      "登录被拒绝，HTTP 401。",
+    );
+    expect(connectionSummary({ status: "PASSED", httpStatus: 200, message: "账号已登录" })).toBe(
+      "账号已登录，HTTP 200。",
+    );
+    expect(connectionSummary({ status: "FAILED", error: "ConnectError" })).toBe("连不上后台（ConnectError）。");
+    expect(connectionSummary({ status: "NOT_APPLICABLE", message: "adapter does not expose an HTTP endpoint" })).toBe(
+      "这个系统没有可测试的 HTTP 地址。",
+    );
+  });
+
+  it("registers the electric knowledge base separately from the customs gateway", () => {
     const draft = {
       ...emptyDraft(),
-      name: "海关智能体",
-      endpoint: "http://localhost:3000/api/chat",
-      secretEnv: "EVALHUB_AGENT_API_KEY",
+      kind: "electric" as const,
+      name: "电气系统",
+      endpoint: "http://127.0.0.1:9000",
+      usernameEnv: "ELECTRIC_KB_USERNAME",
+      passwordEnv: "ELECTRIC_KB_PASSWORD",
     };
     const registration = registrationFromDraft(draft);
-    expect(registration.adapterName).toBe("configurable-http");
-    expect(registration.adapterConfig).toMatchObject({
-      endpoint: "http://host.docker.internal:3000/api/chat",
-      method: "POST",
-      allow_private_networks: true,
-      agent_execution_mode: "TEST",
-      secret_ref: "env://EVALHUB_AGENT_API_KEY",
-      request_mapping: { message: "query" },
-      response_mapping: { answer: "reply" },
-    });
-    expect(registration.capabilities).toEqual([]);
-    expect(prepareEndpoint(draft.endpoint).note).toContain("EVALHUB_ALLOWED_TARGET_HOSTS");
-  });
-
-  it("rejects a login page and a pasted key", () => {
-    const draft = {
-      ...emptyDraft(),
-      name: "登录页",
-      endpoint: "http://localhost:3000/login",
-      secretEnv: "sk-live-secret",
-    };
-    expect(stepProblems(draft, "endpoint").join(" ")).toContain("登录页");
-    expect(stepProblems(draft, "auth").join(" ")).toContain("不要把密钥本身写进页面");
-  });
-
-  it("applies the business-field preset without sending expected answers", () => {
-    const registration = registrationFromDraft({
-      ...applyPreset(emptyDraft(), "fields"),
-      name: "可比分析",
-      endpoint: "https://agent.example.com/v1/run",
-    });
-    expect(registration.adapterConfig.request_mapping).toEqual({
-      companyName: "options.companyName",
-      productDescription: "options.productDescription",
+    expect(registration).toMatchObject({
+      name: "电气系统",
+      targetType: "RAG",
+      adapterName: "electric-kb",
+      capabilities: ["RETRIEVAL", "TRACE"],
+      adapterConfig: {
+        gateway_url: "http://host.docker.internal:9000",
+        username_secret_ref: "env://ELECTRIC_KB_USERNAME",
+        password_secret_ref: "env://ELECTRIC_KB_PASSWORD",
+        allowed_hosts: ["host.docker.internal"],
+        allow_private_networks: true,
+        agent_execution_mode: "TEST",
+      },
     });
     expect(JSON.stringify(registration.adapterConfig)).not.toContain("expected");
-  });
-
-  it("binds an OpenAI-compatible model without inventing an HTTP mapping", () => {
-    const registration = registrationFromDraft({
-      ...emptyDraft(),
-      method: "openai",
-      name: "兼容模型",
-      providerVersionId: "provider-version-1",
-    });
-    expect(stepsFor("openai")).toHaveLength(3);
-    expect(registration.adapterName).toBe("openai-compatible-agent");
-    expect(registration.adapterConfig).toEqual({
-      target_provider_version_id: "provider-version-1",
-      agent_execution_mode: "TEST",
-    });
-    expect(registration.capabilities).toEqual(["TOOLS", "TRACE"]);
-  });
-
-  it("collects tool and trace capabilities only when those paths are filled", () => {
-    const registration = registrationFromDraft({
-      ...emptyDraft(),
-      name: "白盒",
-      endpoint: "https://agent.example.com/run",
-      toolCallsPath: "data.toolCalls",
-      tracePath: "data.trace",
-    });
-    expect(registration.capabilities).toEqual(["TOOLS", "TRACE"]);
-    expect(registration.adapterConfig.response_mapping).toMatchObject({
-      answer: "reply",
-      toolCalls: "data.toolCalls",
-      trace: "data.trace",
-    });
+    expect(prepareEndpoint(draft.endpoint).note).toContain("EVALHUB_ALLOWED_TARGET_HOSTS");
+    expect(formProblems({ ...draft, usernameEnv: "", passwordEnv: "sk-live-secret" }).join(" ")).toContain(
+      "请填写账号环境变量名",
+    );
+    expect(formProblems({ ...draft, passwordEnv: "sk-live-secret" }).join(" ")).toContain("不要把密钥本身写进页面");
   });
 });

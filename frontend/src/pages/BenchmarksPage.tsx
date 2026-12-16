@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Form, Input, InputNumber, Select, Space } from "antd";
+import { Button, Form, Input, InputNumber, Select, Space } from "antd";
 import { useState } from "react";
 import { api } from "../api/client";
 import { SafeJson } from "../components/States";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import { useSession } from "../session";
 
 export function BenchmarksPage() {
@@ -11,11 +12,8 @@ export function BenchmarksPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown>(null);
   const [form] = Form.useForm();
-  const [busy,setBusy] = useState("");
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -37,8 +35,6 @@ export function BenchmarksPage() {
           <p>版本发布后冻结数据集、指标和重复次数。创建前可以先做兼容性检查。</p>
         </div>
       </div>
-      {notice ? <Alert type="success" message={notice} style={{ marginBottom: 12 }} /> : null}
-      {error ? <Alert type="error" message={error} style={{ marginBottom: 12 }} /> : null}
       <Form
         form={form}
         layout="vertical"
@@ -53,9 +49,6 @@ export function BenchmarksPage() {
           ragMode?: string;
           targetVersionId?: string;
         }) => {
-          if (busy) return;
-          setBusy("create");
-          setError(null);
           try {
             const benchmark = await api.createBenchmark(token, projectId, {
               name: values.name,
@@ -69,12 +62,12 @@ export function BenchmarksPage() {
               ragMode: values.ragMode || null,
               publish: true,
             });
-            setNotice(`已冻结 Benchmark 版本 ${text(version.id)}`);
+            toast(`已冻结 Benchmark 版本 ${text(version.id)}`);
             setPreview(version);
             await queryClient.invalidateQueries({ queryKey: ["benchmarks", projectId] });
           } catch (caught) {
-            setError(errorPresentation(caught).detail);
-          } finally {setBusy("");}
+            toast(errorPresentation(caught).detail, "bad");
+          }
         }}
       >
         <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
@@ -101,9 +94,8 @@ export function BenchmarksPage() {
           <Input placeholder="可选，填写已发布 TargetVersion ID" />
         </Form.Item>
         <Space>
-          <Button disabled={!!busy} loading={busy==="create"} type="primary" htmlType="submit">创建并冻结</Button>
+          <Button type="primary" htmlType="submit">创建并冻结</Button>
           <Button
-            disabled={!!busy} loading={busy==="check"}
             htmlType="button"
             onClick={async () => {
               const values = form.getFieldsValue() as {
@@ -116,11 +108,9 @@ export function BenchmarksPage() {
                 targetVersionId?: string;
               };
               if (!values.targetVersionId || !values.datasetVersionId || !values.evaluatorNames?.length) {
-                setError("兼容性检查需要数据集版本、指标和 TargetVersion");
+                toast("兼容性检查需要数据集版本、指标和 TargetVersion", "bad");
                 return;
               }
-              setBusy("check");
-              setError(null);
               try {
                 const benchmark = await api.createBenchmark(token, projectId, {
                   name: `${values.name ?? "benchmark"}-check`,
@@ -141,11 +131,10 @@ export function BenchmarksPage() {
                   ragMode: values.ragMode || null,
                 });
                 setPreview(result);
-                await queryClient.invalidateQueries({queryKey:["benchmarks",projectId]});
-                setNotice("兼容性检查已返回。这次检查会留下一个未发布的 Benchmark 草稿。");
+                toast("兼容性检查已返回。这次检查会留下一个未发布的 Benchmark 草稿。");
               } catch (caught) {
-                setError(errorPresentation(caught).detail);
-              } finally {setBusy("");}
+                toast(errorPresentation(caught).detail, "bad");
+              }
             }}
           >
             先检查兼容性

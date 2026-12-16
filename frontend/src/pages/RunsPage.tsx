@@ -1,12 +1,16 @@
-import { RetrievalScore } from "../components/RetrievalScore";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Input, Modal, Popconfirm, Segmented, Table, Tabs, Tag, Tooltip } from "antd";
-import { useState } from "react";
+import { Button, Input, Modal, Popconfirm, Segmented, Table, Tabs, Tag, Tooltip } from "antd";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
+import { DeleteButton } from "../components/DeleteButton";
 import { QueryState } from "../components/States";
 import { asRecord, errorPresentation, formatMetric, idempotencyKey, isActiveRun, numberOrNull, text } from "../lib/display";
+import { toast } from "../lib/toast";
+import { useFitPageSize } from "../lib/pageSize";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
+import type { EvalModule } from "../flows/runModules";
 import { RunCreateForm } from "./RunCreatePage";
 
 const LANES = [
@@ -42,43 +46,46 @@ export function RunsPage() {
   const [params, setParams] = useSearchParams();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const [page, setPage] = useState(1);
-  const [lane, setLane] = useState("");
+  const [lane, setLane] = useState(platform ?? "");
   const [status, setStatus] = useState("");
   const [order, setOrder] = useState<"desc" | "asc">("desc");
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const electric = session?.category === "电气";
   const creating = params.get("create") === "1";
+  const pageSize = useFitPageSize(460, 77);
   const board = useQuery({
-    queryKey: ["run-board", projectId, page, lane, status, order, query],
+    queryKey: ["run-board", projectId, page, pageSize, lane, status, order, query],
     queryFn: ({ signal }) =>
       api.runBoard(
         token,
         projectId,
-        { page, pageSize: 20, lane: lane || undefined, status: status || undefined, order, q: query || undefined },
+        { page, pageSize, lane: lane || undefined, status: status || undefined, order, q: query || undefined },
         signal,
       ),
     refetchInterval: (state) => ((state.state.data?.data ?? []).some((row) => isActiveRun(row.status)) ? 5000 : false),
   });
   const laneCounts = board.data?.laneCounts ?? {};
   const statusCounts = board.data?.statusCounts ?? {};
+  const total = board.data?.pagination.total;
+  useEffect(() => {
+    if (total == null) return;
+    const last = Math.max(1, Math.ceil(total / pageSize));
+    if (page > last) setPage(last);
+  }, [page, pageSize, total]);
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ["run-board", projectId] });
-    await queryClient.invalidateQueries({queryKey:["report-list",projectId]});
+    await queryClient.invalidateQueries({ queryKey: ["trace-records", projectId] });
   }
 
   async function act(label: string, action: () => Promise<unknown>) {
-    setError(null);
-    setNotice(null);
     try {
       await action();
-      setNotice(label);
+      toast(label);
       await refresh();
     } catch (caught) {
-      setError(errorPresentation(caught).detail);
+      toast(errorPresentation(caught).detail, "bad");
     }
   }
 
@@ -110,15 +117,52 @@ export function RunsPage() {
     );
   }
 
+  const runToolbar = (
+    <>
+      <Input.Search
+        allowClear
+        style={{ width: 240 }}
+        placeholder="搜索流水号、名称、数据集"
+        value={draft}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          if (!event.target.value) {
+            setQuery("");
+            setPage(1);
+          }
+        }}
+        onSearch={(value) => {
+          setQuery(value.trim());
+          setPage(1);
+        }}
+      />
+      <Segmented
+        value={order}
+        onChange={(value) => {
+          setOrder(value as "desc" | "asc");
+          setPage(1);
+        }}
+        options={[
+          { value: "desc", label: "最新在前" },
+          { value: "asc", label: "最早在前" },
+        ]}
+      />
+    </>
+  );
+
   return (
     <div className="page">
       <div className="page-heading">
         <div>
           <h1>测评流水线</h1>
-          {electric ? <p>命中率按命中题数 / 有效题数计算。点击报告查看未命中问题和实际资料。</p> : <p>本项目的每次测评按类别分开，按创建时间排列。状态、进度和分数都来自后端，没打分的不会显示成 0。</p>}
+          <p>
+            {platform
+              ? `这个项目只做${platformLabel(platform)}测评。状态、进度和分数都来自后端，没打分的不会显示成 0。`
+              : "本项目的每次测评按类别分开，按创建时间排列。状态、进度和分数都来自后端，没打分的不会显示成 0。"}
+          </p>
         </div>
-        <Button type="primary" onClick={() => setParams({ create: "1" })}>
-          创建测评
+        <Button type="primary" onClick={() => setParams({ create: "1", ...(platform ? { module: platform } : {}) })}>
+          {platform ? `创建${platformLabel(platform)}测评` : "创建测评"}
         </Button>
       </div>
       <div className="run-stats">
@@ -144,66 +188,44 @@ export function RunsPage() {
           );
         })}
       </div>
-      {notice ? <Alert type="success" showIcon closable message={notice} style={{ marginBottom: 12 }} onClose={() => setNotice(null)} /> : null}
-      {error ? <Alert type="error" showIcon closable message={error} style={{ marginBottom: 12 }} onClose={() => setError(null)} /> : null}
-      <Tabs
-        activeKey={lane}
-        onChange={(key) => {
-          setLane(key);
-          setPage(1);
-        }}
-        items={LANES.filter((item) => item.key !== "OTHER" || (laneCounts.OTHER ?? 0) > 0).map((item) => ({
-          key: item.key,
-          label: `${item.label} ${item.key ? (laneCounts[item.key] ?? 0) : (laneCounts.ALL ?? 0)}`,
-        }))}
-        tabBarExtraContent={
-          <div className="page-actions">
-            <Input.Search
-              allowClear
-              style={{ width: 240 }}
-              placeholder="搜索名称、数据集、被测系统"
-              value={draft}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                if (!event.target.value) {
-                  setQuery("");
-                  setPage(1);
-                }
-              }}
-              onSearch={(value) => {
-                setQuery(value.trim());
-                setPage(1);
-              }}
-            />
-            <Segmented
-              value={order}
-              onChange={(value) => {
-                setOrder(value as "desc" | "asc");
-                setPage(1);
-              }}
-              options={[
-                { value: "desc", label: "最新在前" },
-                { value: "asc", label: "最早在前" },
-              ]}
-            />
-          </div>
-        }
-      />
+      {platform ? (
+        <div className="page-actions" style={{ marginBottom: 12 }}>
+          {runToolbar}
+        </div>
+      ) : (
+        <Tabs
+          activeKey={lane}
+          onChange={(key) => {
+            setLane(key);
+            setPage(1);
+          }}
+          items={LANES.filter((item) => item.key !== "OTHER" || (laneCounts.OTHER ?? 0) > 0).map((item) => ({
+            key: item.key,
+            label: `${item.label} ${item.key ? (laneCounts[item.key] ?? 0) : (laneCounts.ALL ?? 0)}`,
+          }))}
+          tabBarExtraContent={<div className="page-actions">{runToolbar}</div>}
+        />
+      )}
       <QueryState isLoading={board.isLoading} error={board.error} empty={false}>
         <Table
           rowKey={(row) => text(row.id)}
           dataSource={board.data?.data ?? []}
-          locale={{ emptyText: query || status || lane ? "没有符合条件的测评" : "还没有测评，点右上角「创建测评」开始" }}
+          locale={{ emptyText: query || status || lane ? "没有符合条件的测评" : `还没有测评，点右上角「${platform ? `创建${platformLabel(platform)}测评` : "创建测评"}」开始` }}
           onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}
           pagination={{
             current: page,
-            pageSize: 20,
-            total: board.data?.pagination.total,
+            pageSize,
+            total,
             showSizeChanger: false,
-            showTotal: (total) => `共 ${total} 次`,
+            showTotal: (count) => `共 ${count} 次`,
             onChange: setPage,
           }}
           columns={[
+            {
+              title: "流水号",
+              width: 110,
+              render: (_value, row) => <span className="pipeline-code">{text(row.pipelineCode) || "—"}</span>,
+            },
             {
               title: "创建时间",
               width: 150,
@@ -211,18 +233,19 @@ export function RunsPage() {
             },
             {
               title: "名称",
-              render: (_value, row) => (
-                <div className="run-name">
-                  <strong>{text(row.name) || "未命名"}</strong>
-                  <span>{text(row.id).slice(0, 8)}</span>
-                </div>
-              ),
+              render: (_value, row) => text(row.name) || "未命名",
             },
-            {
-              title: "类别",
-              width: 90,
-              render: (_value, row) => <Tag>{LANES.find((item) => item.key === (text(row.lane) || "OTHER"))?.label}</Tag>,
-            },
+            ...(platform
+              ? []
+              : [
+                  {
+                    title: "类别",
+                    width: 90,
+                    render: (_value: unknown, row: JsonRecord) => (
+                      <Tag>{LANES.find((item) => item.key === (text(row.lane) || "OTHER"))?.label}</Tag>
+                    ),
+                  },
+                ]),
             {
               title: "数据集",
               ellipsis: true,
@@ -230,6 +253,11 @@ export function RunsPage() {
                 text(row.datasetName) ? `${text(row.datasetName)}${row.datasetVersion ? ` · v${text(row.datasetVersion)}` : ""}` : "未记录",
             },
             { title: "被测系统", ellipsis: true, render: (_value, row) => text(row.targetName) || "未记录" },
+            {
+              title: "进度",
+              width: 240,
+              render: (_value, row) => <ProgressCell row={row} />,
+            },
             {
               title: "状态",
               width: 110,
@@ -239,9 +267,9 @@ export function RunsPage() {
               },
             },
             {
-              title: electric ? "Top 3 命中率" : "打分",
+              title: "打分",
               width: 120,
-              render: (_value, row) => electric && asRecord(row.spec)?.ragMode === "RETRIEVAL_ONLY" ? <RetrievalScore runId={text(row.id)} status={text(row.status)}/> : <ScoreCell row={row} />,
+              render: (_value, row) => <ScoreCell row={row} />,
             },
             {
               title: <Tooltip title="从创建到结束，包含排队时间">用时</Tooltip>,
@@ -250,7 +278,7 @@ export function RunsPage() {
             },
             {
               title: "操作",
-              width: 200,
+              width: 250,
               render: (_value, row) => (
                 <span className="table-actions" onClick={(event) => event.stopPropagation()}>
                   {isActiveRun(row.status) ? (
@@ -264,7 +292,12 @@ export function RunsPage() {
                       <Button size="small">再跑一次</Button>
                     </Popconfirm>
                   )}
-                  {electric && asRecord(row.spec)?.ragMode === "RETRIEVAL_ONLY" ? <Button size="small" onClick={()=>navigate(`/runs/${text(row.id)}?tab=rag`)}>查看报告</Button> : !isActiveRun(row.status) ? (
+                  <DeleteButton
+                    title={`删除 ${text(row.pipelineCode) || text(row.name) || "这次测评"}？`}
+                    description="确认后会删掉这次测评的报告和 Trace 记录，不能恢复。正在进行的测评请先取消。"
+                    onConfirm={() => act(`已删除 ${text(row.pipelineCode) || "这次测评"}`, () => api.deleteRun(token, projectId, text(row.id)))}
+                  />
+                  {!isActiveRun(row.status) ? (
                     <Button
                       size="small"
                       onClick={() =>
@@ -282,15 +315,20 @@ export function RunsPage() {
           ]}
         />
       </QueryState>
-      <Modal title="创建测评" open={creating} width={720} footer={null} destroyOnClose onCancel={() => setParams({})}>
+      <Modal title={platform ? `创建${platformLabel(platform)}测评` : "创建测评"} open={creating} width={720} footer={null} destroyOnClose onCancel={() => setParams({})}>
         <RunCreateForm
           initialDatasetId={params.get("datasetId") ?? ""}
+          initialModule={platform ?? moduleFromQuery(params.get("module"))}
           onCancel={() => setParams({})}
           onCreated={(runId) => navigate(`/runs/${runId}`)}
         />
       </Modal>
     </div>
   );
+}
+
+function moduleFromQuery(value: string | null): EvalModule {
+  return value === "RAG" || value === "LLM" ? value : "AGENT";
 }
 
 function TimeCell({ value }: { value: string }) {
@@ -307,6 +345,19 @@ function TimeCell({ value }: { value: string }) {
         <span>{day}</span>
       </div>
     </Tooltip>
+  );
+}
+
+function ProgressCell({ row }: { row: JsonRecord }) {
+  const count = (value: unknown) => {
+    const numeric = numberOrNull(value);
+    return numeric === null ? "—" : String(numeric);
+  };
+  return (
+    <div className="run-progress">
+      <span>{`Trial ${count(row.totalTrials)} · 完成 ${count(row.completedTrials)} · 失败 ${count(row.failedTrials)}`}</span>
+      <span className="muted">{`运行中 ${count(row.runningTrials)} · 等待 ${count(row.pendingTrials)} · 不完整 ${count(row.incompleteTrials)} · 已取消 ${count(row.cancelledTrials)}`}</span>
+    </div>
   );
 }
 

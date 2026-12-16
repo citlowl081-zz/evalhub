@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Table } from "an
 import { useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import { SCORING_LANES, laneOf, type ScoringLane } from "../models/scoringLanes";
 import { SCORE_PROMPTS, promptProblems, scorePromptById, type ScorePromptId } from "../models/scorePrompts";
 import { useSession } from "../session";
@@ -17,8 +18,6 @@ export function StandardsPage() {
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [promptId, setPromptId] = useState<ScorePromptId>("rubric");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const standards = useQuery({
     queryKey: ["standards", projectId],
@@ -29,7 +28,6 @@ export function StandardsPage() {
     const preset = scorePromptById("rubric");
     setEditingId(null);
     setPromptId("rubric");
-    setError(null);
     form.setFieldsValue({
       name: "",
       caseType,
@@ -51,8 +49,6 @@ export function StandardsPage() {
           <p>每个项目单独管理评分提示词。模型配置只记录打分模型的接口，不保存提示词。运行时自动调用本项目对应的提示词。</p>
         </div>
       </div>
-      {notice ? <Alert type="success" showIcon message={notice} /> : null}
-      {error ? <Alert type="error" showIcon message={error} /> : null}
       {standards.isError ? <Alert type="error" showIcon message={errorPresentation(standards.error).detail} /> : null}
       <div className="model-tables">
         {SCORING_LANES.map((lane) => {
@@ -88,7 +84,6 @@ export function StandardsPage() {
                           onClick={() => {
                             setEditingId(text(row.id));
                             setPromptId("custom");
-                            setError(null);
                             form.setFieldsValue({
                               name: text(row.name),
                               caseType: text(row.caseType),
@@ -103,13 +98,12 @@ export function StandardsPage() {
                         <Popconfirm
                           title="删除这条提示词？"
                           onConfirm={async () => {
-                            setError(null);
                             try {
                               await api.deleteEvaluationStandard(token, projectId, text(row.id));
-                              setNotice(`已删除 ${text(row.name)}`);
+                              toast(`已删除 ${text(row.name)}`);
                               await refresh();
                             } catch (caught) {
-                              setError(errorPresentation(caught).detail);
+                              toast(errorPresentation(caught).detail, "bad");
                             }
                           }}
                         >
@@ -145,10 +139,9 @@ export function StandardsPage() {
           }) => {
             const promptError = promptProblems(values.promptTemplate);
             if (promptError) {
-              setError(promptError);
+              toast(promptError, "bad");
               return;
             }
-            setError(null);
             const body = {
               name: values.name.trim(),
               caseType: values.caseType,
@@ -161,11 +154,11 @@ export function StandardsPage() {
               } else {
                 await api.createEvaluationStandard(token, projectId, body);
               }
-              setNotice(editingId ? "已保存提示词。" : "已添加提示词。");
+              toast(editingId ? "已保存提示词。" : "已添加提示词。");
               setOpen(false);
               await refresh();
             } catch (caught) {
-              setError(errorPresentation(caught).detail);
+              toast(errorPresentation(caught).detail, "bad");
             }
           }}
         >

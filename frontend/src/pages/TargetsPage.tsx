@@ -1,16 +1,14 @@
-import { Link } from "react-router-dom";
-import { KnowledgePreview } from "../components/KnowledgeReview";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Form, Input, Select, Space, Table } from "antd";
-import { ElectricConnect } from "../targets/ElectricConnect";
+import { Button, Form, Input, Select, Table } from "antd";
 import { useState } from "react";
 import { api, type JsonRecord } from "../api/client";
-import { QueryState, SafeJson, SafeText } from "../components/States";
+import { DeleteButton } from "../components/DeleteButton";
+import { QueryState, SafeText } from "../components/States";
 import { errorPresentation, executionClassLabel, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import { useSession } from "../session";
 import { ConnectWizard } from "../targets/ConnectWizard";
-import { CustomsConnect } from "../targets/CustomsConnect";
-import { stepsFor } from "../targets/connectFlow";
+import { connectionSummary, targetFace, targetTypeLabel } from "../targets/connectFlow";
 
 const ADAPTERS = [
   { value: "deterministic-bm25-rag", label: "确定性 BM25 RAG", capabilities: ["RETRIEVAL"] },
@@ -18,180 +16,248 @@ const ADAPTERS = [
   { value: "advanced-rag", label: "Advanced RAG Demo", capabilities: ["RETRIEVAL"] },
 ];
 
-export function TargetsPage() {
-  const { session } = useSession();
-  return <ProjectTargets key={session?.projectId} />;
-}
+type Probe = { tone: "ok" | "bad" | "neutral"; text: string };
 
-function ProjectTargets() {
-  const [busy,setBusy] = useState("");
+export function TargetsPage() {
   const { session } = useSession();
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const [selected, setSelected] = useState<JsonRecord | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [probes, setProbes] = useState<Record<string, Probe>>({});
+  const [builtinOpen, setBuiltinOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
-  const [customsOpen, setCustomsOpen] = useState(false);
-  const [probeOpen, setProbeOpen] = useState(false);
-  const providers = useQuery({
-    queryKey: ["model-providers", projectId],
-    queryFn: ({ signal }) => api.listModelProviders(token, projectId, signal),
-  });
   const targets = useQuery({
     queryKey: ["targets", projectId],
     queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
   });
-  const versions = useQuery({
-    queryKey: ["target-versions", projectId, text(selected?.id)],
-    enabled: Boolean(selected?.id),
-    queryFn: ({ signal }) => api.listVersions(token, projectId, "targets", text(selected?.id), signal),
+  const listed = targets.data ?? [];
+  const faces = useQuery({
+    queryKey: ["target-faces", projectId, listed.map((row) => text(row.id)).join("|")],
+    enabled: listed.length > 0,
+    queryFn: async ({ signal }) => {
+      const pairs = await Promise.all(
+        listed.map(async (row) => {
+          const id = text(row.id);
+          const versions = await api.listVersions(token, projectId, "targets", id, signal);
+          const versionId = text(versions[0]?.id);
+          if (!versionId) {
+            return [id, null] as const;
+          }
+          return [id, await api.getTargetVersion(token, projectId, versionId, signal)] as const;
+        }),
+      );
+      return Object.fromEntries(pairs);
+    },
   });
-  const detailId = text(versions.data?.[0]?.id);
-  const detail = useQuery({
-    queryKey: ["target-version", projectId, detailId],
-    enabled: Boolean(detailId),
-    queryFn: ({ signal }) => api.getTargetVersion(token, projectId, detailId, signal),
-  });
+
+  async function removeTarget(row: JsonRecord) {
+    const name = text(row.name) || "这个系统";
+    try {
+      await api.deleteTarget(token, projectId, text(row.id));
+      toast(`已删除 ${name}`);
+      await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+      await queryClient.invalidateQueries({ queryKey: ["target-faces", projectId] });
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    }
+  }
+
+  async function testConnection(row: JsonRecord) {
+    const targetId = text(row.id);
+    const name = text(row.name) || "这个系统";
+    setTestingId(targetId);
+    try {
+      const versions = await api.listVersions(token, projectId, "targets", targetId);
+      const versionId = text(versions[0]?.id);
+      if (!versionId) {
+        setProbes((current) => ({ ...current, [targetId]: { tone: "bad", text: "还没有已发布的版本" } }));
+        return;
+      }
+      const result = await api.testTarget(token, projectId, targetId, versionId);
+      const status = text(result.status);
+      setProbes((current) => ({
+        ...current,
+        [targetId]: {
+          tone: status === "PASSED" ? "ok" : status === "NOT_APPLICABLE" ? "neutral" : "bad",
+          text: connectionSummary(result),
+        },
+      }));
+    } catch (caught) {
+      setProbes((current) => ({
+        ...current,
+        [targetId]: { tone: "bad", text: errorPresentation(caught).detail },
+      }));
+      toast(`${name}的连接测试没有完成。`, "bad");
+    } finally {
+      setTestingId(null);
+    }
+  }
 
   return (
     <div className="page">
       <div className="page-heading">
         <div>
           <h1>被测系统</h1>
-          <p>当前项目：{session?.category} / {session?.projectName}。{session?.category === '电气' ? '点击下方已保存的知识库即可试检索。' : '使用电气知识库时，请先在右上角搜索并切换到电气项目。'}</p>
+          <p>这里列出当前项目已经接入的系统。换系统时走右上角的接入，填写地址和账号变量。</p>
         </div>
         <div>
-          <Button onClick={() => setCustomsOpen(true)}>连接海关后台</Button>
-          <Button style={{ marginLeft: 8 }} onClick={() => setProbeOpen(true)}>连接电气知识库</Button>
-          <Button type="primary" style={{ marginLeft: 8 }} onClick={() => setWizardOpen(true)}>接入外部系统</Button>
+          <Button type="primary" onClick={() => setWizardOpen(true)}>
+            接入外部系统
+          </Button>
         </div>
       </div>
-      {probeOpen && <ElectricConnect key={projectId} token={token} projectId={projectId} onClose={()=>setProbeOpen(false)} onSaved={()=>{
-        setProbeOpen(false);
-        setNotice('电气知识库已保存，可在测评流水线中选择。');
-        void queryClient.invalidateQueries({queryKey:['targets',projectId]});
-      }}/>}
-      {session?.category === "电气" ? <div style={{marginBottom:16}}><Link to="/datasets">准备数据集</Link> · <Link to="/runs?create=1">创建检索测评</Link> · <Link to="/reports">查看评测报告</Link></div> : <>
-      <ol className="connect-steps">
-        {stepsFor("http").map((item) => (
-          <li key={item.id}>
-            <strong>{item.title}</strong>
-            <span>{item.detail}</span>
-          </li>
-        ))}
-      </ol>
-      <p className="muted">内置示例只登记平台自带的确定性适配器，不连接外部项目。</p>
-      <Form
-        layout="inline"
-        style={{ marginBottom: 16 }}
-        onFinish={async (values: { name: string; targetType: string; adapterName: string }) => {
-          setError(null);
-          const adapter = ADAPTERS.find((item) => item.value === values.adapterName);
-          const adapterConfig: JsonRecord = {};
-          if (values.adapterName === "advanced-rag") {
-            adapterConfig.retrieval_strategy = "bm25";
-          }
-          if (busy) return;
-          setBusy("create");
-          try {
-            const target = await api.createTarget(token, projectId, {
-              name: values.name,
-              targetType: values.targetType,
-            });
-            await api.createTargetVersion(token, projectId, text(target.id), {
-              adapterName: values.adapterName,
-              adapterConfig,
-              capabilities: adapter?.capabilities ?? [],
-              publish: true,
-            });
-            setNotice(`${values.name} 已登记为 ${executionClassLabel(values.adapterName === "deterministic-bm25-rag" || values.adapterName === "scripted-agent" ? "DETERMINISTIC_TEST_DOUBLE" : "EXTERNAL_UNVALIDATED")}`);
-            await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
-          } catch (caught) {
-            setError(errorPresentation(caught).detail);
-          } finally {setBusy("");}
-        }}
-      >
-        <Form.Item name="name" rules={[{ required: true }]}><Input placeholder="名称" /></Form.Item>
-        <Form.Item name="targetType" initialValue="RAG">
-          <Select style={{ width: 120 }} options={["RAG", "AGENT", "LLM"].map((value) => ({ value, label: value }))} />
-        </Form.Item>
-        <Form.Item name="adapterName" initialValue="deterministic-bm25-rag">
-          <Select style={{ width: 240 }} options={ADAPTERS.map((item) => ({ value: item.value, label: item.label }))} />
-        </Form.Item>
-        <Button htmlType="submit">登记内置示例</Button>
-      </Form>
-      </>}
-      {notice ? <Alert type="success" showIcon message={notice} style={{ marginBottom: 12 }} /> : null}
-      {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
-      <QueryState isLoading={targets.isLoading} error={targets.error} empty={(targets.data?.length ?? 0) === 0}>
-        <Table
-          rowKey={(row) => text(row.id)}
-          dataSource={targets.data ?? []}
-          pagination={false}
-          onRow={(row) => ({ onClick: () => setSelected(row) })}
-          columns={[
-            { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
-            { title: "类型", dataIndex: "targetType" },
-            ...(session?.category === '电气' ? [{ title: '操作', render: (_: unknown, row: JsonRecord) => <Button onClick={() => setSelected(row)}>查看并试检索</Button> }] : []),
-          ]}
-        />
-      </QueryState>
-      {detail.data ? (
-        <Space direction="vertical" style={{ marginTop: 16, width: "100%" }}>
-          <Alert
-            type={detail.data.executionClass === "DETERMINISTIC_TEST_DOUBLE" ? "warning" : "info"}
-            showIcon
-            message={executionClassLabel(detail.data.executionClass)}
-            description={detail.data.workerExecutable ? "Worker 可以执行该 Adapter。" : "Worker 当前不能执行该 Adapter。"}
-          />
-          {detail.data.adapterName === 'configurable-http' && ((detail.data.adapterConfig as JsonRecord)?.static_fields as JsonRecord)?.kb_id != null ?
-            <KnowledgePreview key={projectId+detailId} token={token} projectId={projectId} version={detailId}/> : <>
-          <SafeJson value={detail.data} />
-          <Button
-            loading={busy==="test"} disabled={!!busy}
-            onClick={async () => {
-              setBusy("test");
-              setError(null);
-              try {
-                const result = await api.testTarget(token, projectId, text(detail.data?.targetId), text(detail.data?.id));
-                setNotice(null);
-                const message = `连接测试：${text(result.status)} ${text(result.message)}`;
-                if (result.status === 'PASSED') setNotice(message);
-                else setError(message);
-              } catch (caught) {
-                setError(errorPresentation(caught).detail);
-              } finally {setBusy("");}
-            }}
-          >
-            连接测试
-          </Button></>}
-        </Space>
-      ) : null}
-      <CustomsConnect
-        token={token}
-        projectId={projectId}
-        open={customsOpen}
-        onClose={() => setCustomsOpen(false)}
-        onConnected={(message) => {
-          setNotice(message);
-          void queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
-        }}
-        onError={setError}
-      />
+      <div className="target-board">
+        <section className="manage-block">
+          <div className="panel-head">
+            <div>
+              <h2>已接入</h2>
+              <p className="muted">连接测试在右侧。结果写在这一行，不展开配置。</p>
+            </div>
+          </div>
+          <QueryState isLoading={targets.isLoading} error={targets.error} empty={listed.length === 0}>
+            <Table
+              rowKey={(row) => text(row.id)}
+              dataSource={listed}
+              pagination={false}
+              columns={[
+                { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
+                {
+                  title: "类型",
+                  dataIndex: "targetType",
+                  width: 110,
+                  render: (value) => targetTypeLabel(value),
+                },
+                {
+                  title: "接法",
+                  width: 120,
+                  render: (_value: unknown, row: JsonRecord) => faceOf(faces.data, row).method,
+                },
+                {
+                  title: "地址",
+                  render: (_value: unknown, row: JsonRecord) => (
+                    <span className="target-address">{faceOf(faces.data, row).address}</span>
+                  ),
+                },
+                {
+                  title: "来源",
+                  width: 150,
+                  render: (_value: unknown, row: JsonRecord) => faceOf(faces.data, row).source,
+                },
+                {
+                  title: "最近测试",
+                  width: 220,
+                  render: (_value: unknown, row: JsonRecord) => {
+                    const probe = probes[text(row.id)];
+                    if (testingId === text(row.id)) {
+                      return <span className="target-result">测试中</span>;
+                    }
+                    if (!probe) {
+                      return <span className="target-result">还没测过</span>;
+                    }
+                    return <span className={`target-result is-${probe.tone}`}>{probe.text}</span>;
+                  },
+                },
+                {
+                  title: "操作",
+                  width: 180,
+                  align: "right",
+                  render: (_value: unknown, row: JsonRecord) => (
+                    <span className="table-actions">
+                      <Button size="small" loading={testingId === text(row.id)} onClick={() => void testConnection(row)}>
+                        连接测试
+                      </Button>
+                      <DeleteButton
+                        title={`删除 ${text(row.name) || "这个系统"}？`}
+                        description="确认后只删除这条接入记录。已经被测评用过的系统会拒绝删除。"
+                        onConfirm={() => removeTarget(row)}
+                      />
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </QueryState>
+        </section>
+        <section>
+          <Button type="link" style={{ paddingLeft: 0 }} onClick={() => setBuiltinOpen((open) => !open)}>
+            {builtinOpen ? "收起内置示例" : "登记内置示例"}
+          </Button>
+          <p className="muted">内置示例只登记平台自带的确定性适配器，不连接外部项目。</p>
+          {builtinOpen ? (
+            <Form
+              layout="inline"
+              style={{ marginTop: 12 }}
+              onFinish={async (values: { name: string; targetType: string; adapterName: string }) => {
+                const adapter = ADAPTERS.find((item) => item.value === values.adapterName);
+                const adapterConfig: JsonRecord = {};
+                if (values.adapterName === "advanced-rag") {
+                  adapterConfig.retrieval_strategy = "bm25";
+                }
+                try {
+                  const target = await api.createTarget(token, projectId, {
+                    name: values.name,
+                    targetType: values.targetType,
+                  });
+                  await api.createTargetVersion(token, projectId, text(target.id), {
+                    adapterName: values.adapterName,
+                    adapterConfig,
+                    capabilities: adapter?.capabilities ?? [],
+                    publish: true,
+                  });
+                  const source =
+                    values.adapterName === "deterministic-bm25-rag" || values.adapterName === "scripted-agent"
+                      ? "DETERMINISTIC_TEST_DOUBLE"
+                      : "EXTERNAL_UNVALIDATED";
+                  toast(`${values.name} 已登记为 ${executionClassLabel(source)}`);
+                  setBuiltinOpen(false);
+                  await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+                } catch (caught) {
+                  toast(errorPresentation(caught).detail, "bad");
+                }
+              }}
+            >
+              <Form.Item name="name" rules={[{ required: true }]}>
+                <Input placeholder="名称" />
+              </Form.Item>
+              <Form.Item name="targetType" initialValue="RAG">
+                <Select
+                  style={{ width: 120 }}
+                  options={[
+                    { value: "RAG", label: "RAG" },
+                    { value: "AGENT", label: "Agent" },
+                    { value: "LLM", label: "通用 LLM" },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item name="adapterName" initialValue="deterministic-bm25-rag">
+                <Select style={{ width: 240 }} options={ADAPTERS.map((item) => ({ value: item.value, label: item.label }))} />
+              </Form.Item>
+              <Button htmlType="submit">登记</Button>
+            </Form>
+          ) : null}
+        </section>
+      </div>
       <ConnectWizard
         open={wizardOpen}
         token={token}
         projectId={projectId}
-        providers={providers.data ?? []}
         onClose={() => setWizardOpen(false)}
-        onCreated={(message) => {
-          setNotice(message);
-          setWizardOpen(false);
+        onCreated={(message, connected) => {
+          toast(message, connected ? undefined : "bad");
+          if (connected) {
+            setWizardOpen(false);
+          }
           void queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
         }}
       />
     </div>
   );
+}
+
+function faceOf(faces: Record<string, JsonRecord | null> | undefined, row: JsonRecord) {
+  if (!faces) {
+    return { method: "读取中", address: "读取中", source: "读取中" };
+  }
+  return targetFace(faces[text(row.id)] ?? null);
 }

@@ -141,9 +141,11 @@ it("uses the extended frozen version after Judge verification and blocks incompa
     evaluatorVersionIds: ["e", "r"],
     benchmarkVersionId: "ext",
   });
+  const button = screen.getByRole("button", { name: "开始评测" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
   check.mockResolvedValue({ incompatibleMetrics: [{ name: "mrr", reasons: ["missing fields"] }] });
-  fireEvent.click(start);
+  fireEvent.click(button);
   await screen.findByText(/missing fields/);
   expect(create).toHaveBeenCalledTimes(2);
-  expect((screen.getByRole("button", { name: "开始评测" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(button.disabled).toBe(true);
 });

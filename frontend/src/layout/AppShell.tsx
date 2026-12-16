@@ -14,10 +14,12 @@ import {
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Form, Input, Modal, Select } from "antd";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
+import { PROJECT_PLATFORMS, platformLabel } from "../projects/platform";
 import { useSession } from "../session";
 
 const groups: { label: string; items: { key: string; icon: ReactNode; label: string }[] }[] = [
@@ -62,24 +64,21 @@ function selectedKey(pathname: string): string {
 }
 
 export function AppShell() {
-  const mainRef=useRef<HTMLDivElement>(null);
-  const route=useLocation().pathname;
-  useLayoutEffect(()=>{if(mainRef.current)mainRef.current.scrollTop=0;if(document.scrollingElement)document.scrollingElement.scrollTop=0},[route]);
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const { session, openProject, leave } = useSession();
   const current = selectedKey(location.pathname);
+  const onOverview = location.pathname === "/";
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const projects = useQuery({
     queryKey: ["workspace-projects", session?.username],
     queryFn: ({ signal }) => api.listWorkspaceProjects(session?.token ?? "", signal),
   });
   const options = (projects.data?.data ?? []).map((item) => ({
     value: text(item.id),
-    label: `${text(item.category) || "未分类"} / ${text(item.name)}`,
+    label: `${platformLabel(text(item.category))} / ${text(item.name)}`,
     projectName: text(item.name),
     category: text(item.category) || "未分类",
   }));
@@ -123,34 +122,33 @@ export function AppShell() {
           </button>
         </div>
       </aside>
-      <div className="shell-main" ref={mainRef}>
-        <header className="workspace-bar">
-          <Select
-            showSearch
-            optionFilterProp="label"
-            onDropdownVisibleChange={(open) => { if (open) void projects.refetch(); }}
-            className="project-picker"
-            value={options.some((item) => item.value === session?.projectId) ? session?.projectId : undefined}
-            loading={projects.isLoading}
-            options={options}
-            placeholder={session?.projectName ? `${session.category || "未分类"} / ${session.projectName}` : "选择项目"}
-            onChange={(value) => {
-              const picked = options.find((item) => item.value === value);
-              if (!picked) {
-                return;
-              }
-              openProject({
-                projectId: picked.value,
-                projectName: picked.projectName,
-                category: picked.category,
-              });
-              if (window.location.pathname !== "/targets") navigate("/");
-            }}
-          />
-          <Button type="primary" onClick={() => setCreating(true)}>
-            创建项目
-          </Button>
-        </header>
+      <div className="shell-main">
+        {onOverview ? (
+          <header className="workspace-bar">
+            <Select
+              className="project-picker"
+              value={options.some((item) => item.value === session?.projectId) ? session?.projectId : undefined}
+              loading={projects.isLoading}
+              options={options}
+              placeholder={session?.projectName ? `${platformLabel(session.category)} / ${session.projectName}` : "选择项目"}
+              onChange={(value) => {
+                const picked = options.find((item) => item.value === value);
+                if (!picked) {
+                  return;
+                }
+                openProject({
+                  projectId: picked.value,
+                  projectName: picked.projectName,
+                  category: picked.category,
+                });
+                navigate("/");
+              }}
+            />
+            <Button type="primary" onClick={() => setCreating(true)}>
+              创建项目
+            </Button>
+          </header>
+        ) : null}
         <Outlet key={session?.projectId ?? "no-project"} />
       </div>
       <Modal
@@ -161,7 +159,6 @@ export function AppShell() {
         cancelText="取消"
         onCancel={() => {
           setCreating(false);
-          setError(null);
         }}
         footer={null}
         destroyOnClose
@@ -170,11 +167,10 @@ export function AppShell() {
           layout="vertical"
           onFinish={async (values: { name: string; category: string }) => {
             setBusy(true);
-            setError(null);
             try {
               const created = await api.createWorkspaceProject(session?.token ?? "", {
                 name: values.name.trim(),
-                category: values.category.trim() || "未分类",
+                category: values.category,
               });
               openProject({
                 projectId: created.id,
@@ -185,7 +181,7 @@ export function AppShell() {
               setCreating(false);
               navigate("/");
             } catch (caught) {
-              setError(errorPresentation(caught).detail);
+              toast(errorPresentation(caught).detail, "bad");
             } finally {
               setBusy(false);
             }
@@ -194,10 +190,12 @@ export function AppShell() {
           <Form.Item name="name" label="项目名称" rules={[{ required: true, message: "请填写项目名称" }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="category" label="分类" initialValue={session?.category || "海关"}>
-            <Input />
+          <Form.Item name="category" label="评测类型" rules={[{ required: true, message: "请选择评测类型" }]}>
+            <Select
+              placeholder="这个项目只做一种评测"
+              options={PROJECT_PLATFORMS.map((item) => ({ value: item.value, label: item.label }))}
+            />
           </Form.Item>
-          {error ? <p className="trace-status bad">{error}</p> : null}
           <Button type="primary" htmlType="submit" loading={busy}>
             创建并进入
           </Button>

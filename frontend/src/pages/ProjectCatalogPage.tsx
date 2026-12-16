@@ -1,16 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { Button, Form, Input } from "antd";
+import { Button, Form, Input, Select } from "antd";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import { defaultProject } from "../projects/groupProjects";
+import { PROJECT_PLATFORMS } from "../projects/platform";
 import { useSession } from "../session";
 
 export function ProjectCatalogPage() {
   const { session, openProject } = useSession();
   const token = session?.token ?? "";
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const projects = useQuery({
     queryKey: ["workspace-projects", session?.username],
     queryFn: ({ signal }) => api.listWorkspaceProjects(token, signal),
@@ -60,11 +61,10 @@ export function ProjectCatalogPage() {
           onFinish={async (values: { name: string; category: string }) => {
             if (busy) return;
             setBusy(true);
-            setError(null);
             try {
               const created = await api.createWorkspaceProject(token, {
                 name: values.name.trim(),
-                category: values.category.trim() || "未分类",
+                category: values.category,
               });
               openProject({
                 projectId: created.id,
@@ -72,7 +72,7 @@ export function ProjectCatalogPage() {
                 category: created.category,
               });
             } catch (caught) {
-              setError(errorPresentation(caught).detail);
+              toast(errorPresentation(caught).detail, "bad");
             } finally {
               setBusy(false);
             }
@@ -81,10 +81,12 @@ export function ProjectCatalogPage() {
           <Form.Item name="name" label="项目名称" rules={[{ required: true, message: "请填写项目名称" }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="category" label="分类" initialValue="海关">
-            <Input />
+          <Form.Item name="category" label="评测类型" rules={[{ required: true, message: "请选择评测类型" }]}>
+            <Select
+              placeholder="这个项目只做一种评测"
+              options={PROJECT_PLATFORMS.map((item) => ({ value: item.value, label: item.label }))}
+            />
           </Form.Item>
-          {error ? <p className="trace-status bad">{error}</p> : null}
           <Button type="primary" htmlType="submit" loading={busy}>
             创建并进入
           </Button>

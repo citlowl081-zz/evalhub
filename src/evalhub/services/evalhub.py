@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
+from evalhub.adapters.electric import login_access_token, login_failure_message
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
 from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.application.agent_attribution import attribute_agent_trial
@@ -17,17 +18,26 @@ from evalhub.application.agent_observability import build_agent_trace_view
 from evalhub.application.agent_stability import build_stability_from_records
 from evalhub.application.comparison import compare_runs
 from evalhub.application.dataset_files import parse_dataset_bundle, parse_uploaded_dataset
+from evalhub.application.metric_ratios import metric_ratio
+from evalhub.application.pipeline_codes import assign_pipeline_codes
 from evalhub.application.provenance import (
     execution_class_for_adapter,
     worker_can_execute,
 )
 from evalhub.application.rag_attribution import attribute_rag_trial
+from evalhub.application.report_analysis import (
+    ANALYSIS_RESPONSE_SCHEMA,
+    analysis_brief,
+    analysis_prompt,
+    read_analysis,
+)
 from evalhub.application.scoring_standards import (
     SCORE_RESPONSE_SCHEMA,
     one_standard,
     require_scoring_case_type,
 )
 from evalhub.application.trace_records import (
+    group_trace_records,
     matches_trace_query,
     trace_record_detail,
     trace_record_summary,
@@ -260,10 +270,10 @@ class EvalHubService:
             if not endpoint:
                 raise ValueError("configurable-http requires endpoint")
             self._validate_target_url(endpoint, adapter_config)
-        if adapter_name == "customs-gateway":
+        if adapter_name in {"customs-gateway", "electric-kb"}:
             gateway = str(adapter_config.get("gateway_url") or "").strip()
             if not gateway:
-                raise ValueError("customs-gateway requires gateway_url")
+                raise ValueError(f"{adapter_name} requires gateway_url")
             for key in ("username_secret_ref", "password_secret_ref"):
                 ref = str(adapter_config.get(key) or "")
                 if not ref.startswith(("env://", "secret://")):
@@ -271,7 +281,7 @@ class EvalHubService:
             mode = str(adapter_config.get("agent_execution_mode", "")).upper()
             if mode not in {"MOCK", "TEST", "SANDBOX"}:
                 raise ValueError(
-                    "海关后台必须声明 agent_execution_mode 为 MOCK、TEST 或 SANDBOX"
+                    "账号登录系统必须声明 agent_execution_mode 为 MOCK、TEST 或 SANDBOX"
                 )
             self._validate_target_url(gateway, adapter_config)
         target = TargetVersion(
@@ -289,9 +299,11 @@ class EvalHubService:
 
     def test_target_connection(self, target_version_id: str) -> dict[str, Any]:
         target = self.repository.get_target(target_version_id)
+        if target.adapter_name == "customs-gateway":
+            return self._probe_customs_login(target)
+        if target.adapter_name == "electric-kb":
+            return self._probe_electric_login(target)
         endpoint = target.adapter_config.get("endpoint")
-        if not endpoint and target.adapter_config.get("gateway_url"):
-            endpoint = str(target.adapter_config["gateway_url"]).rstrip("/") + "/api/auth/me"
         if not endpoint:
             return {
                 "status": "NOT_APPLICABLE",
@@ -305,18 +317,134 @@ class EvalHubService:
             allowed_hosts=allowed,
             allow_private_networks=self.settings.allow_private_targets,
         )
-        policy.validate(endpoint, target.adapter_config)
+        policy.validate(str(endpoint), target.adapter_config)
         try:
             with httpx.Client(timeout=10, follow_redirects=False) as client:
-                response = client.get(endpoint)
-            return {
-                "status": "PASSED" if 200 <= response.status_code < 300 else "FAILED",
-                "message": f"GET HTTP {response.status_code}，未验证业务返回字段",
-                "httpStatus": response.status_code,
-                "latencyMs": int(response.elapsed.total_seconds() * 1000),
-            }
+                response = client.get(str(endpoint))
         except httpx.HTTPError as exc:
             return {"status": "FAILED", "error": type(exc).__name__}
+        return _http_probe(response)
+
+    def _probe_customs_login(self, target: TargetVersion) -> dict[str, Any]:
+        config = target.adapter_config
+        gateway = str(config.get("gateway_url") or "").rstrip("/")
+        if not gateway:
+            return {
+                "status": "NOT_APPLICABLE",
+                "message": "adapter does not expose an HTTP endpoint",
+            }
+        try:
+            username = EnvSecretResolver().resolve(str(config.get("username_secret_ref") or ""))
+            password = EnvSecretResolver().resolve(str(config.get("password_secret_ref") or ""))
+        except (KeyError, ValueError) as exc:
+            detail = exc.args[0] if exc.args else str(exc)
+            return {
+                "status": "FAILED",
+                "error": "CUSTOMS_SECRET_MISSING",
+                "message": f"API 进程没有登录账号。{detail}",
+            }
+        endpoint = f"{gateway}/api/auth/login"
+        allowed = effective_allowed_hosts(
+            config.get("allowed_hosts", []),
+            self.settings.allowed_target_hosts,
+        )
+        policy = EndpointPolicy(
+            allowed_hosts=allowed,
+            allow_private_networks=self.settings.allow_private_targets,
+        )
+        policy.validate(endpoint, config)
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                response = client.post(
+                    endpoint,
+                    json={"username": username, "password": password},
+                )
+        except httpx.HTTPError as exc:
+            return {"status": "FAILED", "error": type(exc).__name__}
+        token = ""
+        if response.status_code < 300:
+            try:
+                token = str(response.json().get("token") or "")
+            except ValueError:
+                token = ""
+        latency_ms = _latency_ms(response)
+        if response.status_code < 300 and token:
+            return {
+                "status": "PASSED",
+                "httpStatus": response.status_code,
+                "latencyMs": latency_ms,
+                "message": "账号已登录",
+            }
+        message = "登录被拒绝" if response.status_code in {401, 403} else "登录没有返回令牌"
+        return {
+            "status": "FAILED",
+            "httpStatus": response.status_code,
+            "latencyMs": latency_ms,
+            "message": message,
+        }
+
+    def _probe_electric_login(self, target: TargetVersion) -> dict[str, Any]:
+        config = target.adapter_config
+        gateway = str(config.get("gateway_url") or "").rstrip("/")
+        if not gateway:
+            return {
+                "status": "NOT_APPLICABLE",
+                "message": "adapter does not expose an HTTP endpoint",
+            }
+        try:
+            username = EnvSecretResolver().resolve(str(config.get("username_secret_ref") or ""))
+            password = EnvSecretResolver().resolve(str(config.get("password_secret_ref") or ""))
+        except (KeyError, ValueError) as exc:
+            detail = exc.args[0] if exc.args else str(exc)
+            return {
+                "status": "FAILED",
+                "error": "ELECTRIC_SECRET_MISSING",
+                "message": f"API 进程没有电气知识库账号。{detail}",
+            }
+        endpoint = f"{gateway}/application/knowledge/api/v1/auth/login"
+        allowed = effective_allowed_hosts(
+            config.get("allowed_hosts", []),
+            self.settings.allowed_target_hosts,
+        )
+        policy = EndpointPolicy(
+            allowed_hosts=allowed,
+            allow_private_networks=self.settings.allow_private_targets,
+        )
+        policy.validate(endpoint, config)
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                response = client.post(
+                    endpoint,
+                    json={"username": username, "password": password},
+                )
+        except httpx.HTTPError as exc:
+            return {"status": "FAILED", "error": type(exc).__name__}
+        payload: Any = {}
+        if response.status_code < 300:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+        access_token = login_access_token(payload)
+        latency_ms = _latency_ms(response)
+        if response.status_code < 300 and access_token:
+            return {
+                "status": "PASSED",
+                "httpStatus": response.status_code,
+                "latencyMs": latency_ms,
+                "message": "账号已登录",
+            }
+        if response.status_code >= 300:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+        return {
+            "status": "FAILED",
+            "httpStatus": response.status_code,
+            "latencyMs": latency_ms,
+            "message": login_failure_message(payload, response.status_code),
+        }
 
     def _validate_target_url(self, url: str, adapter_config: dict[str, Any]) -> None:
         allowed = effective_allowed_hosts(
@@ -658,23 +786,39 @@ class EvalHubService:
             )
         if selected_mode != benchmark.rag_mode and "rag_mode" not in allowed_changes:
             raise ValueError("changing Benchmark rag_mode requires rag_mode in allowed changes")
-        selected_evaluators = list(evaluator_version_ids or benchmark.evaluator_version_ids)
-        if evaluator_version_ids == [] or not set(selected_evaluators).issubset(
-            benchmark.evaluator_version_ids
+        if (
+            evaluator_version_ids is not None
+            and len(evaluator_version_ids) != len(set(evaluator_version_ids))
         ):
-            raise ValueError("select at least one evaluator frozen by this BenchmarkVersion")
-        if len(selected_evaluators) != len(set(selected_evaluators)):
             raise ValueError("evaluatorVersionIds must not contain duplicates")
-        if not judge_ids and not (
-            selected_mode == RagEvaluationMode.RETRIEVAL_ONLY
-            and all(case.case_type == CaseType.RAG for case in dataset.cases)
-        ):
-            attached = self._project_judge(dataset.id)
-            if attached is not None:
-                rubric_id, judge_id = attached
-                if rubric_id not in selected_evaluators:
-                    selected_evaluators.append(rubric_id)
-                judge_ids = [judge_id]
+        llm_metric_ids = {
+            evaluator_id
+            for evaluator_id in (evaluator_version_ids or [])
+            if self.repository.get_evaluator(evaluator_id).config.get("requiresLLM")
+        }
+        wants_project_judge = not judge_ids and (
+            evaluator_version_ids is None or bool(llm_metric_ids)
+        )
+        attached = self._project_judge(dataset.id) if wants_project_judge else None
+        attach_trace = (
+            evaluator_version_ids is None
+            and any(case.case_type == CaseType.AGENT for case in dataset.cases)
+            and Capability.TOOLS in target.capabilities
+        )
+        trace_ids: list[str] = []
+        if attach_trace:
+            self.ensures_builtin_evaluators()
+            trace_ids = [self._evaluator_id(name) for name in _AGENT_TRACE_METRICS]
+        selected_evaluators, judge_ids = resolve_run_metrics(
+            requested=evaluator_version_ids,
+            benchmark_ids=list(benchmark.evaluator_version_ids),
+            rubric_id=attached[0] if attached else None,
+            project_judge_id=attached[1] if attached else None,
+            supplied_judge_ids=judge_ids,
+            llm_metric_ids=llm_metric_ids,
+            trace_metric_ids=trace_ids,
+            attach_trace=attach_trace,
+        )
         compatibility = self.rag_compatibility(
             benchmark_version_id=benchmark_version_id,
             target_version_id=target_version_id,
@@ -862,6 +1006,35 @@ class EvalHubService:
         )
         return benchmark.id
 
+    def _latest_metric_results(self, run_id: str) -> list[dict[str, Any]]:
+        """Newest result per metric. A later rescore does not hide the original judge score."""
+        rows: list[dict[str, Any]] = []
+        for trial in self.repository.list_trials(run_id):
+            if trial.execution_result_id is None:
+                continue
+            chosen: dict[str, Any] = {}
+            for batch in self.repository.list_batches(trial.execution_result_id):
+                for result in self.repository.list_results(batch.id):
+                    chosen[result.score.metric_key] = result
+            for result in chosen.values():
+                rows.append(
+                    {
+                        "trialId": trial.id,
+                        "caseKey": trial.case_key,
+                        "metricKey": result.score.metric_key,
+                        "status": result.status.value,
+                        "value": result.score.value.numeric,
+                        "normalized": result.score.normalized,
+                        "ratio": metric_ratio(
+                            result.score.metric_key,
+                            result.status.value,
+                            result.score.evidence,
+                        ),
+                        "reason": _metric_note(result),
+                    }
+                )
+        return rows
+
     def _evaluator_id(self, name: str) -> str:
         return next(
             str(row["id"])
@@ -989,6 +1162,7 @@ class EvalHubService:
                 "openai-compatible-agent",
                 "deterministic-bm25-rag",
                 "advanced-rag",
+                "customs-gateway",
             }
             or target.adapter_config.get("provides_environment_snapshot")
             or target.adapter_config.get("response_mapping", {}).get("environmentSnapshot")
@@ -1149,16 +1323,7 @@ class EvalHubService:
         standard_id: str | None,
     ) -> tuple[dict[str, Any], dict[str, Any], str]:
         lane = self._scoring_lane(dataset_version_id)
-        model = next(
-            (
-                row
-                for row in self.repository.list_model_provider_versions()
-                if row.get("purpose") == ModelProviderPurpose.JUDGE.value
-                and row.get("caseType") == lane
-                and row.get("active")
-            ),
-            None,
-        )
+        model = self._active_judge_model(lane)
         if model is None:
             raise ValueError(f"模型配置里还没有使用中的 {lane} 打分模型")
         standard = one_standard(self.repository.list_evaluation_standards(), lane)
@@ -1176,7 +1341,11 @@ class EvalHubService:
         return self._evaluator_id("rubric_judge"), judge_id
 
     def judge_scores(self, run_id: str) -> list[dict[str, Any]]:
-        """Latest judge-backed batch of every trial, newest first."""
+        """Latest rubric score of every trial.
+
+        A later rescore of process metrics still carries the run's judge config,
+        so the newest judge-tagged batch is not always the prompt score.
+        """
         rows = []
         for trial in self.repository.list_trials(run_id):
             row: dict[str, Any] = {
@@ -1191,26 +1360,37 @@ class EvalHubService:
                 "error": None,
             }
             if trial.execution_result_id:
-                batches = [
-                    batch
-                    for batch in self.repository.list_batches(trial.execution_result_id)
-                    if batch.judge_config_version_ids
-                ]
+                batches = sorted(
+                    (
+                        batch
+                        for batch in self.repository.list_batches(trial.execution_result_id)
+                        if batch.judge_config_version_ids
+                    ),
+                    key=lambda item: item.created_at,
+                    reverse=True,
+                )
                 if batches:
-                    batch = max(batches, key=lambda item: item.created_at)
-                    results = self.repository.list_results(batch.id)
+                    batch = batches[0]
+                    newest_results = self.repository.list_results(batch.id)
+                    rubric = _rubric_result(newest_results)
+                    if rubric is None and newest_results:
+                        for older in batches[1:]:
+                            found = _rubric_result(self.repository.list_results(older.id))
+                            if found is not None:
+                                batch = older
+                                rubric = found
+                                break
                     row.update(
                         batchId=batch.id,
                         status=batch.status.value,
                         judgeConfigVersionId=batch.judge_config_version_ids[0],
                     )
-                    if results:
-                        result = results[0]
+                    if rubric is not None:
                         row.update(
-                            status=result.status.value,
-                            score=result.score.normalized,
-                            reason=result.score.reason,
-                            error=result.error.message if result.error else None,
+                            status=rubric.status.value,
+                            score=rubric.score.normalized,
+                            reason=rubric.score.reason,
+                            error=rubric.error.message if rubric.error else None,
                         )
             rows.append(row)
         return rows
@@ -1281,25 +1461,27 @@ class EvalHubService:
                     "spec": run.spec.model_dump(mode="json"),
                 }
             )
+        assign_pipeline_codes(rows)
         lane_counts = {"ALL": len(rows)}
         for row in rows:
             key = row["lane"] or "OTHER"
             lane_counts[key] = lane_counts.get(key, 0) + 1
+        in_lane = [row for row in rows if not lane or (row["lane"] or "OTHER") == lane]
         status_counts: dict[str, int] = {}
-        for row in rows:
+        for row in in_lane:
             status_counts[row["status"]] = status_counts.get(row["status"], 0) + 1
         needle = (query or "").strip().lower()
         statuses = {item for item in (status or "").split(",") if item}
         selected = [
             row
-            for row in rows
-            if (not lane or (row["lane"] or "OTHER") == lane)
-            and (not statuses or row["status"] in statuses)
+            for row in in_lane
+            if (not statuses or row["status"] in statuses)
             and (
                 not needle
                 or needle in str(row["name"]).lower()
                 or needle in str(row["datasetName"] or "").lower()
                 or needle in str(row["targetName"] or "").lower()
+                or needle in str(row.get("pipelineCode") or "").lower()
                 or needle in row["id"]
             )
         ]
@@ -1314,12 +1496,98 @@ class EvalHubService:
             ]
             row["scoredCount"] = len(scores)
             row["averageScore"] = sum(scores) / len(scores) if scores else None
-            row["totalTrials"] = len(self.repository.list_trials(row["id"]))
+            _attach_trial_progress(row, self.repository.list_trials(row["id"]))
         return {
             "data": items,
             "pagination": {"page": page, "pageSize": page_size, "total": len(selected)},
             "laneCounts": lane_counts,
             "statusCounts": status_counts,
+        }
+
+    def _active_judge_model(self, lane: str) -> dict[str, Any] | None:
+        return next(
+            (
+                row
+                for row in self.repository.list_model_provider_versions()
+                if row.get("purpose") == ModelProviderPurpose.JUDGE.value
+                and row.get("caseType") == lane
+                and row.get("active")
+            ),
+            None,
+        )
+
+    def _assistant_card(self, dataset_version_id: str) -> dict[str, Any]:
+        try:
+            lane = self._scoring_lane(dataset_version_id)
+        except ValueError:
+            return {"lane": None, "modelName": None, "available": False}
+        model = self._active_judge_model(lane)
+        return {
+            "lane": lane,
+            "modelName": None if model is None else model.get("name"),
+            "available": model is not None,
+        }
+
+    def _judge_provider(self, provider: ModelProviderVersion) -> OpenAICompatibleJudgeProvider:
+        defaults = {
+            "timeout_seconds": provider.timeout_seconds,
+            "max_tokens": provider.max_tokens,
+            "temperature": provider.temperature,
+            **provider.extra_params,
+        }
+        return OpenAICompatibleJudgeProvider(
+            base_url=provider.base_url,
+            secret_ref=provider.secret_ref,
+            secret_resolver=EnvSecretResolver(),
+            default_generation_params={
+                key: value for key, value in defaults.items() if value is not None
+            },
+            policy=EndpointPolicy(
+                allowed_hosts=effective_allowed_hosts(
+                    provider.allowed_hosts,
+                    self.settings.allowed_model_hosts,
+                ),
+                allow_private_networks=self.settings.allow_private_targets,
+            ),
+            policy_config=provider.extra_params,
+        )
+
+    async def analyze_run(self, run_id: str) -> dict[str, Any]:
+        """Ask the lane's active scoring model to explain numbers already computed."""
+        run = self.repository.get_run(run_id)
+        lane = self._scoring_lane(run.spec.dataset_version_id)
+        model = self._active_judge_model(lane)
+        if model is None:
+            raise ValueError(f"模型配置里还没有使用中的 {lane} 打分模型")
+        provider_version = self.repository.get_model_provider_version(str(model["id"]))
+        try:
+            summary = self.repository.get_summary(run_id).model_dump(mode="json")
+        except RepositoryError:
+            summary = None
+        brief = analysis_brief(
+            lane=lane,
+            status=run.status.value,
+            summary=summary,
+            metric_results=self._latest_metric_results(run_id),
+            judge_scores=self.judge_scores(run_id),
+        )
+        response = await self._judge_provider(provider_version).invoke(
+            JudgeRequest(
+                prompt=analysis_prompt(lane, brief),
+                response_schema=ANALYSIS_RESPONSE_SCHEMA,
+                model=provider_version.model_id,
+                generation_params={
+                    "temperature": 0.2,
+                    "max_tokens": 800,
+                    "timeout_seconds": provider_version.timeout_seconds,
+                },
+            ),
+            EvaluationRuntime(timeout_seconds=provider_version.timeout_seconds),
+        )
+        return {
+            "lane": lane,
+            "modelName": model.get("name"),
+            **read_analysis(response),
         }
 
     def _scoring_lane(self, dataset_version_id: str) -> str:
@@ -1374,6 +1642,7 @@ class EvalHubService:
             "incomplete": sum(item.status.value == "INCOMPLETE" for item in trials),
             "cancelled": sum(item.status.value == "CANCELLED" for item in trials),
             "summary": summary,
+            "lane": self._assistant_card(run.spec.dataset_version_id)["lane"],
         }
 
     def run_attributions(self, run_id: str) -> list[dict[str, Any]]:
@@ -1509,12 +1778,20 @@ class EvalHubService:
         page: int,
         page_size: int,
         query: str | None,
+        group_by: str | None = None,
+        hide_legacy: bool = False,
     ) -> dict[str, Any]:
+        codes = self._pipeline_codes()
         items = []
         for saved in self.repository.list_saved_traces():
             summary = trace_record_summary(*saved)
+            summary["pipelineCode"] = codes.get(str(summary["runId"]))
+            if hide_legacy and summary["legacy"]:
+                continue
             if matches_trace_query(summary, query or ""):
                 items.append(summary)
+        if group_by == "run":
+            items = group_trace_records(items, self._run_label)
         start = (page - 1) * page_size
         return {
             "data": items[start : start + page_size],
@@ -1526,13 +1803,35 @@ class EvalHubService:
             },
         }
 
+    def _pipeline_codes(self) -> dict[str, str]:
+        rows = [
+            {"id": run.id, "createdAt": run.created_at.isoformat()}
+            for run in self.repository.list_runs(limit=1000)
+        ]
+        assign_pipeline_codes(rows)
+        return {str(row["id"]): str(row["pipelineCode"]) for row in rows}
+
+    def _run_label(self, run_id: str) -> dict[str, Any]:
+        try:
+            run = self.repository.get_run(run_id)
+        except RepositoryError:
+            return {"runName": None, "runStatus": None, "runCreatedAt": None}
+        return {
+            "runName": run.spec.name,
+            "runStatus": run.status.value,
+            "runCreatedAt": run.created_at.isoformat(),
+        }
+
     def get_trace_record(self, trace_id: str) -> dict[str, Any]:
         saved = self.repository.get_saved_trace(trace_id)
         if saved is None:
             raise RepositoryError("trace not found")
-        return trace_record_detail(*saved)
+        detail = trace_record_detail(*saved)
+        detail["pipelineCode"] = self._pipeline_codes().get(str(detail["runId"]))
+        return detail
 
     def run_agent_report(self, run_id: str) -> dict[str, Any]:
+        run = self.repository.get_run(run_id)
         summary = self.repository.get_summary(run_id).model_dump(mode="json")
         stability = self.run_agent_stability(run_id)
         attributions = self.run_agent_attributions(run_id)
@@ -1545,6 +1844,8 @@ class EvalHubService:
             "failureCategories": breakdown,
             "attributions": attributions,
             "caseOutcomes": stability.get("cases", []),
+            "metricResults": self._latest_metric_results(run_id),
+            **self._report_lane(run),
         }
 
     def agent_environment_configs(
@@ -1570,7 +1871,12 @@ class EvalHubService:
             if case.case_type == CaseType.AGENT
         ]
 
+    def _report_lane(self, run: EvaluationRun) -> dict[str, Any]:
+        card = self._assistant_card(run.spec.dataset_version_id)
+        return {"lane": card["lane"], "assistant": card}
+
     def run_report(self, run_id: str) -> dict[str, Any]:
+        run = self.repository.get_run(run_id)
         summary = self.repository.get_summary(run_id).model_dump(mode="json")
         run = self.repository.get_run(run_id)
         dataset = self.repository.get_dataset(run.spec.dataset_version_id)
@@ -1610,6 +1916,7 @@ class EvalHubService:
             "attributions": attributions,
             "agentAttributions": self.run_agent_attributions(run_id),
             "agentStability": self.run_agent_stability(run_id),
+            **self._report_lane(run),
         }
 
     def compare_runs(self, left_run_id: str, right_run_id: str) -> dict[str, Any]:
@@ -1675,14 +1982,8 @@ class EvalHubService:
         spec = _BOOTSTRAP_SPECS.get(kind)
         if spec is None:
             raise ValueError(f"unknown workspace bootstrap kind: {kind}")
-        dataset_id = next(
-            (
-                item["id"]
-                for item in self.repository.list_datasets()
-                if item["name"] == spec["dataset_name"]
-            ),
-            None,
-        ) or self.create_dataset(
+        dataset_id = _named_id(self.repository.list_datasets(), spec["dataset_name"])
+        dataset_id = dataset_id or self.create_dataset(
             name=spec["dataset_name"],
             kind=spec["dataset_kind"],
             description=spec["description"],
@@ -1705,14 +2006,11 @@ class EvalHubService:
                 case_type=spec["case_type"],
                 publish=True,
             )
-        target_id = next(
-            (
-                item["id"]
-                for item in self.repository.list_targets()
-                if item["name"] == spec["target_name"]
-            ),
-            None,
-        ) or self.create_target(name=spec["target_name"], target_type=spec["target_type"])
+        target_id = _named_id(self.repository.list_targets(), spec["target_name"])
+        target_id = target_id or self.create_target(
+            name=spec["target_name"],
+            target_type=spec["target_type"],
+        )
         target = self.create_target_version(
             target_id=target_id,
             adapter_name=spec["adapter_name"],
@@ -1720,13 +2018,9 @@ class EvalHubService:
             capabilities=set(spec["capabilities"]),
             publish=True,
         )
-        benchmark_id = next(
-            (
-                item["id"]
-                for item in self.repository.list_benchmarks()
-                if item["name"] == spec["benchmark_name"]
-            ),
-            None,
+        benchmark_id = _named_id(
+            self.repository.list_benchmarks(),
+            spec["benchmark_name"],
         ) or self.create_benchmark(
             name=spec["benchmark_name"],
             benchmark_type=spec["benchmark_type"],
@@ -1779,6 +2073,78 @@ class EvalHubService:
             "trialsPerCase": spec["trials_per_case"],
             "note": spec["note"],
         }
+
+
+_AGENT_TRACE_METRICS = (
+    "tool_execution_success_rate",
+    "invalid_tool_call_rate",
+    "redundant_tool_call_count",
+    "recovery_success_rate",
+)
+
+
+def resolve_run_metrics(
+    *,
+    requested: list[str] | None,
+    benchmark_ids: list[str],
+    rubric_id: str | None,
+    project_judge_id: str | None,
+    supplied_judge_ids: list[str],
+    llm_metric_ids: set[str],
+    trace_metric_ids: list[str],
+    attach_trace: bool,
+) -> tuple[list[str], list[str]]:
+    """Use an explicit metric list as-is. Omit it and the run keeps the previous defaults."""
+    chosen = requested is not None
+    selected = list(requested if chosen else benchmark_ids)
+    judge_ids = list(supplied_judge_ids)
+    if not chosen and attach_trace:
+        for item in trace_metric_ids:
+            if item not in selected:
+                selected.append(item)
+    if judge_ids:
+        return selected, judge_ids
+    if not chosen:
+        if project_judge_id is not None and rubric_id is not None and rubric_id not in selected:
+            selected.append(rubric_id)
+        if project_judge_id is not None:
+            judge_ids = [project_judge_id]
+        return selected, judge_ids
+    if project_judge_id is not None and any(item in llm_metric_ids for item in selected):
+        judge_ids = [project_judge_id]
+    return selected, judge_ids
+
+
+def _rubric_result(results: list[Any]) -> Any | None:
+    return next((item for item in results if item.score.metric_key == "rubric_judge"), None)
+
+
+def _attach_trial_progress(row: dict[str, Any], trials: list[Any]) -> None:
+    statuses = [trial.status.value for trial in trials]
+    row["totalTrials"] = len(trials)
+    row["completedTrials"] = sum(item == "COMPLETED" for item in statuses)
+    failed = {"TARGET_FAILED", "PLATFORM_FAILED", "TIMED_OUT"}
+    row["failedTrials"] = sum(item in failed for item in statuses)
+    row["runningTrials"] = sum(item == "RUNNING" for item in statuses)
+    row["pendingTrials"] = sum(item == "PENDING" for item in statuses)
+    row["incompleteTrials"] = sum(item == "INCOMPLETE" for item in statuses)
+    row["cancelledTrials"] = sum(item == "CANCELLED" for item in statuses)
+
+
+def _metric_note(result: Any) -> str:
+    evidence = result.score.evidence or {}
+    key = result.score.metric_key
+    status = result.status.value
+    if key == "tool_execution_success_rate" and "totalCalls" in evidence:
+        return f"成功 {evidence.get('successfulCalls', 0)} 次，共 {evidence['totalCalls']} 次"
+    if key == "redundant_tool_call_count" and "totalCalls" in evidence:
+        repeated = evidence.get("redundantSequences") or []
+        return f"重复 {len(repeated)} 次，共 {evidence['totalCalls']} 次调用"
+    if key == "recovery_success_rate" and status == "NOT_APPLICABLE":
+        return "这次没有失败的工具，不适用"
+    if status == "DATA_MISSING":
+        return result.score.reason or "缺少数据"
+    return str(result.score.reason or "")
 
 
 _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
@@ -1890,6 +2256,27 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
 }
+
+
+def _latency_ms(response: httpx.Response) -> int:
+    try:
+        return int(response.elapsed.total_seconds() * 1000)
+    except RuntimeError:
+        return 0
+
+
+def _http_probe(response: httpx.Response) -> dict[str, Any]:
+    passed = 200 <= response.status_code < 300
+    return {
+        "status": "PASSED" if passed else "FAILED",
+        "httpStatus": response.status_code,
+        "latencyMs": _latency_ms(response),
+        "message": "地址可以连上" if passed else "后台有响应，但不是成功状态",
+    }
+
+
+def _named_id(rows: list[dict[str, Any]], name: str) -> str | None:
+    return next((str(item["id"]) for item in rows if item.get("name") == name), None)
 
 
 def _candidate_dataset_path(filename: str) -> Path:

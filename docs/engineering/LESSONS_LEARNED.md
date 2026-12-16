@@ -363,72 +363,62 @@
 - 防复发规则：一个列表响应只能有一处分页，并返回 total。
 - 当前状态：已解决。
 
-## LL-031 旧 Vite 代理到退役 API 导致登录 404
+## LL-031 Judge 只看到截断的报告和无用的附件编码
 
-- 发生阶段：Phase 4 工作台本地联调。
-- 问题描述：登录页对 `admin / admin` 返回 `Not Found`，但 Compose API 同一账号可以正常登录。
-- 触发条件：`5173` 上残留的 Vite 进程带有 `VITE_PROXY_TARGET=http://127.0.0.1:58010`，而 `58010` 是缺少登录路由的旧开发 API。
-- 根本原因：开发服务器生命周期长于其代理目标；页面源码和 API 进程不是同一轮启动，错误被前端统一显示成登录失败。
-- 修复措施：停止旧 Vite，确认 `58000` 的 `/api/v1/login` 成功，再用 `VITE_PROXY_TARGET=http://127.0.0.1:58000` 重启 `5173`。
-- 涉及文件：本地运行状态；前端登录逻辑无需修改。
-- 验证方式：`curl http://127.0.0.1:5173/api/v1/login` 返回管理员 token；浏览器实际登录并打开项目总览。
-- 防复发规则：重启前端前先核对 Vite 进程的实际 `VITE_PROXY_TARGET`，代理目标必须与当前 Compose API 端口一致。
+- 发生阶段：Phase 4 海关 Target 联调。
+- 问题描述：海关报告约 30 万字，适配器只存前 2 万字，Judge 一直只评了约 6.6% 的报告；同时 `{input}` 带着 7 万多字符的审计报告 PDF base64。把完整数据放进 `output` 后，Judge 提示词达到 1.4 MB，返回 HTTP 400，Trial 变成 INCOMPLETE。
+- 触发条件：Target 返回大报告或用例带附件，且使用通用 `rubric_judge`。
+- 根本原因：适配器用字符数截断代替内容处理；报告 93% 是内联样式 HTML；Judge 把整个 `target_input` 和 `output` 原样序列化。
+- 修复措施：`output.report` 存去样式后的完整正文（约 2.2 万字）；原始报告和结构化结果放业务终态；Judge 省略 `contentBase64`，提示词超过预算时按 `##` 章节分段评分并按字数加权汇总，任一段失败即 JUDGE_ERROR。Judge 输入从 62,924 token 降到 16,214 token，且覆盖完整报告。
+- 涉及文件：`src/evalhub/adapters/customs.py`、`src/evalhub/evaluators/judge_backed.py`。
+- 回归测试：`tests/unit/test_rubric_judge_report.py`、`test_intake_cases_submit_the_form_and_start_the_analysis`。
+- 防复发规则：不要按字符数截断要评测的内容；先确认 Judge 实际收到的提示词大小和内容。
 - 当前状态：已解决。
 
-## LL-032 数据依赖选择器缺少空状态且跨项目残留旧选择
+## LL-032 页面改动反复构建镜像，把 Docker 虚拟磁盘撑满
 
-- 发生阶段：Phase 4 实验对比页。
-- 问题描述：当前项目没有评测任务时，两个 Run 下拉框为空但页面仍展示选择提示和大块空白；切换 Run 或项目后，旧批次的本地选择仍可能保留。
-- 触发条件：空项目打开实验对比，或选中 Run/Batch 后切换 Run 或右上角项目。
-- 根本原因：只处理了比较结果查询，没有处理 Run 列表的 loading/error/empty；依赖选择没有在输入变化时清空；页面本地状态未按项目隔离。
-- 修复措施：增加 Run 列表空状态和创建入口；左右 Run 互斥；Run 变化时清空对应 Batch；项目变化时按 `projectId` 重新挂载 Outlet。
-- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`、`frontend/src/styles.css`。
+- 发生阶段：Phase 4 工作台联调。
+- 问题描述：每次改页面都 `docker compose up --build web`。BuildKit 留下约 1.25GB 的依赖层，缓存堆到几十 GB。`docker_data.vhdx` 只增不减，并且当时不是稀疏文件，引擎在构建时内存不足后停止，工作台打不开。
+- 触发条件：为了看前端改动而重建 web 镜像。
+- 根本原因：镜像构建把 `npm ci` 和 `vite build` 放进 BuildKit；虚拟磁盘的高水位不会随缓存删除下降。
+- 修复措施：页面用宿主机 `npm run build`，`compose.override.yaml` 把 `frontend/dist` 只读挂进 web。构建缓存已清空，虚拟磁盘压缩后约 16.7GB。本机 `daemon.json` 把 BuildKit 保留量限在 8GB。
+- 涉及文件：`AGENTS.md`、`.cursor/rules/docker-dev.mdc`、本机 `compose.override.yaml`（不入库）。
+- 回归测试：无自动化测试。核对 `docker system df` 的 Build Cache 为 0，且 `58080` 返回宿主机包名。
+- 防复发规则：改 `frontend/` 不重建镜像。只有 Python、Dockerfile 或锁文件变了才重建对应服务，并设置 `COMPOSE_BAKE=false`。禁止 `docker system prune -a` 和删除数据卷。
+- 当前状态：已解决。
+
+## LL-033 空项目的实验对比没有去处，切换项目还会留下上一次的选择
+
+- 发生阶段：Phase 4 实验对比页。来自 `wz` 分支，合入时没有改本仓库的页面配色。
+- 问题描述：项目没有评测任务时，两个 Run 下拉框是空的，页面仍提示去选择。切换 Run 后，上一次的批次选择还在；切换项目后，页面本地状态也可能留在上一个项目。
+- 触发条件：空项目打开实验对比，或选中 Run 后切换 Run、切换右上角项目。
+- 根本原因：只处理了比较结果，没有处理 Run 列表为空；上游选择变化时没有清空批次；页面没有按项目重新挂载。
+- 修复措施：没有任务时给出创建入口；左右 Run 不能选同一条；更换 Run 时清空对应批次；项目变化时按 `projectId` 重新挂载页面。
+- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`。
 - 回归测试：`frontend/src/pages/ExperimentsPage.test.tsx`。
-- 防复发规则：由远端数据驱动的控件必须显式建模 loading/error/empty；上游选择变化时清空依赖状态；项目切换必须隔离页面本地状态。
+- 防复发规则：远端数据驱动的控件要写明没有数据时怎么办；上游选择一变就清空下游；项目切换要隔离页面本地状态。
 - 当前状态：已解决。
 
-## LL-033 创建评测依赖下拉把未选状态显示成空白
+## LL-034 重复 Bootstrap 会撞上同名数据集的唯一约束
 
-- 发生阶段：Phase 4 创建评测页。
-- 问题描述：Benchmark、Benchmark 版本、被测系统和被测系统版本在没有选择时都显示为空框；用户无法判断是尚未选择、正在加载、读取失败，还是项目没有数据。
-- 触发条件：首次进入创建评测页，或切换 Benchmark/Target 父项。
-- 根本原因：依赖选择组件没有 placeholder、loading/error/empty 状态；版本框在父项未选时仍可用；父项变化后没有清空旧版本值，隐藏 parent 字段还使用了不会更新的 initialValue。
-- 修复措施：补明确 placeholder 和 not-found 文案；父项未选时禁用版本框；父项变化时清空版本字段；读取失败和项目缺少资产时显示带跳转入口的 Alert；移除无效 hidden parent 字段。
-- 涉及文件：`frontend/src/pages/RunCreatePage.tsx`、`frontend/src/styles.css`。
-- 回归测试：`frontend/src/pages/RunCreatePage.test.tsx`。
-- 防复发规则：级联表单必须表达 loading/error/empty 和依赖先后关系；依赖变化必须清理下游值；未提交字段不能依赖只初始化一次的 hidden initialValue。
-- 当前状态：已解决。
-
-## LL-034 重复 Bootstrap 直接创建同名父资产触发唯一约束
-
-- 发生阶段：Phase 4 Agent Golden Path Bootstrap。
-- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，直接插入同名 Dataset 触发 `datasets_project_id_name_key` 唯一约束。
+- 发生阶段：Phase 4 Agent Golden Path。来自 `wz` 分支。
+- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，再插入同名 Dataset，触发 `datasets_project_id_name_key`。
 - 触发条件：同一项目重复执行 Workspace Bootstrap。
-- 根本原因：Bootstrap 只考虑了“每次创建新资产”，没有区分父资产名称唯一与冻结版本可追加。
-- 修复措施：Bootstrap 先按名称复用 Dataset/Target/Benchmark 父资产，再创建新的 DatasetVersion/TargetVersion/BenchmarkVersion；旧冻结版本保持不变。
+- 根本原因：Bootstrap 每次都新建父资产，没有把“名称唯一的父资产”和“可以追加的冻结版本”分开。
+- 修复措施：先按名称复用 Dataset、Target、Benchmark，再创建新的版本。旧版本保持不变。
 - 涉及文件：`src/evalhub/services/evalhub.py`。
 - 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
-- 防复发规则：可重复触发的资产引导必须明确父资产复用规则；重复操作只能追加新版本或返回既有冻结快照，不得覆盖旧版本或触发父表唯一约束。
+- 防复发规则：可以重复点的引导只能追加新版本或返回已有快照，不能再插入同名父资产，也不能覆盖旧版本。
 - 当前状态：已解决。
 
-## LL-035 RAG 示例必须同时验证语料、证据版本和评分输入
+## LL-035 重新评分没有写回运行汇总
 
-- 原因：独立维护的候选集和固定 BM25 语料不共享证据，只有执行成功不足以证明评测有效。
-- 修复：从同一语料构造定位信息与参考答案，仅把问题传给 Target；基线与可选 Ragas 分开冻结。
-- 回归：`test_rag_demo_matches_advanced_corpus`、`test_rag_quick_assets_and_compatibility` 和 `test_mock_judge_matches_native_prompts`。真实 Worker 验证 8 条中 7 条命中，错误注入未污染确定性指标。
-
-### 2026-12-15 · 检索快照回放
-
-原 Trace/Span 主键不能作为第二次写入的主键。保留源 Trace 的关联，生成新的回放主键，并用相同快照连续提交两次验证 PostgreSQL。区分采集 K 和回放评分 K，不能将回放耗时解释为在线延迟。
-
-### 2026-12-15 电气检索：严格来源与内容分开核对
-
-相同文字可能来自不同版本、不同文件。同分排序使副本排在前面时，保留来源排名和逐字匹配排名，不自动认定等价。候选题来自索引本身时，不能把命中率外推为线上业务准确率。
-
-- 只检索任务没有 Judge 分数不代表未评测。按冻结任务模式选择展示口径，以有效观测为分母；无分母不显示 0%。
-
-- 同一表格的多种提问会集中放大切片和副本差异。应在检索前跨文档冻结证据，并将副本复核与正式计分分开。
-
-- 轨迹详情以服务端记录确定任务，不能要求用户必须经带参数的报告链接进入。切换页面需重置实际滚动容器。
-
-2026-12-15：排序指标在截断前验证原始 rank；DCG、IDCG 和召回分母共享证据单位。不要用列表位置修补采集缺口或在展示层过滤正常空列表。迁移回归同时核对 revision 和表列。
+- 发生阶段：Phase 4 海关报告。
+- 问题描述：指标已经重新评出分数，页面上的评测覆盖仍按最初那次计算，试用状态也停在不完整。
+- 触发条件：对已有执行做 RESCORE，主批次里同一指标仍是 DATA_MISSING。
+- 根本原因：汇总每个试用只保留一个评分批次，后一次重评分会盖住主批次；重评分结束时也不回写试用状态和汇总。
+- 修复措施：分母沿用主批次的指标清单，同名指标取最新一次结果。重评分结束后更新试用状态并保存汇总。
+- 涉及文件：`src/evalhub/aggregators/default.py`、`src/evalhub/runner/engine.py`。
+- 回归测试：`tests/unit/test_rescore_coverage.py`。
+- 防复发规则：后补的分数必须替换同一指标的旧结果，不能另算一套覆盖率，也不能改试用状态。
+- 当前状态：已解决。

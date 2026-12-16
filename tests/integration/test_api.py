@@ -994,6 +994,22 @@ def test_a_run_can_start_from_a_dataset_without_a_benchmark(
     ).json()["spec"]
     assert len(spec["judgeConfigVersionIds"]) == 1
     assert spec["benchmarkVersionId"] == benchmarks[0]["spec"]["benchmarkVersionId"]
+    evaluators = {
+        item["id"]: item["name"]
+        for item in client.get(
+            f"/api/v1/projects/{project_id}/evaluators",
+            headers=headers,
+        ).json()
+    }
+    assert {
+        evaluators[item] for item in spec["evaluatorVersionIds"]
+    } >= {
+        "rubric_judge",
+        "tool_execution_success_rate",
+        "invalid_tool_call_rate",
+        "redundant_tool_call_count",
+        "recovery_success_rate",
+    }
     board = client.get(
         f"/api/v1/projects/{project_id}/runs/board",
         headers=headers,

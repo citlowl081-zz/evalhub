@@ -226,6 +226,8 @@ export const api = {
     ),
   listTargets: (token: string, projectId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord[]>("GET", projectPath(projectId, "/targets"), { token, signal }),
+  deleteTarget: (token: string, projectId: string, targetId: string) =>
+    apiRequest<null>("DELETE", projectPath(projectId, `/targets/${targetId}`), { token }),
   createTarget: (token: string, projectId: string, body: JsonRecord) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, "/targets"), { token, body }),
   createTargetVersion: (token: string, projectId: string, targetId: string, body: JsonRecord) =>
@@ -348,11 +350,20 @@ export const api = {
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/progress`), { token, signal }),
   cancelRun: (token: string, projectId: string, runId: string) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/cancel`), { token }),
-  listTrials: (token: string, projectId: string, runId: string, page: number, signal?: AbortSignal) =>
+  deleteRun: (token: string, projectId: string, runId: string) =>
+    apiRequest<null>("DELETE", projectPath(projectId, `/runs/${runId}`), { token }),
+  listTrials: (
+    token: string,
+    projectId: string,
+    runId: string,
+    page: number,
+    signal?: AbortSignal,
+    pageSize = 20,
+  ) =>
     apiRequest<Page<JsonRecord>>("GET", projectPath(projectId, `/runs/${runId}/trials`), {
       token,
       signal,
-      query: { page, pageSize: 20 },
+      query: { page, pageSize },
     }),
   getExecution: (token: string, projectId: string, executionId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/execution-results/${executionId}`), {
@@ -417,6 +428,12 @@ export const api = {
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/report`), { token, signal }),
   agentReport: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/agent-report`), { token, signal }),
+  analyzeRun: (token: string, projectId: string, runId: string) =>
+    apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/analysis`), {
+      token,
+      body: {},
+      timeoutMs: 120000,
+    }),
   stability: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/agent-stability`), {
       token,
