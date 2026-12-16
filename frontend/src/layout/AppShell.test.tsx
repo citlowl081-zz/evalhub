@@ -83,9 +83,9 @@ describe("application shell", () => {
     renderShell();
 
     expect(await screen.findByRole("button", { name: /评测方案/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /评测指标/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Trace 记录/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /评测报告/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /评测指标/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Trace 分析/ })).toBeNull();
     expect(screen.getByRole("button", { name: "打开导航" })).toBeTruthy();
   });

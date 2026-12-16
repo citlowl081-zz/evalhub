@@ -6,6 +6,7 @@ import { AppShell } from "./layout/AppShell";
 import { AccessPage } from "./pages/AccessPage";
 import { BenchmarksPage } from "./pages/BenchmarksPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
+import { EvaluatorsPage } from "./pages/EvaluatorsPage";
 import { ExperimentsPage } from "./pages/ExperimentsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { StandardsPage } from "./pages/StandardsPage";
@@ -58,7 +59,7 @@ export function App() {
         <Route path="trace-records/:traceId" element={<TraceRecordPage />} />
         <Route path="targets" element={<TargetsPage />} />
         <Route path="benchmarks" element={<BenchmarksPage />} />
-        <Route path="evaluators" element={<Navigate to="/benchmarks" replace />} />
+        <Route path="evaluators" element={<EvaluatorsPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="standards" element={<StandardsPage />} />
         <Route path="runs/new" element={<RunCreateRedirect />} />
