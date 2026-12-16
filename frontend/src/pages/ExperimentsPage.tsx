@@ -218,10 +218,10 @@ function formatDateTime(value: unknown): string {
 }
 
 function runOptionLabel(row: JsonRecord): string {
-  const code = text(row.pipelineCode);
-  const name = text(row.name) || "未命名运行";
+  const displayName = text(row.displayName);
+  const name = displayName || [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ");
   const status = statusLabel(row.status);
-  return `${code ? `${code} · ` : ""}${name} · ${status}`;
+  return `${name || "未命名运行"} · ${status}`;
 }
 
 function loadRunReport(
@@ -562,7 +562,7 @@ function RunSnapshot({
       <header>
         <div>
           <span className="experiment-side">{side} · {caption}</span>
-          <h2>{text(run.name) || "未命名运行"}</h2>
+          <h2>{text(run.canonicalName) || text(run.displayName) || text(run.name) || "未命名运行"}</h2>
           <div className="experiment-run-tags">
             <span className="pipeline-code">{text(run.pipelineCode) || "—"}</span>
             <Tag color={status?.color}>{status?.label ?? text(run.status)}</Tag>
@@ -586,7 +586,7 @@ function RunSnapshot({
         </div>
         <div>
           <dt>被测系统</dt>
-          <dd>{text(run.targetName) || "未记录"}</dd>
+          <dd>{text(run.targetDisplayName) || text(run.targetName) || "未记录"}</dd>
         </div>
         <div>
           <dt>执行进度</dt>

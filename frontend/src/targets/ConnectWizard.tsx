@@ -1,10 +1,11 @@
 import { Button, Form, Input, Modal, Select } from "antd";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api/client";
-import { errorPresentation } from "../lib/display";
+import { api, type JsonRecord } from "../api/client";
+import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import {
   connectionSummary,
+  draftFromVersion,
   emptyDraft,
   formProblems,
   prepareEndpoint,
@@ -18,16 +19,31 @@ export function ConnectWizard({
   projectId,
   onClose,
   onCreated,
+  target,
+  version,
 }: {
   open: boolean;
   token: string;
   projectId: string;
   onClose: () => void;
   onCreated: (message: string, connected: boolean) => void;
+  target?: JsonRecord | null;
+  version?: JsonRecord | null;
 }) {
   const [draft, setDraft] = useState<ConnectDraft>(emptyDraft());
   const [busy, setBusy] = useState(false);
   const prepared = useMemo(() => prepareEndpoint(draft.endpoint), [draft.endpoint]);
+  const publishingVersion = Boolean(target && version);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setDraft(
+      target && version
+        ? draftFromVersion(target, version)
+        : emptyDraft(),
+    );
+  }, [open, target, version]);
   useEffect(() => {
     if (!open || !prepared.note) {
       return;
@@ -53,19 +69,26 @@ export function ConnectWizard({
     setBusy(true);
     try {
       const registration = registrationFromDraft(draft);
-      const target = await api.createTarget(token, projectId, {
-        name: registration.name,
-        targetType: registration.targetType,
-      });
-      const version = await api.createTargetVersion(token, projectId, String(target.id), {
+      let targetId = text(target?.id);
+      if (!publishingVersion) {
+        const created = await api.createTarget(token, projectId, {
+          name: registration.name,
+          targetType: registration.targetType,
+        });
+        targetId = String(created.id);
+      }
+      const createdVersion = await api.createTargetVersion(token, projectId, targetId, {
         adapterName: registration.adapterName,
         adapterConfig: registration.adapterConfig,
         capabilities: registration.capabilities,
         publish: true,
       });
-      const probe = await api.testTarget(token, projectId, String(target.id), String(version.id));
+      const probe = await api.testTarget(token, projectId, targetId, String(createdVersion.id));
       const summary = connectionSummary(probe);
-      onCreated(`${registration.name}：${summary}`, probe.status === "PASSED");
+      const label = publishingVersion
+        ? `${text(target?.displayName) || text(target?.name)} v${text(createdVersion.version)}`
+        : registration.name;
+      onCreated(`${label}：${summary}`, probe.status === "PASSED");
       if (probe.status === "PASSED") {
         close();
       }
@@ -77,7 +100,13 @@ export function ConnectWizard({
   }
 
   return (
-    <Modal title="接入外部系统" open={open} onCancel={close} footer={null} destroyOnClose>
+    <Modal
+      title={publishingVersion ? "发布新版本" : "接入外部系统"}
+      open={open}
+      onCancel={close}
+      footer={null}
+      destroyOnClose
+    >
       <p className="muted">
         填写系统根地址，以及账号和密码的环境变量名。页面只保存变量名。连接测试会登录，不发送用例。
       </p>
@@ -92,13 +121,20 @@ export function ConnectWizard({
             onChange={(kind: ConnectDraft["kind"]) => update({ kind })}
           />
         </Form.Item>
-        <Form.Item label="名称" required>
-          <Input
-            value={draft.name}
-            placeholder={draft.kind === "electric" ? "例如 电气知识库" : "例如 海关后台"}
-            onChange={(event) => update({ name: event.target.value })}
-          />
-        </Form.Item>
+        {publishingVersion ? (
+          <p>
+            <strong>{text(target?.displayName) || text(target?.name)}</strong>
+            <span className="muted"> 将发布 v{Number(version?.version ?? 0) + 1}，旧版本和已有运行不变。</span>
+          </p>
+        ) : (
+          <Form.Item label="业务名称" required extra="系统会自动加上「知识库 ·」或「Agent ·」前缀。">
+            <Input
+              value={draft.name}
+              placeholder={draft.kind === "electric" ? "例如 质量管理" : "例如 海关智能体"}
+              onChange={(event) => update({ name: event.target.value })}
+            />
+          </Form.Item>
+        )}
         <Form.Item
           label="系统地址"
           required
@@ -155,7 +191,7 @@ export function ConnectWizard({
           />
         </Form.Item>
         <Button type="primary" loading={busy} onClick={() => void connect()}>
-          连接
+          {publishingVersion ? "发布并测试" : "连接"}
         </Button>
       </Form>
     </Modal>

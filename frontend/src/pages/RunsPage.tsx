@@ -234,7 +234,8 @@ export function RunsPage() {
             },
             {
               title: "名称",
-              render: (_value, row) => text(row.name) || "未命名",
+              render: (_value, row) =>
+                text(row.canonicalName) || text(row.displayName) || text(row.name) || "未命名",
             },
             ...(platform
               ? []
@@ -253,7 +254,11 @@ export function RunsPage() {
               render: (_value, row) =>
                 text(row.datasetName) ? `${text(row.datasetName)}${row.datasetVersion ? ` · v${text(row.datasetVersion)}` : ""}` : "未记录",
             },
-            { title: "被测系统", ellipsis: true, render: (_value, row) => text(row.targetName) || "未记录" },
+            {
+              title: "被测系统",
+              ellipsis: true,
+              render: (_value, row) => text(row.targetDisplayName) || text(row.targetName) || "未记录",
+            },
             {
               title: "进度",
               width: 240,

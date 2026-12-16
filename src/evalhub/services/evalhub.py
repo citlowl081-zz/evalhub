@@ -40,6 +40,11 @@ from evalhub.application.scoring_standards import (
     one_standard,
     require_scoring_case_type,
 )
+from evalhub.application.target_naming import (
+    canonical_run_title,
+    canonical_target_name,
+    target_type_label,
+)
 from evalhub.application.trace_records import (
     group_trace_records,
     matches_trace_query,
@@ -246,7 +251,23 @@ class EvalHubService:
         )
 
     def create_target(self, *, name: str, target_type: str) -> str:
-        return self.repository.create_target(name, target_type)
+        return self.repository.create_target(
+            canonical_target_name(name, target_type),
+            target_type,
+        )
+
+    def list_targets(self) -> list[dict[str, Any]]:
+        return [
+            {
+                **row,
+                "displayName": canonical_target_name(
+                    row.get("name"),
+                    row.get("targetType"),
+                ),
+                "targetTypeLabel": target_type_label(row.get("targetType")),
+            }
+            for row in self.repository.list_targets()
+        ]
 
     def create_target_version(
         self,
@@ -724,10 +745,55 @@ class EvalHubService:
             "message": response.error.message if response.error else "judge test failed",
         }
 
+    def _default_run_name(
+        self,
+        *,
+        target: TargetVersion,
+        benchmark: BenchmarkVersion,
+        dataset: DatasetVersion,
+    ) -> str:
+        target_parent = next(
+            (
+                row
+                for row in self.repository.list_targets()
+                if str(row.get("id")) == target.target_id
+            ),
+            {},
+        )
+        benchmark_parent = next(
+            (
+                row
+                for row in self.repository.list_benchmarks()
+                if str(row.get("id")) == benchmark.benchmark_id
+            ),
+            {},
+        )
+        dataset_parent = next(
+            (
+                row
+                for row in self.repository.list_datasets()
+                if str(row.get("id")) == dataset.dataset_id
+            ),
+            {},
+        )
+        benchmark_name = str(benchmark_parent.get("name") or "")
+        if benchmark_name.startswith("数据集 ") and "自动" in benchmark_name:
+            benchmark_name = ""
+        plan_name = benchmark_name or str(dataset_parent.get("name") or "综合评测")
+        return canonical_run_title(
+            pipeline_code="",
+            target_display_name=canonical_target_name(
+                target_parent.get("name"),
+                target_parent.get("targetType"),
+            ),
+            target_version=target.version,
+            plan_name=plan_name,
+        )
+
     def create_run(
         self,
         *,
-        name: str,
+        name: str | None,
         experiment_name: str | None,
         experiment_allowed_changes: list[str] | None,
         benchmark_version_id: str,
@@ -774,6 +840,11 @@ class EvalHubService:
         benchmark = self.repository.get_benchmark(benchmark_version_id)
         target = self.repository.get_target(target_version_id)
         dataset = self.repository.get_dataset(benchmark.dataset_version_id)
+        run_name = (name or "").strip() or self._default_run_name(
+            target=target,
+            benchmark=benchmark,
+            dataset=dataset,
+        )
         selected_mode = rag_mode or benchmark.rag_mode
         if selected_mode == RagEvaluationMode.RETRIEVAL_ONLY:
             retrieval_target = self.repository.get_target(target_version_id)
@@ -858,7 +929,7 @@ class EvalHubService:
         ):
             raise ValueError(f"{selected_mode.value} requires target capability RETRIEVAL")
         spec = RunSpec(
-            name=name,
+            name=run_name,
             dataset_version_id=dataset.id,
             benchmark_version_id=benchmark_version_id,
             target_version_id=target_version_id,
@@ -866,7 +937,7 @@ class EvalHubService:
             judge_config_version_ids=judge_ids,
             rag_mode=selected_mode,
             experiment=ExperimentSpec(
-                name=experiment_name or name,
+                name=experiment_name or run_name,
                 allowed_changes=allowed_changes,
             ),
             max_concurrency=max_concurrency,
@@ -899,7 +970,7 @@ class EvalHubService:
     def start_run(
         self,
         *,
-        name: str,
+        name: str | None,
         benchmark_version_id: str | None,
         dataset_version_id: str | None,
         target_version_id: str,
@@ -1415,11 +1486,15 @@ class EvalHubService:
         dataset_names = {
             str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
         }
-        target_names = {
-            str(row["id"]): str(row["name"]) for row in self.repository.list_targets()
+        target_parents = {
+            str(row["id"]): row for row in self.repository.list_targets()
+        }
+        benchmark_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_benchmarks()
         }
         datasets: dict[str, tuple[str | None, str | None, int]] = {}
-        targets: dict[str, str | None] = {}
+        targets: dict[str, dict[str, Any]] = {}
+        benchmarks: dict[str, tuple[str | None, int | None]] = {}
         rows = []
         for run in self.repository.list_runs(limit=1000):
             dataset_id = run.spec.dataset_version_id
@@ -1440,12 +1515,41 @@ class EvalHubService:
             target_id = run.spec.target_version_id
             if target_id not in targets:
                 try:
-                    targets[target_id] = target_names.get(
-                        self.repository.get_target(target_id).target_id
+                    version = self.repository.get_target(target_id)
+                    parent = target_parents.get(version.target_id, {})
+                    targets[target_id] = {
+                        "targetId": version.target_id,
+                        "targetName": parent.get("name"),
+                        "targetType": parent.get("targetType"),
+                        "targetTypeLabel": target_type_label(parent.get("targetType")),
+                        "targetDisplayName": canonical_target_name(
+                            parent.get("name"),
+                            parent.get("targetType"),
+                        ),
+                        "targetVersion": version.version,
+                    }
+                except Exception:  # noqa: BLE001
+                    targets[target_id] = {
+                        "targetId": None,
+                        "targetName": None,
+                        "targetType": None,
+                        "targetTypeLabel": "未分类",
+                        "targetDisplayName": "未知系统",
+                        "targetVersion": None,
+                    }
+            benchmark_version_id = run.spec.benchmark_version_id
+            if benchmark_version_id not in benchmarks:
+                try:
+                    benchmark_version = self.repository.get_benchmark(benchmark_version_id)
+                    benchmarks[benchmark_version_id] = (
+                        benchmark_names.get(benchmark_version.benchmark_id),
+                        benchmark_version.version,
                     )
                 except Exception:  # noqa: BLE001
-                    targets[target_id] = None
+                    benchmarks[benchmark_version_id] = (None, None)
             run_lane, dataset_name, dataset_version = datasets[dataset_id]
+            benchmark_name, benchmark_version = benchmarks[benchmark_version_id]
+            target = targets[target_id]
             finished = run.finished_at
             started = run.started_at
             rows.append(
@@ -1456,7 +1560,15 @@ class EvalHubService:
                     "lane": run_lane,
                     "datasetName": dataset_name,
                     "datasetVersion": dataset_version or None,
-                    "targetName": targets[target_id],
+                    "targetId": target["targetId"],
+                    "targetName": target["targetName"],
+                    "targetType": target["targetType"],
+                    "targetTypeLabel": target["targetTypeLabel"],
+                    "targetDisplayName": target["targetDisplayName"],
+                    "targetVersion": target["targetVersion"],
+                    "benchmarkVersionId": benchmark_version_id,
+                    "benchmarkName": benchmark_name,
+                    "benchmarkVersion": benchmark_version,
                     "judged": bool(run.spec.judge_config_version_ids),
                     "createdAt": run.created_at.isoformat(),
                     "startedAt": started.isoformat() if started else None,
@@ -1468,6 +1580,19 @@ class EvalHubService:
                 }
             )
         assign_pipeline_codes(rows)
+        for row in rows:
+            row["canonicalName"] = canonical_run_title(
+                pipeline_code="",
+                target_display_name=row.get("targetDisplayName"),
+                target_version=row.get("targetVersion"),
+                plan_name=row.get("benchmarkName") or row.get("datasetName"),
+            )
+            row["displayName"] = canonical_run_title(
+                pipeline_code=row.get("pipelineCode"),
+                target_display_name=row.get("targetDisplayName"),
+                target_version=row.get("targetVersion"),
+                plan_name=row.get("benchmarkName") or row.get("datasetName"),
+            )
         lane_counts = {"ALL": len(rows)}
         for row in rows:
             key = row["lane"] or "OTHER"
@@ -1485,8 +1610,9 @@ class EvalHubService:
             and (
                 not needle
                 or needle in str(row["name"]).lower()
+                or needle in str(row.get("displayName") or "").lower()
                 or needle in str(row["datasetName"] or "").lower()
-                or needle in str(row["targetName"] or "").lower()
+                or needle in str(row.get("targetDisplayName") or "").lower()
                 or needle in str(row.get("pipelineCode") or "").lower()
                 or needle in row["id"]
             )
@@ -2164,7 +2290,7 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "dataset_name": "RAG 快速评测示例集",
         "dataset_kind": "DEMO",
         "description": "内置语料检索与抽取式回答",
-        "target_name": "advanced-rag · BM25",
+        "target_name": "知识库 · 内置检索示例",
         "target_type": "RAG",
         "adapter_name": "advanced-rag",
         "capabilities": ["RETRIEVAL", "TRACE"],
@@ -2187,7 +2313,7 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "dataset_kind": "CANDIDATE",
         "description": "UNREVIEWED_CANDIDATE synthetic RAG seed. Not a company golden set.",
         "case_type": CaseType.RAG,
-        "target_name": "确定性 BM25 RAG",
+        "target_name": "知识库 · 确定性 BM25",
         "target_type": "RAG",
         "adapter_name": "deterministic-bm25-rag",
         "capabilities": ["RETRIEVAL"],
@@ -2209,7 +2335,7 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "dataset_kind": "CANDIDATE",
         "description": "UNREVIEWED_SYNTHETIC agent cases. Not a company golden set.",
         "case_type": CaseType.AGENT,
-        "target_name": "确定性脚本 Agent",
+        "target_name": "Agent · 确定性脚本",
         "target_type": "AGENT",
         "adapter_name": "scripted-agent",
         "capabilities": ["TOOLS", "TRACE"],
@@ -2237,7 +2363,7 @@ _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
         "dataset_kind": "DEMO",
         "description": "DEMO deterministic agent scenarios. Not a company golden set.",
         "case_type": CaseType.AGENT,
-        "target_name": "脚本 Agent 确定性 Demo",
+        "target_name": "Agent · 内置示例",
         "target_type": "AGENT",
         "adapter_name": "scripted-agent",
         "capabilities": ["TOOLS", "TRACE"],

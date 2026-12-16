@@ -32,7 +32,7 @@ import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 type RunFormValues = {
-  name: string;
+  name?: string;
   datasetVersionId?: string;
   targetVersionId: string;
   benchmarkVersionId?: string;
@@ -174,14 +174,14 @@ export function RunCreateForm({
   async function submit(values: RunFormValues) {
     setBusy(true);
     const common = {
-      name: values.name,
+      name: values.name?.trim() || null,
       targetVersionId: values.targetVersionId,
       maxConcurrency: values.maxConcurrency,
       timeoutSeconds: values.timeoutSeconds,
       maxAttempts: 2,
       evaluatorMaxAttempts: 1,
       seed: 42,
-      experimentName: values.name,
+      experimentName: values.name?.trim() || null,
       workflowId: demoFlow?.id ?? null,
     };
     try {
@@ -276,8 +276,8 @@ export function RunCreateForm({
       <p className="muted">选一份数据集和一个被测系统就能开始。参考答案只留在评测侧，不会发给被测系统。</p>
       {platform ? <p className="muted">这个项目只做{platformLabel(platform)}测评。</p> : null}
       <Form form={form} layout="vertical" onFinish={submit} requiredMark={false}>
-        <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
-          <Input placeholder="例如 海关智能体 第一轮" />
+        <Form.Item name="name" label="运行备注（可不填）">
+          <Input placeholder="不填时自动使用规范名称" />
         </Form.Item>
         <div className="run-create-grid">
         <VersionPicker
@@ -430,8 +430,8 @@ export function RunCreateForm({
                         <Select
                           mode="multiple"
                           options={[
-                            { value: "target_version_id", label: "target_version_id" },
-                            { value: "rag_mode", label: "rag_mode" },
+                            { value: "target_version_id", label: "被测系统版本" },
+                            { value: "rag_mode", label: "RAG 模式" },
                           ]}
                         />
                       </Form.Item>
@@ -607,7 +607,7 @@ function VersionPicker({
   label: string;
   versionName: keyof RunFormValues;
   kind: string;
-  parents: { id?: unknown; name?: unknown }[];
+  parents: { id?: unknown; name?: unknown; displayName?: unknown }[];
   parentId?: string;
   onParentChange?: (value: string) => void;
   required?: boolean;
@@ -646,7 +646,10 @@ function VersionPicker({
           allowClear={allowClear}
           placeholder={`选择${label.replace(/（.*）/, "")}`}
           onChange={changeParent}
-          options={parents.map((item) => ({ value: text(item.id), label: text(item.name) }))}
+          options={parents.map((item) => ({
+            value: text(item.id),
+            label: text(item.displayName) || text(item.name),
+          }))}
         />
       </Form.Item>
       <Form.Item

@@ -689,6 +689,23 @@ def test_agent_demo_bootstrap_creates_frozen_matching_assets(
     )
     assert run.status_code == 202, run.text
     assert run.json()["totalTrials"] == 6
+    targets = client.get(
+        f"/api/v1/projects/{project_id}/targets",
+        headers=headers,
+    )
+    assert targets.status_code == 200, targets.text
+    assert targets.json()[0]["displayName"] == "Agent · 内置示例"
+    board = client.get(
+        f"/api/v1/projects/{project_id}/runs/board",
+        headers=headers,
+    )
+    assert board.status_code == 200, board.text
+    assert board.json()["data"][0]["canonicalName"] == (
+        "Agent · 内置示例 v1 · Agent Golden Path Demo Benchmark"
+    )
+    assert board.json()["data"][0]["displayName"].endswith(
+        "Agent · 内置示例 v1 · Agent Golden Path Demo Benchmark"
+    )
 
     second = client.post(
         f"/api/v1/projects/{project_id}/workspace/bootstrap",

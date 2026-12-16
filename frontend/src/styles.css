@@ -1203,6 +1203,17 @@ body {
   word-break: break-all;
 }
 
+.target-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.target-name .ant-tag {
+  margin-inline-end: 0;
+}
+
 .target-result {
   font-size: 13px;
   line-height: 1.45;

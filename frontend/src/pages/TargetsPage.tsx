@@ -1,19 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Form, Input, Select, Table } from "antd";
+import { Button, Form, Input, Popconfirm, Select, Table, Tag } from "antd";
 import { useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { DeleteButton } from "../components/DeleteButton";
 import { QueryState, SafeText } from "../components/States";
-import { errorPresentation, executionClassLabel, text } from "../lib/display";
+import { asRecord, errorPresentation, executionClassLabel, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import { useSession } from "../session";
 import { ConnectWizard } from "../targets/ConnectWizard";
-import { connectionSummary, targetFace, targetTypeLabel } from "../targets/connectFlow";
+import {
+  canonicalTargetName,
+  connectionSummary,
+  targetFace,
+  targetTypeLabel,
+} from "../targets/connectFlow";
 
 const ADAPTERS = [
-  { value: "deterministic-bm25-rag", label: "确定性 BM25 RAG", capabilities: ["RETRIEVAL"] },
-  { value: "scripted-agent", label: "确定性脚本 Agent", capabilities: ["TOOLS", "TRACE"] },
-  { value: "advanced-rag", label: "Advanced RAG Demo", capabilities: ["RETRIEVAL"] },
+  { value: "deterministic-bm25-rag", label: "确定性 BM25 知识库", targetType: "RAG", capabilities: ["RETRIEVAL"] },
+  { value: "scripted-agent", label: "确定性脚本 Agent", targetType: "AGENT", capabilities: ["TOOLS", "TRACE"] },
+  { value: "advanced-rag", label: "内置知识库示例", targetType: "RAG", capabilities: ["RETRIEVAL"] },
 ];
 
 type Probe = { tone: "ok" | "bad" | "neutral"; text: string };
@@ -27,6 +32,10 @@ export function TargetsPage() {
   const [probes, setProbes] = useState<Record<string, Probe>>({});
   const [builtinOpen, setBuiltinOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [versionEditor, setVersionEditor] = useState<{
+    target: JsonRecord;
+    version: JsonRecord;
+  } | null>(null);
   const targets = useQuery({
     queryKey: ["targets", projectId],
     queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
@@ -52,7 +61,10 @@ export function TargetsPage() {
   });
 
   async function removeTarget(row: JsonRecord) {
-    const name = text(row.name) || "这个系统";
+    const name =
+      text(row.displayName) ||
+      canonicalTargetName(row.name, row.targetType) ||
+      "这个系统";
     try {
       await api.deleteTarget(token, projectId, text(row.id));
       toast(`已删除 ${name}`);
@@ -65,7 +77,10 @@ export function TargetsPage() {
 
   async function testConnection(row: JsonRecord) {
     const targetId = text(row.id);
-    const name = text(row.name) || "这个系统";
+    const name =
+      text(row.displayName) ||
+      canonicalTargetName(row.name, row.targetType) ||
+      "这个系统";
     setTestingId(targetId);
     try {
       const versions = await api.listVersions(token, projectId, "targets", targetId);
@@ -92,6 +107,42 @@ export function TargetsPage() {
     } finally {
       setTestingId(null);
     }
+  }
+
+  async function cloneVersion(row: JsonRecord) {
+    const detail = faces.data?.[text(row.id)];
+    if (!detail) {
+      toast("还没有可发布的版本", "bad");
+      return;
+    }
+    const displayName = text(row.displayName) || canonicalTargetName(row.name, row.targetType);
+    try {
+      const created = await api.createTargetVersion(token, projectId, text(row.id), {
+        adapterName: text(detail.adapterName),
+        adapterConfig: asRecord(detail.adapterConfig) ?? {},
+        capabilities: Array.isArray(detail.capabilities) ? detail.capabilities : [],
+        publish: true,
+      });
+      toast(`${displayName} 已发布 v${text(created.version)}`);
+      await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+      await queryClient.invalidateQueries({ queryKey: ["target-faces", projectId] });
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    }
+  }
+
+  function releaseVersion(row: JsonRecord) {
+    const detail = faces.data?.[text(row.id)];
+    if (!detail) {
+      toast("还没有可发布的版本", "bad");
+      return;
+    }
+    const adapter = text(detail.adapterName);
+    if (adapter === "electric-kb" || adapter === "customs-gateway") {
+      setVersionEditor({ target: row, version: detail });
+      return;
+    }
+    void cloneVersion(row);
   }
 
   return (
@@ -122,7 +173,20 @@ export function TargetsPage() {
               dataSource={listed}
               pagination={false}
               columns={[
-                { title: "名称", dataIndex: "name", render: (value) => <SafeText value={value} /> },
+                {
+                  title: "名称",
+                  render: (_value: unknown, row: JsonRecord) => {
+                    const displayName =
+                      text(row.displayName) || canonicalTargetName(row.name, row.targetType);
+                    const detail = faces.data?.[text(row.id)];
+                    return (
+                      <span className="target-name">
+                        <SafeText value={displayName} />
+                        {detail?.version ? <Tag>v{text(detail.version)}</Tag> : null}
+                      </span>
+                    );
+                  },
+                },
                 {
                   title: "类型",
                   dataIndex: "targetType",
@@ -161,20 +225,43 @@ export function TargetsPage() {
                 },
                 {
                   title: "操作",
-                  width: 180,
+                  width: 260,
                   align: "right",
-                  render: (_value: unknown, row: JsonRecord) => (
-                    <span className="table-actions">
-                      <Button size="small" loading={testingId === text(row.id)} onClick={() => void testConnection(row)}>
-                        连接测试
-                      </Button>
-                      <DeleteButton
-                        title={`删除 ${text(row.name) || "这个系统"}？`}
-                        description="确认后只删除这条接入记录。已经被测评用过的系统会拒绝删除。"
-                        onConfirm={() => removeTarget(row)}
-                      />
-                    </span>
-                  ),
+                  render: (_value: unknown, row: JsonRecord) => {
+                    const adapter = text(faces.data?.[text(row.id)]?.adapterName);
+                    const versionDisabled = !faces.data?.[text(row.id)];
+                    return (
+                      <span className="table-actions">
+                        <Button size="small" loading={testingId === text(row.id)} onClick={() => void testConnection(row)}>
+                          连接测试
+                        </Button>
+                        {adapter === "electric-kb" || adapter === "customs-gateway" ? (
+                          <Button
+                            size="small"
+                            disabled={versionDisabled}
+                            onClick={() => releaseVersion(row)}
+                          >
+                            发布新版本
+                          </Button>
+                        ) : (
+                          <Popconfirm
+                            title="用当前配置发布一个新版本？"
+                            description="旧版本和已有运行不变。外部系统升级后，用新版本发起回归测评。"
+                            onConfirm={() => cloneVersion(row)}
+                          >
+                            <Button size="small" disabled={versionDisabled}>
+                              发布新版本
+                            </Button>
+                          </Popconfirm>
+                        )}
+                        <DeleteButton
+                          title={`删除 ${text(row.displayName) || text(row.name) || "这个系统"}？`}
+                          description="确认后只删除这条接入记录。已经被测评用过的系统会拒绝删除。"
+                          onConfirm={() => removeTarget(row)}
+                        />
+                      </span>
+                    );
+                  },
                 },
               ]}
             />
@@ -189,16 +276,18 @@ export function TargetsPage() {
             <Form
               layout="inline"
               style={{ marginTop: 12 }}
-              onFinish={async (values: { name: string; targetType: string; adapterName: string }) => {
+              onFinish={async (values: { name: string; adapterName: string }) => {
                 const adapter = ADAPTERS.find((item) => item.value === values.adapterName);
                 const adapterConfig: JsonRecord = {};
                 if (values.adapterName === "advanced-rag") {
                   adapterConfig.retrieval_strategy = "bm25";
                 }
+                const targetType = adapter?.targetType ?? "RAG";
+                const displayName = canonicalTargetName(values.name, targetType);
                 try {
                   const target = await api.createTarget(token, projectId, {
-                    name: values.name,
-                    targetType: values.targetType,
+                    name: displayName,
+                    targetType,
                   });
                   await api.createTargetVersion(token, projectId, text(target.id), {
                     adapterName: values.adapterName,
@@ -210,7 +299,7 @@ export function TargetsPage() {
                     values.adapterName === "deterministic-bm25-rag" || values.adapterName === "scripted-agent"
                       ? "DETERMINISTIC_TEST_DOUBLE"
                       : "EXTERNAL_UNVALIDATED";
-                  toast(`${values.name} 已登记为 ${executionClassLabel(source)}`);
+                  toast(`${displayName} 已登记为 ${executionClassLabel(source)}`);
                   setBuiltinOpen(false);
                   await queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
                 } catch (caught) {
@@ -219,17 +308,7 @@ export function TargetsPage() {
               }}
             >
               <Form.Item name="name" rules={[{ required: true }]}>
-                <Input placeholder="名称" />
-              </Form.Item>
-              <Form.Item name="targetType" initialValue="RAG">
-                <Select
-                  style={{ width: 120 }}
-                  options={[
-                    { value: "RAG", label: "RAG" },
-                    { value: "AGENT", label: "Agent" },
-                    { value: "LLM", label: "通用 LLM" },
-                  ]}
-                />
+                <Input placeholder="业务名称，例如 内置检索" />
               </Form.Item>
               <Form.Item name="adapterName" initialValue="deterministic-bm25-rag">
                 <Select style={{ width: 240 }} options={ADAPTERS.map((item) => ({ value: item.value, label: item.label }))} />
@@ -250,6 +329,22 @@ export function TargetsPage() {
             setWizardOpen(false);
           }
           void queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+        }}
+      />
+      <ConnectWizard
+        open={Boolean(versionEditor)}
+        token={token}
+        projectId={projectId}
+        target={versionEditor?.target}
+        version={versionEditor?.version}
+        onClose={() => setVersionEditor(null)}
+        onCreated={(message, connected) => {
+          toast(message, connected ? undefined : "bad");
+          if (connected) {
+            setVersionEditor(null);
+          }
+          void queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
+          void queryClient.invalidateQueries({ queryKey: ["target-faces", projectId] });
         }}
       />
     </div>

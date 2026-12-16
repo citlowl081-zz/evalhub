@@ -63,11 +63,15 @@ export function RunDetailPage() {
   const pipelineCode = text(
     (listed.data?.data ?? []).find((row) => text(row.id) === runId)?.pipelineCode,
   );
+  const listedRun = (listed.data?.data ?? []).find((row) => text(row.id) === runId);
   const lane = reportLane(text(progress.data?.lane));
   const agent = lane === "AGENT";
   const explicitTab = DETAIL_TABS.includes(requestedTab) ? requestedTab : null;
   const tab = explicitTab ?? (agent ? "trace" : "overview");
-  const title = run.isLoading ? "测评" : [pipelineCode, evaluationTitle(run.data)].filter(Boolean).join(" · ");
+  const title = run.isLoading
+    ? "测评"
+    : text(listedRun?.displayName) ||
+      [pipelineCode, evaluationTitle(run.data)].filter(Boolean).join(" · ");
   const judgeRows = judges.data?.data ?? [];
   const rescoring = staleBatches !== null && judgeRows.some((row) => waitingForScore(row, staleBatches));
   const openTrace = (trialId: string) => {

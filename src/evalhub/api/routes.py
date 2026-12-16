@@ -431,9 +431,9 @@ def create_target(
 
 @router.get("/projects/{project_id}/targets")
 def list_targets(
-    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
-    return repository.list_targets()
+    return service.list_targets()
 
 
 @router.delete("/projects/{project_id}/targets/{target_id}", status_code=204)
