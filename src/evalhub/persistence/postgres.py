@@ -305,9 +305,9 @@ class PostgresRepository:
             if existing is not None:
                 if (
                     existing.config_json != evaluator.config
-                    or existing.required_fields != sorted(evaluator.required_fields)
-                    or existing.supported_modes
-                    != sorted(item.value for item in evaluator.supported_modes)
+                    or set(existing.required_fields) != evaluator.required_fields
+                    or set(existing.supported_modes)
+                    != {item.value for item in evaluator.supported_modes}
                 ):
                     raise RepositoryError("evaluator version is immutable")
                 return

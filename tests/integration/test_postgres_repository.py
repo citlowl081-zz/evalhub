@@ -34,6 +34,7 @@ from evalhub.domain.models import (
     ModelProviderCapability,
     ModelProviderPurpose,
     ModelProviderVersion,
+    RagEvaluationMode,
     RagExpected,
     RelevantEvidence,
     RunSpec,
@@ -57,6 +58,8 @@ from evalhub.persistence.tables import (
     EvaluationBatchRow,
     EvaluationResultRow,
     EvaluationRunRow,
+    EvaluatorRow,
+    EvaluatorVersionRow,
     ExecutionResultRow,
     ScoreRow,
 )
@@ -109,6 +112,55 @@ def rag_case() -> TestCase:
             )
         ),
     )
+
+
+@pytest.mark.postgres
+def test_legacy_unsorted_evaluator_sets_remain_read_only_compatible(repository) -> None:
+    repo, factory, project_id = repository
+    evaluator = EvaluatorVersion(
+        name="exact_match",
+        version=1,
+        applies_to={CaseType.AGENT, CaseType.LLM, CaseType.RAG},
+        required_fields={"execution.output", "case.evaluationContext.expected"},
+        supported_modes={
+            RagEvaluationMode.END_TO_END,
+            RagEvaluationMode.GENERATION_ONLY,
+            RagEvaluationMode.RETRIEVAL_ONLY,
+        },
+        config={},
+    )
+    with factory() as session, session.begin():
+        session.add(
+            EvaluatorRow(
+                id="legacy-exact-match",
+                project_id=project_id,
+                name=evaluator.name,
+                evaluator_type="BUILTIN",
+            )
+        )
+        session.flush()
+        session.add(
+            EvaluatorVersionRow(
+                id=evaluator.id,
+                project_id=project_id,
+                evaluator_id="legacy-exact-match",
+                version_no=1,
+                name=evaluator.name,
+                applies_to=["AGENT", "LLM", "RAG"],
+                required_capabilities=[],
+                required_fields=["case.evaluationContext.expected", "execution.output"],
+                supported_modes=["GENERATION_ONLY", "RETRIEVAL_ONLY", "END_TO_END"],
+                config_json={},
+                status="PUBLISHED",
+            )
+        )
+
+    repo.save_evaluator(evaluator)
+
+    with factory() as session:
+        row = session.get(EvaluatorVersionRow, evaluator.id)
+        assert row is not None
+        assert row.supported_modes == ["GENERATION_ONLY", "RETRIEVAL_ONLY", "END_TO_END"]
 
 
 def agent_case() -> TestCase:
