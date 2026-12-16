@@ -33,11 +33,9 @@ class DefaultAggregator:
         results: list[EvaluationResult],
     ) -> RunSummary:
         execution_by_id = {execution.id: execution for execution in executions}
-        batch_by_trial = {
-            batch.trial_id: batch
-            for batch in batches
-            if batch.status != EvaluationBatchStatus.CANCELLED
-        }
+        active_batches = [
+            batch for batch in batches if batch.status != EvaluationBatchStatus.CANCELLED
+        ]
         results_by_batch: dict[str, list[EvaluationResult]] = defaultdict(list)
         for result in results:
             results_by_batch[result.evaluation_batch_id].append(result)
@@ -97,13 +95,13 @@ class DefaultAggregator:
                     task_failure_count += 1
                 continue
 
-            batch = batch_by_trial.get(trial.id)
-            if batch is None:
+            own_batches = [batch for batch in active_batches if batch.trial_id == trial.id]
+            if not own_batches:
                 if trial.status != TrialStatus.CANCELLED:
                     incomplete_count += 1
                 continue
-            trial_results = results_by_batch.get(batch.id, [])
-            expected_evaluations += len(batch.evaluator_version_ids)
+            expected_ids, trial_results = fold_metric_results(own_batches, results_by_batch)
+            expected_evaluations += len(expected_ids)
             required_error = False
             valid_failure = False
             valid_success = True
@@ -210,6 +208,26 @@ class DefaultAggregator:
             stability=stability,
             metrics=metrics,
         )
+
+
+def fold_metric_results(
+    batches: list[EvaluationBatch],
+    results_by_batch: dict[str, list[EvaluationResult]],
+) -> tuple[list[str], list[EvaluationResult]]:
+    """Keep the original metric list, and let a later rescore replace that metric."""
+    ordered = sorted(batches, key=lambda batch: (batch.created_at, batch.id))
+    mains = [batch for batch in ordered if batch.kind.value == "MAIN"]
+    expected = list(mains[-1].evaluator_version_ids) if mains else []
+    if not expected:
+        for batch in ordered:
+            for item in batch.evaluator_version_ids:
+                if item not in expected:
+                    expected.append(item)
+    latest: dict[str, EvaluationResult] = {}
+    for batch in ordered:
+        for result in results_by_batch.get(batch.id, []):
+            latest[result.score.metric_key] = result
+    return expected, list(latest.values())
 
 
 def _execution_for_trial(

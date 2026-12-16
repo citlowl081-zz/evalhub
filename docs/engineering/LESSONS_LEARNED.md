@@ -404,3 +404,15 @@
 - 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
 - 防复发规则：可以重复点的引导只能追加新版本或返回已有快照，不能再插入同名父资产，也不能覆盖旧版本。
 - 当前状态：已解决。
+
+## LL-035 重新评分没有写回运行汇总
+
+- 发生阶段：Phase 4 海关报告。
+- 问题描述：指标已经重新评出分数，页面上的评测覆盖仍按最初那次计算，试用状态也停在不完整。
+- 触发条件：对已有执行做 RESCORE，主批次里同一指标仍是 DATA_MISSING。
+- 根本原因：汇总每个试用只保留一个评分批次，后一次重评分会盖住主批次；重评分结束时也不回写试用状态和汇总。
+- 修复措施：分母沿用主批次的指标清单，同名指标取最新一次结果。重评分结束后更新试用状态并保存汇总。
+- 涉及文件：`src/evalhub/aggregators/default.py`、`src/evalhub/runner/engine.py`。
+- 回归测试：`tests/unit/test_rescore_coverage.py`。
+- 防复发规则：后补的分数必须替换同一指标的旧结果，不能另算一套覆盖率，也不能改试用状态。
+- 当前状态：已解决。

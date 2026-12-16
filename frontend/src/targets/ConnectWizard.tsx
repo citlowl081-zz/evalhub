@@ -1,9 +1,16 @@
-import { Button, Form, Input, Modal } from "antd";
+import { Button, Form, Input, Modal, Select } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation } from "../lib/display";
 import { toast } from "../lib/toast";
-import { emptyDraft, formProblems, prepareEndpoint, registrationFromDraft, type ConnectDraft } from "./connectFlow";
+import {
+  connectionSummary,
+  emptyDraft,
+  formProblems,
+  prepareEndpoint,
+  registrationFromDraft,
+  type ConnectDraft,
+} from "./connectFlow";
 
 export function ConnectWizard({
   open,
@@ -16,7 +23,7 @@ export function ConnectWizard({
   token: string;
   projectId: string;
   onClose: () => void;
-  onCreated: (message: string) => void;
+  onCreated: (message: string, connected: boolean) => void;
 }) {
   const [draft, setDraft] = useState<ConnectDraft>(emptyDraft());
   const [busy, setBusy] = useState(false);
@@ -50,14 +57,18 @@ export function ConnectWizard({
         name: registration.name,
         targetType: registration.targetType,
       });
-      await api.createTargetVersion(token, projectId, String(target.id), {
+      const version = await api.createTargetVersion(token, projectId, String(target.id), {
         adapterName: registration.adapterName,
         adapterConfig: registration.adapterConfig,
         capabilities: registration.capabilities,
         publish: true,
       });
-      onCreated(`已连接 ${registration.name}。`);
-      close();
+      const probe = await api.testTarget(token, projectId, String(target.id), String(version.id));
+      const summary = connectionSummary(probe);
+      onCreated(`${registration.name}：${summary}`, probe.status === "PASSED");
+      if (probe.status === "PASSED") {
+        close();
+      }
     } catch (caught) {
       toast(errorPresentation(caught).detail, "bad");
     } finally {
@@ -71,13 +82,35 @@ export function ConnectWizard({
         填写系统根地址，以及账号和密码的环境变量名。页面只保存变量名。连接测试会登录，不发送用例。
       </p>
       <Form layout="vertical">
-        <Form.Item label="名称" required>
-          <Input value={draft.name} placeholder="例如 电气系统" onChange={(event) => update({ name: event.target.value })} />
+        <Form.Item label="系统" required>
+          <Select
+            value={draft.kind}
+            options={[
+              { value: "electric", label: "电气知识库" },
+              { value: "customs", label: "海关后台" },
+            ]}
+            onChange={(kind: ConnectDraft["kind"]) => update({ kind })}
+          />
         </Form.Item>
-        <Form.Item label="系统地址" required extra="填根地址。本机 localhost 会改成 Worker 能访问的主机名。">
+        <Form.Item label="名称" required>
+          <Input
+            value={draft.name}
+            placeholder={draft.kind === "electric" ? "例如 电气知识库" : "例如 海关后台"}
+            onChange={(event) => update({ name: event.target.value })}
+          />
+        </Form.Item>
+        <Form.Item
+          label="系统地址"
+          required
+          extra={
+            draft.kind === "electric"
+              ? "填接口根地址，本机是 http://127.0.0.1:9000。页面端口 7000 不能用来登录。"
+              : "填根地址。本机 localhost 会改成 Worker 能访问的主机名。"
+          }
+        >
           <Input
             value={draft.endpoint}
-            placeholder="http://127.0.0.1:8888"
+            placeholder={draft.kind === "electric" ? "http://127.0.0.1:9000" : "http://127.0.0.1:8888"}
             onChange={(event) => update({ endpoint: event.target.value })}
           />
         </Form.Item>

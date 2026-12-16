@@ -243,9 +243,11 @@ export function TargetsPage() {
         token={token}
         projectId={projectId}
         onClose={() => setWizardOpen(false)}
-        onCreated={(message) => {
-          toast(message);
-          setWizardOpen(false);
+        onCreated={(message, connected) => {
+          toast(message, connected ? undefined : "bad");
+          if (connected) {
+            setWizardOpen(false);
+          }
           void queryClient.invalidateQueries({ queryKey: ["targets", projectId] });
         }}
       />

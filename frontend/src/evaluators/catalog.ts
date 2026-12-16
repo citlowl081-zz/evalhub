@@ -100,7 +100,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   mandatory_goal_coverage: {
     title: "必要目标",
     kind: "规则",
-    summary: "必须完成的目标是否都出现在回答、工具或步骤里。海关用例把报告必须写到的部分当作这些目标。只看已采集到的内容。",
+    summary: "必须完成的目标是否都出现在回答、工具或步骤里。海关用例把报告必须写到的部分当作这些目标。报告用自己的标题时，执行的功能加上风险说明算功能风险，利润率区间加上转让定价算转让定价方法。",
   },
   forbidden_action: {
     title: "禁止动作",

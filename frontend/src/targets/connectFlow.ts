@@ -1,6 +1,9 @@
 import { toSecretRef } from "../models/vendors";
 
+export type SystemKind = "customs" | "electric";
+
 export type ConnectDraft = {
+  kind: SystemKind;
   name: string;
   endpoint: string;
   usernameEnv: string;
@@ -23,6 +26,7 @@ export type PreparedEndpoint = {
 
 export function emptyDraft(): ConnectDraft {
   return {
+    kind: "electric",
     name: "",
     endpoint: "",
     usernameEnv: "",
@@ -89,10 +93,11 @@ export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
   if ("error" in password) {
     throw new Error(password.error);
   }
+  const electric = draft.kind === "electric";
   return {
     name: draft.name.trim(),
-    targetType: "AGENT",
-    adapterName: "customs-gateway",
+    targetType: electric ? "RAG" : "AGENT",
+    adapterName: electric ? "electric-kb" : "customs-gateway",
     adapterConfig: {
       gateway_url: url.origin,
       username_secret_ref: username.secretRef,
@@ -101,12 +106,13 @@ export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
       allow_private_networks: prepared.privateNetwork,
       agent_execution_mode: "TEST",
     },
-    capabilities: ["TOOLS", "TRACE"],
+    capabilities: electric ? ["RETRIEVAL", "TRACE"] : ["TOOLS", "TRACE"],
   };
 }
 
 const ADAPTER_METHOD: Record<string, string> = {
-  "customs-gateway": "账号登录",
+  "customs-gateway": "海关账号",
+  "electric-kb": "电气知识库",
   "configurable-http": "HTTP 接口",
   "openai-compatible-agent": "OpenAI 兼容",
   "deterministic-bm25-rag": "内置示例",

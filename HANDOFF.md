@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: dfb6fa0fa3e20b56e5de955c57df598048b67721
-worktree_fingerprint: 51d4aae1cff3cdb5d8c2338c774d348d13e338c9f7f3ecf3c2676f63b6bda77c
+git_head: 0ddf22e39bf93323564aacd3e3746280c957823d
+worktree_fingerprint: 180905f77a2ca9d668e5c5ab3da45f3328c1098456ad8d6c724b85dbbc1975c0
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T02:31:09.107812+00:00
+last_verified_at: 2026-12-16T02:52:50.980262+00:00
 -->
 
 ## 1. 项目目标
@@ -59,6 +59,7 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 外部项目按同一条五步接入：选择接法、接口地址、鉴权、字段对照、登记。HTTP 会保存字段对照和 `env://` 密钥引用；本机地址改写为 `host.docker.internal`；登录页不能登记。OpenAI 兼容接法只绑定已有被测模型。换项目时复用这五步。Runner 没有改。
 - 数据集页上方是数据集表，并显示项目合计条数。点开后，下方管理目录、解冻、添加和删除，右侧预览选中的一条。已发布版本可以解冻后再加数据；被评测基准引用时不能解冻或删除。普通预览仍不返回参考答案。
 - 评测资产增加 Trace 记录。列表和详情读取已经保存的执行轨迹，按时间、输入、输出、观测和时间轴展示。未采集的 Token 保持为空。没有并入 Langfuse Runner 或上游。
+- 电气知识库单独接入，适配器 `electric-kb`。登录走 `/application/knowledge/api/v1/auth/login`，令牌在 `data.token.access_token`。账号只保存 `env://` 变量名。
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
 - 转让定价测试集可以按文件夹或 ZIP 导入。manifest 指向的 case.json 和审计报告 PDF 会收成用例；预期结果不进入 Target 输入。
 
@@ -72,6 +73,8 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 2026-12-14 数据集页改为分类卡片和悬停导入配置。随后导入解析增加了转让定价用例夹：ZIP 或多文件里的 manifest、case.json 和审计报告 PDF。预期结果只进评测上下文。没有把 Phase 4 写成已通过审查。
 
 2026-12-14 Trace 记录。评测资产可以浏览已保存轨迹。现有项目还没有 ExecutionResult，列表显示「没有数据」。
+
+2026-12-16 电气知识库已按自己的登录接口接入。项目「dianqi」里的「电气知识库」连接测试为 PASSED，HTTP 200，「账号已登录」。问答执行还没有跑。
 
 ## 6. 下一步
 
@@ -629,7 +632,9 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 2026-12-16 其余操作报错也改成同一张右下角卡片：登录失败、创建项目、新建或导入数据集、开始测评、重新打分、分析助手、接入外部系统点下一步时缺字段。对照说明、实验可比结论和列表加载失败仍留在页面上。`tsc` 通过。`58080` 当前包是 `index-CMLN5cIE.js`。浏览器里在接入弹窗不填名称和地址就点下一步，无障碍树出现「请填写名称；请填写返回 JSON 的接口地址」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
-2026-12-16 被测系统只保留一种接入：名称、系统根地址、账号环境变量、密码环境变量。HTTP JSON、OpenAI 兼容和单独的「连接海关后台」从页面拿掉。海关和电气填同一张表。登记仍是 `customs-gateway`，连接测试登录 `{地址}/api/auth/login`，有令牌才通过，文案改为「账号已登录」。`src/targets/connectFlow.test.ts` 3 项通过，`tests/unit/test_target_connection.py` 1 项通过，ruff 通过。`docker compose restart api` 后源码挂载生效。`58080` 当前包是 `index-BFiAGAck.js`。浏览器里弹窗只有这四项；临时记录「接入检查」已删除，列表只剩海关智能体。电气若不是这个登录路径，这张表还对不上。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+2026-12-16 被测系统只保留一种接入：名称、系统根地址、账号环境变量、密码环境变量。HTTP JSON、OpenAI 兼容和单独的「连接海关后台」从页面拿掉。海关和电气当时填同一张表，登记仍是 `customs-gateway`。
+
+2026-12-16 电气知识库改成独立适配器 `electric-kb`。接入弹窗可以选择「电气知识库」或「海关后台」。电气地址填接口根地址，本机是 `http://127.0.0.1:9000`，页面会改成 `host.docker.internal`。登录路径是 `/application/knowledge/api/v1/auth/login`，令牌取 `data.token.access_token`，不回给页面。账号和密码写在 git 忽略的 `.env`：`ELECTRIC_KB_USERNAME`、`ELECTRIC_KB_PASSWORD`。`docker compose up -d --no-build --no-deps api worker` 后，项目「dianqi」登记的「电气知识库」连接测试返回 PASSED，HTTP 200，183ms，「账号已登录」。`tests/unit/test_electric_kb.py` 与 `tests/unit/test_workspace_contracts.py` 共 5 项通过，`src/targets/connectFlow.test.ts` 3 项通过，相关 ruff 通过。没有运行 `scripts/quality_gate.py`，没有跑知识问答，没有进入 Phase 5。
 
 2026-12-15 项目按评测类型分开。创建项目必须选 Agent、RAG 或通用 LLM，之后这个项目的总览、数据集、测评流水线和报告只显示这一类。已有分类「海关」在页面上当作 Agent。总览去掉「运行确定性示例」和三类并排入口；RAG 项目展示只评检索、只评生成、检索加生成，创建时可以载入未审核候选集。模型配置和提示词管理没有改。流水线在选定类别后，状态计数只统计这一类。`frontend/src/projects/platform.test.ts` 2 项通过，相关页面的 typecheck 和 eslint 通过，ruff 通过。宿主机 `npm run build` 后 `58080` 使用 `index-DAV305--.js`。`docker compose restart api` 让流水线状态计数按类别统计，没有重建镜像。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
@@ -640,6 +645,8 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 2026-12-16 海关用例的任务完成和必要目标显示「没有预期上下文」，是因为评分在 worker 里跑，而 worker 没有挂上当前源码，不认识用例里的画像、财务和报告要点。本机 `compose.override.yaml` 给 worker 加上 `./src` 只读挂载，`docker compose up -d --no-build --no-deps worker` 后模块可导入。对 PL-0018 的 5 条已有执行做了重新评分，没有重新调用海关系统，旧分数保留。必要目标现在是 0.6（报告要点 3/5，未看到功能风险、转让定价方法）。任务完成仍不适用：这些用例没有环境终态检查。恢复成功率仍不适用：7 次工具调用都成功，没有失败可恢复。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
 2026-12-16 恢复成功率在工具都成功时记为 1，说明是「没有失败的工具」。没采集到工具调用时仍是数据缺失。`test_recovery_is_one_when_every_tool_succeeds` 通过，ruff 通过。重启 worker 后对 PL-0018 的 5 条已有执行重新评分，没有再调用海关系统。5 条都是 PASSED、1.0。页面包是 `index-58d6pWdA.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 PL-0018 的评测覆盖仍是 0.714，5 条试用停在 INCOMPLETE。重评分写了新批次，汇总却还在用最初那次。汇总改为沿用主批次的指标清单，同名指标取最新结果，重评分结束后写回试用状态和汇总。必要目标认报告自己的标题：执行的功能加上风险说明算功能风险，利润率区间加上转让定价算转让定价方法。只出现「功能」或「利润率」不算。`test_customs_headings_count_as_the_checklist_items`、`test_a_single_related_word_does_not_cover_a_checklist_item`、`test_a_later_rescore_replaces_the_original_missing_score` 通过，ruff 通过。重启 worker 和 api 后，只重评了这 5 条已有执行的必要目标，没有再调用海关系统，也没有重跑提示词评分。5 条都是报告要点 5/5，评测覆盖 1.0，试用状态 COMPLETED。提示词评分仍是 0.45、0.45、0.65、0.65、0.85。页面包是 `index-CPaA1DZA.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
 
 ## 13. 当前已知问题
 
@@ -691,6 +698,7 @@ feat: publish the phase 4 evaluation workbench
 - `src/evalhub/application/agent_attribution.py`
 - `src/evalhub/application/agent_observability.py`
 - `src/evalhub/adapters/http.py`
+- `src/evalhub/adapters/electric.py`
 - `src/evalhub/adapters/offline.py`
 - `src/evalhub/api/routes.py`
 - `src/evalhub/services/evalhub.py`
@@ -727,3 +735,4 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 本地 `main` 跟踪 `origin/main`，HEAD 从 `7ea1f4f` 起包含这次工作台。后续提交推到 `https://github.com/citlowl081-zz/evalhub`。不要提交 `compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json`。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
 `langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务仍是等待 F-01 复核。
+电气知识库适配器是 `electric-kb`。项目「dianqi」里的「电气知识库」登录连接测试已通过。问答执行还没有跑。不要把这次登录写成评测通过。

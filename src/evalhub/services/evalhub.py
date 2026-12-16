@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
+from evalhub.adapters.electric import login_access_token, login_failure_message
 from evalhub.adapters.http import EndpointPolicy, effective_allowed_hosts
 from evalhub.application.agent_attribution import attribute_agent_trial
 from evalhub.application.agent_observability import build_agent_trace_view
@@ -264,10 +265,10 @@ class EvalHubService:
             if not endpoint:
                 raise ValueError("configurable-http requires endpoint")
             self._validate_target_url(endpoint, adapter_config)
-        if adapter_name == "customs-gateway":
+        if adapter_name in {"customs-gateway", "electric-kb"}:
             gateway = str(adapter_config.get("gateway_url") or "").strip()
             if not gateway:
-                raise ValueError("customs-gateway requires gateway_url")
+                raise ValueError(f"{adapter_name} requires gateway_url")
             for key in ("username_secret_ref", "password_secret_ref"):
                 ref = str(adapter_config.get(key) or "")
                 if not ref.startswith(("env://", "secret://")):
@@ -275,7 +276,7 @@ class EvalHubService:
             mode = str(adapter_config.get("agent_execution_mode", "")).upper()
             if mode not in {"MOCK", "TEST", "SANDBOX"}:
                 raise ValueError(
-                    "海关后台必须声明 agent_execution_mode 为 MOCK、TEST 或 SANDBOX"
+                    "账号登录系统必须声明 agent_execution_mode 为 MOCK、TEST 或 SANDBOX"
                 )
             self._validate_target_url(gateway, adapter_config)
         target = TargetVersion(
@@ -292,6 +293,8 @@ class EvalHubService:
         target = self.repository.get_target(target_version_id)
         if target.adapter_name == "customs-gateway":
             return self._probe_customs_login(target)
+        if target.adapter_name == "electric-kb":
+            return self._probe_electric_login(target)
         endpoint = target.adapter_config.get("endpoint")
         if not endpoint:
             return {
@@ -370,6 +373,69 @@ class EvalHubService:
             "httpStatus": response.status_code,
             "latencyMs": latency_ms,
             "message": message,
+        }
+
+    def _probe_electric_login(self, target: TargetVersion) -> dict[str, Any]:
+        config = target.adapter_config
+        gateway = str(config.get("gateway_url") or "").rstrip("/")
+        if not gateway:
+            return {
+                "status": "NOT_APPLICABLE",
+                "message": "adapter does not expose an HTTP endpoint",
+            }
+        try:
+            username = EnvSecretResolver().resolve(str(config.get("username_secret_ref") or ""))
+            password = EnvSecretResolver().resolve(str(config.get("password_secret_ref") or ""))
+        except (KeyError, ValueError) as exc:
+            detail = exc.args[0] if exc.args else str(exc)
+            return {
+                "status": "FAILED",
+                "error": "ELECTRIC_SECRET_MISSING",
+                "message": f"API 进程没有电气知识库账号。{detail}",
+            }
+        endpoint = f"{gateway}/application/knowledge/api/v1/auth/login"
+        allowed = effective_allowed_hosts(
+            config.get("allowed_hosts", []),
+            self.settings.allowed_target_hosts,
+        )
+        policy = EndpointPolicy(
+            allowed_hosts=allowed,
+            allow_private_networks=self.settings.allow_private_targets,
+        )
+        policy.validate(endpoint, config)
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                response = client.post(
+                    endpoint,
+                    json={"username": username, "password": password},
+                )
+        except httpx.HTTPError as exc:
+            return {"status": "FAILED", "error": type(exc).__name__}
+        payload: Any = {}
+        if response.status_code < 300:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+        access_token = login_access_token(payload)
+        latency_ms = _latency_ms(response)
+        if response.status_code < 300 and access_token:
+            return {
+                "status": "PASSED",
+                "httpStatus": response.status_code,
+                "latencyMs": latency_ms,
+                "message": "账号已登录",
+            }
+        if response.status_code >= 300:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+        return {
+            "status": "FAILED",
+            "httpStatus": response.status_code,
+            "latencyMs": latency_ms,
+            "message": login_failure_message(payload, response.status_code),
         }
 
     def _validate_target_url(self, url: str, adapter_config: dict[str, Any]) -> None:

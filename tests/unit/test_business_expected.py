@@ -63,6 +63,50 @@ async def test_report_sections_become_mandatory_goals() -> None:
 
 
 @pytest.mark.asyncio
+async def test_customs_headings_count_as_the_checklist_items() -> None:
+    case = business_case()
+    case.evaluation_context.expected["report_must_mention"] = [
+        "企业基本情况",
+        "功能风险",
+        "转让定价方法",
+        "结论",
+    ]
+    report = (
+        "## 一、目标企业基本情况\n"
+        "可比公司执行的功能：制造。关联交易风险已说明。\n"
+        "## 三、利润率区间测算\n"
+        "该结果可作为转让定价申报的参考。\n"
+        "## 四、结论与建议\n"
+    )
+
+    result = await MandatoryGoalCoverageEvaluator().evaluate(
+        case,
+        execution(report),
+        EvaluationRuntime(),
+    )
+
+    assert result.status.value == "PASSED"
+    assert result.score.value.numeric == 1.0
+    assert result.score.reason == "报告要点 4/4"
+
+
+@pytest.mark.asyncio
+async def test_a_single_related_word_does_not_cover_a_checklist_item() -> None:
+    case = business_case()
+    case.evaluation_context.expected["report_must_mention"] = ["功能风险", "转让定价方法"]
+
+    result = await MandatoryGoalCoverageEvaluator().evaluate(
+        case,
+        execution("这里只出现了功能和利润率，没有对应的章节。"),
+        EvaluationRuntime(),
+    )
+
+    assert result.status.value == "FAILED"
+    assert result.score.value.numeric == 0.0
+    assert result.score.reason == "报告要点 0/2，未看到：功能风险、转让定价方法"
+
+
+@pytest.mark.asyncio
 async def test_missing_report_section_is_a_real_miss() -> None:
     result = await MandatoryGoalCoverageEvaluator().evaluate(
         business_case(),

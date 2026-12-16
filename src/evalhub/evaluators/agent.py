@@ -368,7 +368,7 @@ class MandatoryGoalCoverageEvaluator:
                 non_applicable(self.name, "no mandatory goals declared"),
             )
         corpus = _observable_corpus(execution)
-        coverage = {goal: _normalize_text(goal) in corpus for goal in expected.mandatory_goals}
+        coverage = {goal: _goal_seen(goal, corpus) for goal in expected.mandatory_goals}
         value = sum(coverage.values()) / len(coverage)
         missing = [goal for goal, seen in coverage.items() if not seen]
         reason = None
@@ -759,6 +759,21 @@ def _is_invalid_tool_call(call) -> bool:
         return True
     code = (call.error.code if call.error else "").upper()
     return any(marker in code for marker in ("INVALID", "ARGUMENT", "PERMISSION", "SCHEMA"))
+
+
+# The customs report uses its own headings for the same checklist items.
+# Every phrase in a group has to appear; a lone word such as 功能 does not count.
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "功能风险": ("执行的功能", "风险"),
+    "转让定价方法": ("利润率区间", "转让定价"),
+}
+
+
+def _goal_seen(goal: str, corpus: str) -> bool:
+    if _normalize_text(goal) in corpus:
+        return True
+    aliases = _SECTION_ALIASES.get(goal.strip())
+    return bool(aliases) and all(_normalize_text(part) in corpus for part in aliases)
 
 
 def _normalize_text(value: str) -> str:

@@ -12,6 +12,7 @@ EXTERNAL_ADAPTERS = frozenset(
         "openai-compatible-agent",
         "advanced-rag",
         "customs-gateway",
+        "electric-kb",
     }
 )
 LIBRARY_ONLY_ADAPTERS = frozenset(

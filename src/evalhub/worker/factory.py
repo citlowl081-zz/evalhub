@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import NAMESPACE_URL, uuid5
 
 from evalhub.adapters.customs import CustomsGatewayAdapter
+from evalhub.adapters.electric import ElectricKbAdapter
 from evalhub.adapters.http import (
     ConfigurableHTTPAdapter,
     EndpointPolicy,
@@ -651,6 +652,26 @@ def create_worker_runner(
             app_settings.allowed_target_hosts,
         )
         adapter = CustomsGatewayAdapter(
+            policy=EndpointPolicy(
+                allowed_hosts=allowed_hosts,
+                allow_private_networks=app_settings.allow_private_targets,
+            ),
+            secret_resolver=secret_resolver,
+        )
+        evaluator_instances = [
+            evaluator_from_version(
+                version,
+                ragas_runtime=ragas_runtime,
+                judge_config=judge_config,
+            )
+            for version in evaluator_versions
+        ]
+    elif target_version.adapter_name == "electric-kb":
+        allowed_hosts = effective_allowed_hosts(
+            target_version.adapter_config.get("allowed_hosts", []),
+            app_settings.allowed_target_hosts,
+        )
+        adapter = ElectricKbAdapter(
             policy=EndpointPolicy(
                 allowed_hosts=allowed_hosts,
                 allow_private_networks=app_settings.allow_private_targets,

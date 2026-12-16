@@ -22,7 +22,7 @@ describe("connect flow", () => {
         },
       }),
     ).toEqual({
-      method: "账号登录",
+      method: "海关账号",
       address: "http://host.docker.internal:8888",
       source: "真实模型未验收",
     });
@@ -46,24 +46,25 @@ describe("connect flow", () => {
     );
   });
 
-  it("registers any account-login system from the same form", () => {
+  it("registers the electric knowledge base separately from the customs gateway", () => {
     const draft = {
       ...emptyDraft(),
+      kind: "electric" as const,
       name: "电气系统",
       endpoint: "http://127.0.0.1:9000",
-      usernameEnv: "POWER_USERNAME",
-      passwordEnv: "POWER_PASSWORD",
+      usernameEnv: "ELECTRIC_KB_USERNAME",
+      passwordEnv: "ELECTRIC_KB_PASSWORD",
     };
     const registration = registrationFromDraft(draft);
     expect(registration).toMatchObject({
       name: "电气系统",
-      targetType: "AGENT",
-      adapterName: "customs-gateway",
-      capabilities: ["TOOLS", "TRACE"],
+      targetType: "RAG",
+      adapterName: "electric-kb",
+      capabilities: ["RETRIEVAL", "TRACE"],
       adapterConfig: {
         gateway_url: "http://host.docker.internal:9000",
-        username_secret_ref: "env://POWER_USERNAME",
-        password_secret_ref: "env://POWER_PASSWORD",
+        username_secret_ref: "env://ELECTRIC_KB_USERNAME",
+        password_secret_ref: "env://ELECTRIC_KB_PASSWORD",
         allowed_hosts: ["host.docker.internal"],
         allow_private_networks: true,
         agent_execution_mode: "TEST",

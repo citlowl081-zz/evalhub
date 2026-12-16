@@ -300,7 +300,7 @@ class EvaluationRunner:
             for trial in self.repository.list_trials(run.id)
             if trial.execution_result_id == execution.id
         )
-        return await self._evaluate_execution(
+        batch, results = await self._evaluate_execution(
             trial=trial,
             execution=execution,
             evaluator_version_ids=evaluator_version_ids,
@@ -308,6 +308,8 @@ class EvaluationRunner:
             kind=EvaluationBatchKind.RESCORE,
             judge_config_version_ids=judge_config_version_ids,
         )
+        self._adopt_latest_scores(trial)
+        return batch, results
 
     async def evaluate_existing_trial(
         self,
@@ -603,7 +605,24 @@ class EvaluationRunner:
         final.error = execution.error
         return final
 
-    def _finalize_run(self, run_id: str) -> EvaluationRun:
+    def _adopt_latest_scores(self, trial: Trial) -> None:
+        """A rescore writes a new batch. The trial and the run summary follow the newest score."""
+        if trial.execution_result_id is None:
+            return
+        from evalhub.aggregators.default import fold_metric_results
+
+        batches = [
+            batch
+            for batch in self.repository.list_batches(trial.execution_result_id)
+            if batch.status != EvaluationBatchStatus.CANCELLED
+        ]
+        grouped = {batch.id: self.repository.list_results(batch.id) for batch in batches}
+        _expected, latest = fold_metric_results(batches, grouped)
+        updated = trial.model_copy(update={"status": _trial_status_for_results(latest)})
+        self.repository.save_trial(updated)
+        self._save_summary(trial.run_id)
+
+    def _save_summary(self, run_id: str):
         run = self.repository.get_run(run_id)
         trials = self.repository.list_trials(run_id)
         executions = [
@@ -625,6 +644,11 @@ class EvaluationRunner:
             results=results,
         )
         self.repository.save_summary(summary)
+        return summary
+
+    def _finalize_run(self, run_id: str) -> EvaluationRun:
+        run = self.repository.get_run(run_id)
+        summary = self._save_summary(run_id)
         if run.status == RunStatus.CANCELLED:
             return run
         if summary.incomplete_count or summary.infrastructure_error_count:
