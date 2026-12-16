@@ -29,6 +29,7 @@ export function RunDetailPage() {
   const [params, setParams] = useSearchParams();
   const requested = params.get("tab") ?? "";
   const requestedTab = OLD_TABS[requested] ?? requested;
+  const baselineRunId = params.get("baselineRunId") ?? "";
   const { session } = useSession();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
@@ -172,7 +173,15 @@ export function RunDetailPage() {
             {
               key: "diagnose",
               label: "诊断",
-              children: <DiagnosePanel projectId={projectId} token={token} runId={runId} />,
+              children: (
+                <DiagnosePanel
+                  projectId={projectId}
+                  token={token}
+                  runId={runId}
+                  active={active}
+                  baselineRunId={baselineRunId}
+                />
+              ),
             },
           ]}
         />

@@ -36,6 +36,7 @@ from evalhub.application.report_analysis import (
     read_analysis,
 )
 from evalhub.application.run_comparison import build_run_comparison
+from evalhub.application.run_diagnosis import build_run_diagnosis
 from evalhub.application.scoring_standards import (
     SCORE_RESPONSE_SCHEMA,
     one_standard,
@@ -2098,6 +2099,101 @@ class EvalHubService:
             right_case_keys={
                 trial.case_key for trial in self.repository.list_trials(right.id)
             },
+        )
+
+    def run_diagnosis(
+        self,
+        run_id: str,
+        *,
+        baseline_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        run = self.repository.get_run(run_id)
+        pipeline_codes = self._pipeline_codes()
+        target_parents = {
+            str(row["id"]): row for row in self.repository.list_targets()
+        }
+        benchmark_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_benchmarks()
+        }
+        dataset_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
+        }
+        metadata = self._comparison_run_metadata(
+            run,
+            pipeline_code=pipeline_codes.get(run.id, ""),
+            target_parents=target_parents,
+            benchmark_names=benchmark_names,
+            dataset_names=dataset_names,
+        )
+        if run.started_at and run.finished_at:
+            metadata["durationSeconds"] = (
+                run.finished_at - run.started_at
+            ).total_seconds()
+        summary = self._optional_summary(run_id)
+        trials = self.repository.list_trials(run_id)
+        executions = self.repository.report_executions(trials)
+        per_case: dict[str, int] = {}
+        for trial in trials:
+            per_case[trial.case_key] = per_case.get(trial.case_key, 0) + 1
+        trial_counts = {
+            "total": len(trials),
+            "completed": sum(trial.status.value == "COMPLETED" for trial in trials),
+            "failed": sum(
+                trial.status.value in {"TARGET_FAILED", "PLATFORM_FAILED", "TIMED_OUT"}
+                for trial in trials
+            ),
+            "incomplete": sum(
+                trial.status.value in {"INCOMPLETE", "COMPLETED_WITH_ERRORS"}
+                for trial in trials
+            ),
+            "cancelled": sum(trial.status.value == "CANCELLED" for trial in trials),
+            "withExecution": sum(
+                trial.execution_result_id is not None for trial in trials
+            ),
+            "maxTrialsPerCase": max(per_case.values(), default=0),
+        }
+        traces = [
+            execution.trace
+            for trial in trials
+            if trial.execution_result_id
+            for execution in [executions.get(trial.execution_result_id)]
+            if execution is not None and execution.trace is not None
+        ]
+        trace_summary = {
+            "trialsWithTrace": len(traces),
+            "traceCount": len(traces),
+            "spanCount": sum(len(trace.spans) for trace in traces),
+            "toolSpanCount": sum(
+                span.type == "TOOL" for trace in traces for span in trace.spans
+            ),
+        }
+        attribution_rows = [
+            *self.run_attributions(run_id),
+            *self.run_agent_attributions(run_id),
+        ]
+        deduped: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for row in attribution_rows:
+            key = (
+                str(row.get("caseKey") or ""),
+                str(row.get("category") or ""),
+                str(row.get("reason") or ""),
+            )
+            deduped.setdefault(key, row)
+        comparison = (
+            self.compare_runs(baseline_run_id, run_id)
+            if baseline_run_id and baseline_run_id != run_id
+            else None
+        )
+        return build_run_diagnosis(
+            run=metadata,
+            summary=summary,
+            metric_results=self._latest_metric_results(run_id),
+            attributions=list(deduped.values()),
+            trial_counts=trial_counts,
+            trace_summary=trace_summary,
+            stability=(summary or {}).get("stability"),
+            comparison=comparison,
+            generated_at=utc_now().isoformat(),
         )
 
     def _optional_summary(self, run_id: str) -> dict[str, Any] | None:

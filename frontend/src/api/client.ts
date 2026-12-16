@@ -428,6 +428,18 @@ export const api = {
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/report`), { token, signal }),
   agentReport: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/agent-report`), { token, signal }),
+  runDiagnosis: (
+    token: string,
+    projectId: string,
+    runId: string,
+    baselineRunId?: string,
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/diagnosis`), {
+      token,
+      signal,
+      query: baselineRunId ? { baselineRunId } : undefined,
+    }),
   analyzeRun: (token: string, projectId: string, runId: string) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/analysis`), {
       token,

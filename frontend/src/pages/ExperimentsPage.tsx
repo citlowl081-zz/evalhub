@@ -482,6 +482,20 @@ export function ExperimentsPage() {
                   <>
                     <ComparisonBanner value={comparison.data} />
                     {comparable ? (
+                      <div className="experiment-diagnosis-action">
+                        <Button
+                          type="primary"
+                          onClick={() =>
+                            navigate(
+                              `/runs/${rightRunId}?tab=diagnose&baselineRunId=${leftRunId}`,
+                            )
+                          }
+                        >
+                          查看 B 的完整诊断
+                        </Button>
+                      </div>
+                    ) : null}
+                    {comparable ? (
                       <MetricComparison
                         rows={metricRows}
                         isLoading={false}

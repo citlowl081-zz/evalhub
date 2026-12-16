@@ -1279,6 +1279,20 @@ def get_report(
     return sanitize_value(_not_found(service.run_report, run_id, "summary"))
 
 
+@router.get("/projects/{project_id}/runs/{run_id}/diagnosis")
+def get_diagnosis(
+    run_id: str,
+    baseline_run_id: str | None = Query(default=None, alias="baselineRunId"),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(
+            service.run_diagnosis(run_id, baseline_run_id=baseline_run_id)
+        )
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+
+
 @router.get("/projects/{project_id}/runs/{run_id}/agent-stability")
 def get_agent_stability(
     run_id: str,

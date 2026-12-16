@@ -753,6 +753,16 @@ def test_agent_demo_bootstrap_creates_frozen_matching_assets(
     )
     assert target_check["status"] == "ALLOWED"
     assert comparison_payload["verdict"]["status"] == "INCOMPLETE"
+    diagnosis = client.get(
+        f"/api/v1/projects/{project_id}/runs/{candidate.json()['id']}/diagnosis",
+        headers=headers,
+        params={"baselineRunId": run.json()["id"]},
+    )
+    assert diagnosis.status_code == 200, diagnosis.text
+    diagnosis_payload = diagnosis.json()
+    assert diagnosis_payload["status"] == "RUNNING"
+    assert diagnosis_payload["verdict"]["status"] == "RUNNING"
+    assert "测评诊断报告" in diagnosis_payload["markdown"]
 
     second = client.post(
         f"/api/v1/projects/{project_id}/workspace/bootstrap",
