@@ -37,7 +37,7 @@ describe("experiments page", () => {
   });
 
   it("explains how to continue when the project has no runs", async () => {
-    vi.spyOn(api, "listRuns").mockResolvedValue({
+    vi.spyOn(api, "runBoard").mockResolvedValue({
       data: [],
       pagination: {
         page: 1,
@@ -45,6 +45,8 @@ describe("experiments page", () => {
         hasMore: false,
         total: 0,
       },
+      laneCounts: {},
+      statusCounts: {},
     });
 
     renderPage();

@@ -680,6 +680,13 @@ def create_benchmark(
     }
 
 
+@router.get("/projects/{project_id}/benchmarks/overview")
+def benchmark_overview(
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    return sanitize_value(service.benchmark_overview())
+
+
 @router.get("/projects/{project_id}/benchmarks")
 def list_benchmarks(
     repository: PostgresRepository = Depends(get_repository),
@@ -1278,6 +1285,14 @@ def get_agent_report(
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return sanitize_value(_not_found(service.run_agent_report, run_id, "summary"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/trace-analysis")
+def get_trace_analysis(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(_not_found(service.run_trace_analysis, run_id, "run"))
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/attributions")

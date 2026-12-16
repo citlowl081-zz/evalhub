@@ -20,9 +20,10 @@ describe("scoring prompt standards", () => {
   it("names a saved prompt when it matches a standard", () => {
     const rubric = SCORE_PROMPTS[0];
     expect(scorePromptLabel(rubric.template)).toBe("综合符合度");
-    expect(scorePromptLabel(SCORE_PROMPTS.find((item) => item.id === "customs")?.template ?? "")).toBe(
-      "海关可比分析",
-    );
+    const customs = SCORE_PROMPTS.find((item) => item.id === "customs");
+    expect(scorePromptLabel(customs?.template ?? "")).toBe("海关可比分析");
+    expect(customs?.template).toContain("不必和标准答案的行业名称、编码或关键词逐字相同");
+    expect(customs?.template).toContain("相近行业类别不要因此把分数压到中间");
     expect(scorePromptLabel("自定义\n{input}\n{expected}\n{output}")).toBe("自定义提示词");
   });
 });

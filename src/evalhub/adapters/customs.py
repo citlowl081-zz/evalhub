@@ -53,6 +53,12 @@ _TOOL_META_KEYS = {
     "pipeline_started",
 }
 _TRACE_EVENTS = {"agent_log", "stage_start", "stage_done", "stage_error", "user_prompt"}
+STAGE_GROUPS: dict[str, tuple[str, str]] = {
+    "report_draft": ("report", "报告生成"),
+    "report_polish": ("report", "报告生成"),
+    "report_generation": ("report", "报告生成"),
+    "screening": ("hard_screening", "硬性筛选"),
+}
 _TEXT_LIMIT = 2000
 _LIST_LIMIT = 20
 _KEY_LIMIT = 40
@@ -429,6 +435,10 @@ class _TraceBuilder:
         if span is None:
             span = self.span("AGENT", title or stage_id or "分析阶段", container, at, kind="CHAIN")
             span.attributes["stageId"] = stage_id or None
+            if stage_id in STAGE_GROUPS:
+                group, label = STAGE_GROUPS[stage_id]
+                span.attributes["stageGroup"] = group
+                span.attributes["stageGroupLabel"] = label
             if stage_id:
                 self.stages[stage_id] = span
             self.step("PLAN", span, at, f"开始阶段：{span.name}", {"stageId": stage_id})

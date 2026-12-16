@@ -422,6 +422,10 @@ export const api = {
     }),
   report: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/report`), { token, signal }),
+  benchmarkOverview: (token: string, projectId: string, signal?: AbortSignal) =>
+    apiRequest<JsonRecord[]>("GET", projectPath(projectId, "/benchmarks/overview"), { token, signal }),
+  traceAnalysis: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
+    apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/trace-analysis`), { token, signal }),
   agentReport: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/agent-report`), { token, signal }),
   analyzeRun: (token: string, projectId: string, runId: string) =>

@@ -80,22 +80,22 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   environment_state: {
     title: "环境终态",
     kind: "终态",
-    summary: "环境快照里的业务状态是否和预期终态一致。没有终态要求时不适用。",
+    summary: "终态里画像、可比公司、利润率区间、报告润色和 PDF 是否都在。海关工作流按这五项核对。",
   },
   tool_selection: {
     title: "工具选择",
     kind: "工具",
-    summary: "实际调用的工具是否覆盖用例要求的工具。没有要求时不适用。",
+    summary: "是否走完工作流阶段。同一阶段的中文名和阶段编号命中一个即可，不多要求某一条调用轨迹。",
   },
   tool_argument_correctness: {
     title: "工具参数",
     kind: "工具",
-    summary: "工具参数是否符合预期。没有调用时记为数据缺失，不当成满分。",
+    summary: "需求解析和企业画像里的企业名称、信用代码是否和用例一致。行业类别不在这里逐字比较。",
   },
   critical_rule_compliance: {
     title: "关键规则",
     kind: "规则",
-    summary: "有没有调用禁止的工具，或做出禁止的动作。没有禁令时不适用。",
+    summary: "保留下来的企业和所选行业有没有落在用例明确排除的类别。报告里提到排除词不算违规。",
   },
   mandatory_goal_coverage: {
     title: "必要目标",
@@ -105,7 +105,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   forbidden_action: {
     title: "禁止动作",
     kind: "规则",
-    summary: "已采集的回答、工具和步骤里，有没有出现明确禁止的动作。",
+    summary: "和关键规则同一项核对：保留企业和所选行业不得落在明确排除的类别。",
   },
   tool_execution_success_rate: {
     title: "工具成功率",
@@ -125,7 +125,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   step_count: {
     title: "步骤数",
     kind: "过程",
-    summary: "智能体实际走了多少步。没采集到步骤时不算 0 分。",
+    summary: "智能体实际走了多少步。海关工作流只记次数，不按 8 步上限判失败。没采集到步骤时不算 0 分。",
   },
   step_efficiency: {
     title: "步骤效率",
@@ -140,27 +140,27 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   deepeval_task_completion: {
     title: "任务完成（DeepEval）",
     kind: "终态",
-    summary: "用 DeepEval 根据回答和轨迹判断任务是否完成。未安装时不代替上面的确定性指标。",
+    summary: "海关工作流改由任务完成和终态打分，不再用 DeepEval 打第二遍。",
   },
   deepeval_tool_correctness: {
     title: "工具正确性（DeepEval）",
     kind: "工具",
-    summary: "用 DeepEval 核对调用的工具是否符合预期。",
+    summary: "海关工作流改由工具选择打分，不再用 DeepEval 打第二遍。",
   },
   deepeval_argument_correctness: {
     title: "参数正确性（DeepEval）",
     kind: "工具",
-    summary: "用 DeepEval 判断工具参数是否正确。",
+    summary: "海关工作流改由工具参数打分，不再用 DeepEval 打第二遍。",
   },
   deepeval_step_efficiency: {
     title: "步骤效率（DeepEval）",
     kind: "过程",
-    summary: "用 DeepEval 判断步骤是否过长。",
+    summary: "海关工作流已有步骤数，不再用 DeepEval 打第二遍。",
   },
   deepeval_g_eval: {
     title: "标准评分（DeepEval）",
     kind: "评分",
-    summary: "按提示词管理里的评分说明，用 DeepEval 给回答和步骤打分。",
+    summary: "海关工作流已有评分模型，不再用 DeepEval 打第二遍。",
   },
   rubric_judge: {
     title: "评分模型",
@@ -175,7 +175,7 @@ export const METRIC_COPY: Record<string, MetricCopy> = {
   json_schema: {
     title: "JSON 结构",
     kind: "结构",
-    summary: "实际输出是否符合约定的 JSON 结构。",
+    summary: "实际输出是否符合约定的 JSON 结构。海关报告是正文，这项不适用。",
   },
 };
 
@@ -242,6 +242,12 @@ export function groupMetrics<T extends { name: string; appliesTo: readonly strin
       .sort((left, right) => metricOrder(left.name) - metricOrder(right.name) || left.name.localeCompare(right.name));
     return matched.length ? [{ ...family, rows: matched }] : [];
   });
+}
+
+const HIDDEN_FROM_AGENT = new Set(["exact_match", "json_schema"]);
+
+export function shownInAgentChoice(name: string): boolean {
+  return !name.startsWith("deepeval_") && !HIDDEN_FROM_AGENT.has(name);
 }
 
 function metricOrder(name: string): number {

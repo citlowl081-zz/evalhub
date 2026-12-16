@@ -53,6 +53,9 @@ const groups: { label: string; items: { key: string; icon: ReactNode; label: str
 ];
 
 function selectedKey(pathname: string): string {
+  if (pathname.startsWith("/reports")) {
+    return "/reports";
+  }
   if (pathname.startsWith("/runs")) {
     return "/runs";
   }

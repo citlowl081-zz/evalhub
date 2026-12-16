@@ -58,6 +58,7 @@ export function App() {
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
         <Route path="reports" element={<ReportsPage />} />
+        <Route path="reports/:runId" element={<RunDetailPage />} />
         <Route path="traces" element={<TracePage />} />
         <Route path="experiments" element={<ExperimentsPage />} />
       </Route>

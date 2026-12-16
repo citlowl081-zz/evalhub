@@ -44,7 +44,7 @@ export function ReportsPage() {
     if (page > last) setPage(last);
   }, [page, pageSize, total]);
   const counts = board.data?.laneCounts ?? {};
-  const openReport = (runId: string) => navigate(`/runs/${runId}?tab=overview`);
+  const openReport = (runId: string) => navigate(`/reports/${runId}?tab=overview`);
   async function removeReport(runId: string, label: string) {
     try {
       await api.deleteRun(token, projectId, runId);

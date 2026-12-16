@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
 import { LaneReport, useRunTrials } from "../reports/LaneReport";
+import { RunProgress } from "../reports/RunProgress";
 import { CasesPanel, DiagnosePanel, RescoreButton } from "../reports/RunPanels";
 import type { ReportLane } from "../reports/sections";
 import { TraceExplorer } from "../components/TraceExplorer";
@@ -303,7 +304,11 @@ function TracePanel({
         >
           {!selected ? <p className="muted">这次测评还没有样本。</p> : null}
           {selected && !executionId ? (
-            <WaitingTrace active={active} progress={progress} sampleName={sampleLabel(selected, samples)} />
+            active ? (
+              <RunProgress progress={progress} samples={samples} selectedId={text(selected.id)} onPick={onPick} />
+            ) : (
+              <WaitingTrace active={false} progress={progress} sampleName={sampleLabel(selected, samples)} />
+            )
           ) : null}
           {selected && executionId && !catalog.isLoading && !traceId ? (
             <p className="muted">这个样本没有保存 Trace。页面不会根据回答补造轨迹。</p>

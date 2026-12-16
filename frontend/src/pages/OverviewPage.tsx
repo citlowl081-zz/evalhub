@@ -35,7 +35,10 @@ export function OverviewPage() {
   const rows = board.data?.data ?? [];
   const pulse = overviewPulse(board.data?.statusCounts, rows);
   const flow = flowById(EVALUATION_FLOWS, readTaskFlowId());
-  const openRun = (runId: string) => navigate(`/runs/${runId}`);
+  const openRun = (runId: string) => {
+    const row = rows.find((item) => text(item.id) === runId);
+    navigate(row && !isActiveRun(row.status) ? `/reports/${runId}?tab=overview` : `/runs/${runId}`);
+  };
 
   return (
     <div className="page overview-page">

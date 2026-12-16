@@ -1,5 +1,15 @@
 import { expect, it } from "vitest";
-import { buildMatrix, conclusionText, keyMetrics, missingGroups, reasonText, summarize } from "./matrix";
+import {
+  buildMatrix,
+  caseRows,
+  conclusionText,
+  gridColumns,
+  groupByKind,
+  keyMetrics,
+  missingGroups,
+  reasonText,
+  summarize,
+} from "./matrix";
 
 const rows = [
   { caseKey: "a", metricKey: "tool_execution_success_rate", status: "PASSED", value: 1, reason: "成功 7 次，共 7 次" },
@@ -59,8 +69,11 @@ it("pools call counts, counts passing cases, averages scores and keeps step coun
       [
         { caseKey: "a", metricKey: "tool_execution_success_rate", status: "PASSED", value: 1, reason: "", ratio: { numerator: 1, denominator: 1 } },
         { caseKey: "b", metricKey: "tool_execution_success_rate", status: "FAILED", value: 0.5, reason: "", ratio: { numerator: 50, denominator: 100 } },
-        { caseKey: "a", metricKey: "json_schema", status: "PASSED", value: 1, reason: "" },
-        { caseKey: "b", metricKey: "json_schema", status: "FAILED", value: 0, reason: "" },
+        { caseKey: "a", metricKey: "task_completion", status: "PASSED", value: 1, reason: "" },
+        { caseKey: "b", metricKey: "task_completion", status: "FAILED", value: 0, reason: "" },
+        { caseKey: "a", metricKey: "deepeval_g_eval", status: "NOT_APPLICABLE", value: null, reason: "" },
+        { caseKey: "a", metricKey: "exact_match", status: "NOT_APPLICABLE", value: null, reason: "" },
+        { caseKey: "a", metricKey: "json_schema", status: "FAILED", value: 0, reason: "" },
         { caseKey: "a", metricKey: "step_count", status: "PASSED", value: 0.5, rawValue: 20, reason: "" },
         { caseKey: "b", metricKey: "step_count", status: "FAILED", value: 0.25, rawValue: 40, reason: "" },
       ],
@@ -73,14 +86,47 @@ it("pools call counts, counts passing cases, averages scores and keeps step coun
   const pick = (key: string) => summary.find((item) => item.key === key);
   expect(pick("tool_execution_success_rate")).toMatchObject({ basis: "pooled", basisNote: "51/101 次调用" });
   expect(pick("tool_execution_success_rate")?.overall).toBeCloseTo(51 / 101);
-  expect(pick("json_schema")).toMatchObject({ basis: "passRate", overall: 0.5, basisNote: "1/2 个用例通过" });
+  expect(pick("task_completion")).toMatchObject({ basis: "passRate", overall: 0.5, basisNote: "1/2 个用例通过" });
+  expect(pick("deepeval_g_eval")).toBeUndefined();
+  expect(pick("exact_match")).toBeUndefined();
+  expect(pick("json_schema")).toBeUndefined();
   expect(pick("rubric_judge")).toMatchObject({ basis: "mean", basisNote: "2 个用例平均" });
   expect(pick("rubric_judge")?.overall).toBeCloseTo(0.6);
   expect(pick("step_count")).toMatchObject({ basis: "count", overall: null, countMean: 30, basisNote: "平均 30.0 步" });
   expect(conclusionText(2, summary)).toBe(
-    "本次 2 个用例。工具成功率 50.5%（51/101 次调用）。步骤数平均 30.0 步。提示词评分 0.600（2 个用例平均）。JSON 结构 50%（1/2 个用例通过）。",
+    "本次 2 个用例。工具成功率 50.5%（51/101 次调用）。步骤数平均 30.0 步。任务完成 50%（1/2 个用例通过）。提示词评分 0.600（2 个用例平均）。",
   );
   expect(conclusionText(1, [])).toBe("本次 1 个用例，没有算出指标。");
+});
+
+it("splits a report into tool, process and score groups without mixing them", () => {
+  const summary = summarize(buildMatrix("AGENT", rows, judges));
+  const grouped = groupByKind(summary, (item) => item.kind).map((group) => [
+    group.kind,
+    group.items.map((item) => item.key),
+  ]);
+  expect(grouped).toEqual([
+    ["工具", ["tool_execution_success_rate", "tool_selection"]],
+    ["过程", ["step_count", "recovery_success_rate"]],
+    ["评分", ["rubric_judge"]],
+  ]);
+});
+
+it("puts the prompt score first, leaves counts out, and lists cases with problems first", () => {
+  const matrix = buildMatrix("AGENT", rows, judges);
+  const columns = gridColumns(summarize(matrix));
+  expect(columns.map((item) => item.key)).toEqual([
+    "rubric_judge",
+    "tool_execution_success_rate",
+    "tool_selection",
+    "recovery_success_rate",
+  ]);
+  const byIssues = caseRows(matrix, columns, "issues");
+  expect(byIssues.map((row) => [row.caseKey, row.issues])).toEqual([
+    ["b", ["工具成功率", "工具选择"]],
+    ["a", ["工具选择"]],
+  ]);
+  expect(caseRows(matrix, columns, "judge").map((row) => row.caseKey)).toEqual(["a", "b"]);
 });
 
 it("groups metrics without any number under one translated reason", () => {

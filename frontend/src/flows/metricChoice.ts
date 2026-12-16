@@ -1,4 +1,4 @@
-import { describeMetric, type MetricKind } from "../evaluators/catalog";
+import { describeMetric, shownInAgentChoice, type MetricKind } from "../evaluators/catalog";
 
 export type MetricOffer = {
   id: string;
@@ -52,6 +52,7 @@ export function metricChoices(input: {
   const blocked = laneBlocker(input);
   return input.metrics
     .filter((metric) => input.lane !== null && (metric.appliesTo ?? []).includes(input.lane))
+    .filter((metric) => input.lane !== "AGENT" || shownInAgentChoice(metric.name))
     .map((metric) => toChoice(metric, input, provided, blocked))
     .sort(
       (left, right) =>

@@ -4,9 +4,10 @@ import { useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState, SafeJson, SafeText } from "../components/States";
 import { asRecord, errorPresentation, formatMetric, idempotencyKey, numberOrNull, text } from "../lib/display";
+import { describeMetric } from "../evaluators/catalog";
 import { toast } from "../lib/toast";
 import { judgeInputs, metricInputs, useRunReport, useRunTrials } from "./LaneReport";
-import { buildMatrix, JUDGE_KEY, reasonText, type Cell } from "./matrix";
+import { buildMatrix, groupByKind, JUDGE_KEY, reasonText, type Cell } from "./matrix";
 import { STATUS_WORD } from "./ReportFigures";
 import { reasonPoints } from "./scoreView";
 import type { ReportLane } from "./sections";
@@ -163,13 +164,7 @@ function CaseDetail({
   });
   const judge = cells.find((cell) => cell.metricKey === JUDGE_KEY);
   const metrics = cells.filter((cell) => cell.metricKey !== JUDGE_KEY);
-  const scored = metrics.filter((cell) => cell.score !== null || cell.raw !== null);
-  const empty = metrics.filter((cell) => cell.score === null && cell.raw === null);
-  const emptyGroups = new Map<string, string[]>();
-  for (const cell of empty) {
-    const key = `${STATUS_WORD[cell.status] ?? "没有数值"}：${reasonText(cell.reason) || "没有返回原因"}`;
-    emptyGroups.set(key, [...(emptyGroups.get(key) ?? []), titles.get(cell.metricKey) ?? cell.metricKey]);
-  }
+  const groups = groupByKind(metrics, (cell) => describeMetric(cell.metricKey).kind);
   return (
     <div className="case-detail">
       {judge ? (
@@ -182,23 +177,37 @@ function CaseDetail({
           </ol>
         </div>
       ) : null}
-      {scored.length > 0 ? (
-        <div className="case-metrics">
-          {scored.map((cell) => (
-            <div key={cell.metricKey} className="case-metric">
-              <span>{titles.get(cell.metricKey) ?? cell.metricKey}</span>
-              <b>{cell.score !== null ? cell.score.toFixed(3) : cell.raw}</b>
-              {statusTag(cell.status)}
-              {cell.reason ? <small>{reasonText(cell.reason)}</small> : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {[...emptyGroups.entries()].map(([reason, names]) => (
-        <p key={reason} className="muted">
-          {names.join("、")} — {reason}
-        </p>
-      ))}
+      {groups.map((group) => {
+        const scored = group.items.filter((cell) => cell.score !== null || cell.raw !== null);
+        const emptyGroups = new Map<string, string[]>();
+        for (const cell of group.items) {
+          if (cell.score !== null || cell.raw !== null) continue;
+          const key = `${STATUS_WORD[cell.status] ?? "没有数值"}：${reasonText(cell.reason) || "没有返回原因"}`;
+          emptyGroups.set(key, [...(emptyGroups.get(key) ?? []), titles.get(cell.metricKey) ?? cell.metricKey]);
+        }
+        return (
+          <section key={group.kind} className="case-metric-group">
+            <h3>{group.kind}</h3>
+            {scored.length > 0 ? (
+              <div className="case-metrics">
+                {scored.map((cell) => (
+                  <div key={cell.metricKey} className="case-metric">
+                    <span>{titles.get(cell.metricKey) ?? cell.metricKey}</span>
+                    <b>{cell.score !== null ? cell.score.toFixed(3) : cell.raw}</b>
+                    {statusTag(cell.status)}
+                    {cell.reason ? <small>{reasonText(cell.reason)}</small> : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {[...emptyGroups.entries()].map(([reason, names]) => (
+              <p key={reason} className="muted">
+                {names.join("、")} — {reason}
+              </p>
+            ))}
+          </section>
+        );
+      })}
       {executionId ? (
         <div>
           <Button size="small" onClick={() => setShowOutput((value) => !value)}>
@@ -416,7 +425,7 @@ export function RescoreButton({
             <dd>{standard ? text(standard.name) : "提示词管理里没有这一类的提示词"}</dd>
           </dl>
           <p className="muted">
-            给这次每个有回答的用例重新打一次分。只读已经保存的回答，不调用被测系统；旧分数保留，页面显示最新一次。
+            给这次每个有回答的用例重新打分，并重算工具、终态和规则这些指标。只读已经保存的回答，不调用被测系统；旧分数保留，页面显示最新一次。
           </p>
           {numberOrNull(report.data?.judgeErrorRate) ? (
             <p className="muted">上一次打分出错率 {formatMetric(report.data?.judgeErrorRate)}。</p>
