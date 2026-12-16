@@ -446,3 +446,27 @@
 - 回归测试：`test_target_version_accepts_phase4_catalog_hash`、`test_execution_result_accepts_phase4_evidence_fields`；只读校验当前库 172 个 TargetVersion、195 条 schema v4 ExecutionResult 全部通过，`PL-0001` 报告与 Trace 接口返回 200。
 - 防复发规则：修改冻结哈希或持久化字段前，必须同时设计跨分支只读兼容验证；不得静默重写历史账本行，也不得在降级后假设旧数据不存在。
 - 当前状态：已解决。
+
+## LL-038 外部 Trace 的 Span ID 超过持久化字段长度
+
+- 发生阶段：Modular RAG 本地真实联调。
+- 问题描述：桥接服务把包含完整 `toolCallId` 的字符串用作 `spanId`，HTTP 返回 200 后，Worker 在写入 PostgreSQL `spans.id varchar(36)` 时触发 `StringDataRightTruncation`，5 个 Trial 全部变成 `PLATFORM_FAILED`。
+- 触发条件：外部适配器生成超过 36 字符的 Span ID，且目标执行本身成功。
+- 根本原因：桥接契约只按 Pydantic 字符串接受了指标，没有对齐 PostgreSQL 主键长度；目标响应映射错误没有在外部边界提前暴露。
+- 修复措施：桥接以 `uuid5` 生成 36 字符根/阶段 Span ID，保留真实父子关系；契约测试同时验证 Span ID 长度、父 Span 引用和 ConfigurableHTTPAdapter 映射。
+- 涉及文件：`scripts/modular_rag_bridge.py`、`tests/contract/test_modular_rag_bridge.py`。
+- 回归测试：`test_query_trace_maps_native_stages_tool_call_and_retrieval`、真实 PostgreSQL Run `95104ed1-5948-44bd-8881-399fdc6d5370`。
+- 防复发规则：外部 Trace 入口生成的所有 ID 必须满足 Domain/数据库约束，并在真实持久化前做契约验证；不能把 HTTP 200 当成 Trace 已保存。
+- 当前状态：已解决。
+
+## LL-039 历史 EvaluatorVersion 集合顺序被误判为不可变冲突
+
+- 发生阶段：截图项目 Modular RAG 评测创建。
+- 问题描述：历史 EvaluatorVersion 把 `required_fields`、`supported_modes` 以旧顺序存入 JSONB；`save_evaluator` 按列表顺序比较，导致 `/evaluators` 返回 500、BenchmarkVersion 创建返回 422。
+- 触发条件：读取由旧基线写入、集合内容相同但 JSON 数组顺序不同的内置评测器版本。
+- 根本原因：不可变校验比较了序列化顺序，而不是集合语义；历史行不能被改写。
+- 修复措施：内置评测器版本存在时按集合内容比较 `required_fields` 和 `supported_modes`，语义相同时只读复用，不改写历史行；语义不同仍拒绝覆盖。
+- 涉及文件：`src/evalhub/persistence/postgres.py`、`tests/integration/test_postgres_repository.py`。
+- 回归测试：`test_legacy_unsorted_evaluator_sets_remain_read_only_compatible`；截图项目 `/evaluators` 返回 200，真实评测可创建。
+- 防复发规则：冻结集合字段的比较必须先归一化为集合；跨基线读取保持只读兼容，禁止为了通过校验重写历史账本。
+- 当前状态：已解决。

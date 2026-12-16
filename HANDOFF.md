@@ -1,14 +1,16 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：完成 Modular RAG 本地桥接、三个 MCP Skill 与原生阶段 Trace 接入，修复通用评测 Trace/用例输入输出和检索证据展示，以及历史 EvaluatorVersion 集合顺序兼容。状态 `READY_FOR_REVIEW`。实现提交 `194940f`、`d42e416`、`328cd9e`；主库迁移 `c8e1a4b72d09`，无新增迁移。
+
 2026-12-16 `codex/rag-evaluation`：完成 Qwen3.6-27B 三类打分模型配置、电气知识库 `electric-kb` 真实接入、共享知识库报告展示，以及截图项目的历史 Phase 4 数据兼容修复；状态 `READY_FOR_REVIEW`。代码提交 `0ffecf6`、`47bed8c`、`70002a0`，主库迁移 `c8e1a4b72d09`，无新增迁移。
 
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 70002a0ead1192dba7bfa040159393bbc22062b5
-worktree_fingerprint: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git_head: 328cd9e875d0fc732bf757560473a24ad3fef515
+worktree_fingerprint: 197ce671376ec0f36ac558686509284d82fcb76473bcedba249586996362fcbc
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T04:32:33.495046+00:00
+last_verified_at: 2026-12-16T04:57:38.991687+00:00
 -->
 
 ## 1. 项目目标
@@ -28,8 +30,29 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - P4-F02：`NEEDS FIX`（原独立复核结论，补修待独立复核）
 - P4-F02-FIX-01：`READY_FOR_REVIEW`
 - 2026-12-16 模型配置与电气知识库 RAG 接入：`READY_FOR_REVIEW`
+- 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `328cd9e`（文档提交位于其后）；提交 `194940f`（Trace/用例证据展示）、`d42e416`（Modular RAG 桥接）、`328cd9e`（历史 EvaluatorVersion 集合顺序兼容）。不推送、不创建 PR；未修改技术负责人维护的设计规格、任务书、ADR、审查结论和门禁脚本；未进入 Phase 5。
+- `SOURCE_VERIFIED`：新增 `scripts/modular_rag_bridge.py`，用 Modular RAG 仓库自己的 `.venv` 执行真实 MCP 注册表 `query_knowledge_hub`、`list_collections`、`get_document_summary`，捕获 RAG 原生 `TraceContext` 阶段并转换为 EvalHub `Trace`、`RetrievalObservation`、`ToolCallRecord`。桥接只绑定 loopback，不读取或返回 RAG `settings.yaml` 凭据，不修改 RAG 仓库；RAG 请求日志已压到 WARNING，请求日志不带查询正文。调用命令：
+
+  ```bash
+  /Users/citlowl/Desktop/RAG/.venv/bin/python scripts/modular_rag_bridge.py \
+    --rag-root /Users/citlowl/Desktop/RAG --host 127.0.0.1 --port 59091
+  ```
+
+- `SOURCE_VERIFIED`：通用 Trace 读模型新增 `input/output/messages/retrieval/error`；Run 详情的 Trace 页统一读取已保存的 TraceRecord，默认展示本次执行的输入、输出、检索证据和时间轴；用例展开直接展示目标输入、输出、消息、错误、检索证据以及工具/Skill 调用。`TraceRecordView` 与 `CasesPanel` 复用同一个 `RetrievalView` 和 `PayloadView`。
+- `REAL_MODEL_VERIFIED`：截图项目 `d59a8560-ed94-4600-9757-3280e817505b` 登记 `Modular RAG · 知识库查询`（version `1281a1cb-18b4-4b0e-b171-2750be31809a`）和 `Modular RAG · MCP Skills`（version `8b304004-0971-4d18-adf0-a80dbbf49ce9`），两者连接测试均 `PASSED`。真实运行使用本地 `BAAI/bge-small-zh-v1.5`、`cross-encoder/ms-marco-MiniLM-L-6-v2` 和已配置的 `Qwen3.6-27B` Judge，未使用 Mock 结果。
+- 真实联调 Run `95104ed1-5948-44bd-8881-399fdc6d5370`（PL-0003，5 题检索 Trace）：`COMPLETED`，5/5 Trial、5 个 Trace、0 失败；每条都保存 `query_knowledge_hub` 根 Span、初始化/查询处理/关键词检索/向量检索/RRF 融合/重排序阶段（部分查询因真实无关键词或融合跳过而少一个阶段），所有观测均有显式输入输出。保存的检索延迟为 `[178, 37, 34, 50, 34] ms`（中位数 37 ms），Span 数 `[7, 6, 7, 6, 6]`；首次冷加载模型的桥接查询耗时约 12.3 秒。该题集没有金标切片/来源，故 `recall_at_k` 5 条均如实为 `NOT_APPLICABLE`，不显示 0 分；见 KI-027。
+- 真实联调 Run `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（PL-0002，三技能 Trace）：`COMPLETED`，3/3 Trial、3 个 Trace；`list_collections`、`get_document_summary` 各 1 个 Tool Span，`query_knowledge_hub` 含 7 个原生阶段，均有输入输出；Qwen `rubric_judge` 3/3 为 1.000。延迟 `[13, 11, 79] ms`，Span 数 `[1, 1, 7]`。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short` 301 passed / 37 deselected / 8 accepted deprecation warnings；`uv run pytest -q -m postgres --tb=short` 33 passed / 305 deselected；`uv run ruff check .` 通过；`uv lock --check`、`uv build`、`architecture_check.py`、`security_check.py` 通过；`uv run alembic current && uv run alembic heads` 均为 `c8e1a4b72d09 (head)`；容器 E2E `tests/e2e/test_phase1b_e2e.py tests/e2e/test_phase2_rag.py` 2 passed。
+- `TEST_VERIFIED` 前端：`npm test -- --run` 40 文件 / 114 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。浏览器核对：截图项目 `/runs` 显示 `RAG 2`、`需要关注 0`；检索 Run 展开可见输入、输出、`检索结果`（初检/融合/重排/最终上下文）和 `工具 / Skill 调用`；Trace 页显示 `本次执行`、输入输出、检索证据及 7 个阶段；三技能运行三条用例均可见输入、输出和 Skill 调用。665px 视口无横向溢出；控制台仅有既有 antd v5 / React 19 兼容性告警。
+- `SOURCE_VERIFIED`：本轮发现并修复两个真实问题：桥接 Span ID 曾超过 PostgreSQL `spans.id varchar(36)` 导致 HTTP 200 后持久化失败（LL-038）；截图项目历史 EvaluatorVersion 将集合字段按旧顺序存储，导致 `/evaluators` 500 和 BenchmarkVersion 422，现已按集合语义只读兼容（LL-039）。
+- `NOT_VERIFIED`：RAG 仓库 `tests/fixtures/golden_test_set.json` 仍没有 `expected_chunk_ids` / `expected_sources` 金标，不能计算正式 retrieval 指标；`query_knowledge_hub` 只返回检索片段，不生成最终回答，已写入 KI-027。正式成绩需人工补金标后再发布；这不是本轮接入阻塞。
+- 本轮无交付阻塞；真实模型与 PostgreSQL 环境均可用。等待技术负责人独立复核。
 
 ### 2026-12-16 当前项目 RAG 连接与历史数据兼容 · READY_FOR_REVIEW
 
@@ -192,6 +215,8 @@ Domain、Repository 或 API Route。
 
 2026-12-16 `codex/rag-evaluation` 已完成模型配置、`electric-kb` 真实接入、共享知识库报告与真实 50 题联调，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
+2026-12-16 Modular RAG 本地桥接、三技能 Trace、通用 Trace/用例输入输出与检索证据展示已完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
 P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
 P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情只在
@@ -210,12 +235,13 @@ P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情�
 
 ## 6. 下一步
 
-1. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
-2. 复核通过后再处理 F-02 至 F-05。
-3. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
-4. 2026-12-14 已在本机重建 Compose 镜像并启动服务。容器 E2E 尚未运行。
-5. 不要自动进入 Phase 5。
-6. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
+1. 等待技术负责人复核 Modular RAG Skill Trace 与通用评测证据展示交付。
+2. 人工补齐 Modular RAG 题集的 `expected_chunk_ids` / `expected_sources` 后，再发布正式 retrieval 成绩。
+3. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
+4. 复核通过后再处理 F-02 至 F-05。
+5. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
+6. 不要自动进入 Phase 5。
+7. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
 
 ## 7. 重要架构约束
 
@@ -240,6 +266,7 @@ P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情�
 - 本地运行配置保存在仓库外 `~/.config/evalhub/local.env`，只包含变量名与本地占位/默认值；不得提交到仓库。Compose 需使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
 - 当前数据库主库 Alembic `c8e1a4b72d09`，与当前分支 head 一致。
 - 2026-12-16 追加：API/Worker 已重建并加载 `70002a0` 兼容修复；`d59a...` 项目目标 `电气知识库 · 质量管理` 连接测试通过；主库未修改历史账本。
+- 2026-12-16 追加：API、Worker、Dispatcher、Recovery 已用 `COMPOSE_BAKE=false docker build` 重建并重启，加载 `194940f`、`d42e416`、`328cd9e`；本地 Modular RAG 桥接监听 `127.0.0.1:59091`，Worker 可通过 `host.docker.internal:59091` 访问；截图项目当前流水线为 ALL 3 / Agent 1 / RAG 2。
 
 2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`。工作台提交是 `7ea1f4f`。下面的运行状态仍不是 Quality Gate 结果。
 
@@ -264,6 +291,8 @@ c8e1a4b72d09
 `c8e1a4b72d09` 给评分模型增加类别和正在使用标记，并增加项目级评测标准表。`d4f8a1c63b20` 为项目增加分类和本地登录会话。Phase 3 的评测负载仍使用既有 JSONB。
 
 2026-12-16 未新增迁移；`uv run alembic current` 与 `uv run alembic heads` 均为 `c8e1a4b72d09`。
+
+2026-12-16 Modular RAG 本轮同样未新增迁移；Alembic current/head 均为 `c8e1a4b72d09`。
 
 ## 10. 启动命令
 
@@ -316,6 +345,37 @@ EVALHUB_PROVIDER_MOCK_URL=http://host.docker.internal:59090 \
 ```
 
 ## 12. 最近验证结果
+
+2026-12-16 `codex/rag-evaluation` Modular RAG 本轮实际执行：
+
+```text
+/Users/citlowl/Desktop/RAG/.venv/bin/python scripts/modular_rag_bridge.py \
+  --rag-root /Users/citlowl/Desktop/RAG --host 127.0.0.1 --port 59091
+curl http://127.0.0.1:59091/health
+curl http://127.0.0.1:59091/skills
+docker compose --env-file ~/.config/evalhub/local.env exec -T worker \
+  python -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:59091/health', timeout=10).status)"
+COMPOSE_BAKE=false docker build --progress=plain -t evalhub-phase3-test .
+docker tag evalhub-phase3-test evalhub-{api,worker,dispatcher,recovery}:latest
+COMPOSE_BAKE=false docker compose --env-file ~/.config/evalhub/local.env \
+  up -d --wait --no-build --force-recreate api worker dispatcher recovery
+uv run pytest -q -m 'not postgres and not e2e' --tb=short  301 passed / 37 deselected
+uv run pytest -q -m postgres --tb=short                    33 passed / 305 deselected
+uv run ruff check .                                        All checks passed
+cd frontend && npm test -- --run                           40 files / 114 passed
+cd frontend && npm run typecheck                           passed
+cd frontend && npm run lint                                passed
+cd frontend && npm run build                               passed (existing chunk warning)
+EVALHUB_E2E_BASE_URL=http://127.0.0.1:58000 \
+  uv run pytest -q -m e2e tests/e2e/test_phase1b_e2e.py tests/e2e/test_phase2_rag.py
+                                                            2 passed
+uv run alembic current && uv run alembic heads             c8e1a4b72d09 (head)
+uv lock --check                                            resolved 163 packages
+uv build                                                   wheel + sdist built
+uv run python scripts/architecture_check.py                PASS
+uv run python scripts/security_check.py                    PASS
+uv run python scripts/quality_gate.py --level task         PASS 10/10
+```
 
 2026-12-16 `codex/rag-evaluation` 本轮实际执行：
 
@@ -852,11 +912,14 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 - DeepEval Judge 指标未完成真实模型稳定性/成本验证。
 - 40 条 Agent 用例是合成候选，不是公司业务黄金集。
 - 真实 RAG 黄金集仍待业务专家审核。
+- Modular RAG 本地题集缺少检索金标切片/来源，`query_knowledge_hub` 只返回片段而非最终回答；正式 retrieval 指标已如实标为不适用，见 KI-027。
 - DNS pinning、SSO/RBAC/RLS、对象存储和正式前端未实现。
 
 详见 `docs/engineering/KNOWN_ISSUES.md`。
 
 ## 14. 阻塞项
+
+2026-12-16 Modular RAG Skill Trace 与通用评测证据展示无交付阻塞；API、Worker、PostgreSQL、Redis、Qwen Judge 和本地桥接均可用。RAG 金标缺失只阻塞正式检索成绩，不阻塞本次 Trace 与证据展示交付。
 
 2026-12-16 当前项目 RAG 连接与历史数据兼容无阻塞；查询性兼容修复不修改历史账本。
 
@@ -884,6 +947,14 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 47bed8c feat(web): unify RAG knowledge review and model settings
 84061f6 docs: record electric RAG verification handoff
 70002a0 fix: keep phase 4 records readable across baselines
+```
+
+2026-12-16 Modular RAG 本轮实现 HEAD `328cd9e`，提交：
+
+```text
+194940f feat: expose inputs and retrieval evidence in traces
+d42e416 feat: bridge Modular RAG skills with native traces
+328cd9e fix: accept legacy evaluator set ordering
 ```
 
 `HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
@@ -956,6 +1027,13 @@ fix(web): prevent stale golden-path bootstrap reuse
 - `docs/22-frontend-workspace.md`
 - `docs/23-electric-kb-retrieval.md`
 - `docs/engineering/LESSONS_LEARNED.md`
+- `scripts/modular_rag_bridge.py`
+- `frontend/src/traces/RetrievalView.tsx`
+- `frontend/src/traces/TraceRecordView.tsx`
+- `frontend/src/pages/RunDetailPage.tsx`
+- `frontend/src/reports/RunPanels.tsx`
+- `tests/contract/test_modular_rag_bridge.py`
+- `tests/integration/test_postgres_repository.py`
 
 ## 17. 下一会话恢复说明
 
@@ -987,3 +1065,5 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 2026-12-16 更新：`electric-kb` 已完成真实问答和 50 题诊断 Run（`52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`），当前状态 `READY_FOR_REVIEW`；正式业务成绩仍待 50 题审核。运行 Compose 时使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
 
 2026-12-16 追加：当前截图项目 `phase1b-e2e-1796901975` 已登记 `电气知识库 · 质量管理`（version `52c60f3e-a6a4-40c1-9730-19309f8444bf`）。完整 50 题集在项目 `电气知识库检索评测`，切换项目后可查看真实诊断 Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`；当前截图项目 `PL-0001` 的 Trace 已恢复可读。
+
+2026-12-16 Modular RAG 追加：截图项目已登记 `Modular RAG · 知识库查询` 和 `Modular RAG · MCP Skills`；流水线保留两次成功运行：PL-0003 `95104ed1-5948-44bd-8881-399fdc6d5370`（5 题检索 Trace，未标金标、指标不适用）和 PL-0002 `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（三技能 Trace，Qwen 3/3）。打开 Run 详情的“用例”或“Trace”即可查看输入、输出、检索阶段、Skill 调用与完整观测。桥接启动命令见本文件第 3 节；当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。

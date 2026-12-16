@@ -30,3 +30,4 @@
 | KI-024 | Low | 海关报告 Judge 输入 | 报告很长时 Judge 只能分段评，看不到跨章节的一致性 | `output.report` 存去样式的完整正文（约 2.2 万字，目前一次评完）；超过 6 万字符预算才按章节分段并按字数加权，见 LL-031。预算按字符估算，未按 Judge 模型的真实上下文配置 | Phase 4 | 否 |
 | KI-025 | Low | 海关报告 PDF 未存档 | 无对象存储（见 KI-006） | 只记录 PDF 能否导出、字节数、页数和 sha256，不保存文件 | 对象存储落地后 | 否 |
 | KI-026 | Medium | RunSummary 条件质量分 | `conditional_quality_score` 把所有有效指标的原始值直接平均，计数类指标（步骤数、重复调用次数）和 0–1 分数混在一起，PL-0018 得到 9.133 | 工作台测评详情不再显示这个数；接口仍返回 | 改共享聚合器前需确认语义 | 否 |
+| KI-027 | Medium | Modular RAG 检索金标与回答语义 | RAG 仓库 `tests/fixtures/golden_test_set.json` 有 5 条问题和参考回答，但 `expected_chunk_ids` / `expected_sources` 全为空；`query_knowledge_hub` 返回检索片段，不生成最终回答 | 新运行明确使用“未标金标”的检索 Trace 评测并显式固定 `recall_at_k`，指标如实显示 `NOT_APPLICABLE`；完整输入、输出、检索阶段和 Skill Trace 已接入 EvalHub；另用三技能运行验证三个 MCP Skill | 人工补检索金标（以及需要回答评分时的生成模型/提示词）后再发布正式成绩 | 否 |
