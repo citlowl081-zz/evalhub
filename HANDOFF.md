@@ -1,5 +1,7 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：完成被测系统规范命名与同一系统多版本发布、类型化版本对比、自动完整诊断报告和可复用诊断 Skill；状态 `READY_FOR_REVIEW`。实现提交 `c3b6ade`、`2fa586f`、`4e01813`、`6c0d125`；主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或数据库表。
+
 2026-12-16 `codex/rag-evaluation`：恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名与旧“评测报告 / Trace 分析”重定向，并重构“实验对比”的 A/B 自动配对、固定条件摘要、中文不可比原因、指标差异和逐题对比；状态 `READY_FOR_REVIEW`。实现提交 `2bd2b5f`，主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或后端变更。
 
 2026-12-16 `codex/rag-evaluation`：完成工作台导航收敛、全局项目顶栏、移动端导航抽屉和评测方案双栏布局，删除重复的“评测报告 / 评测指标 / Trace 分析”页面并保留旧 URL 重定向；状态 `READY_FOR_REVIEW`。实现提交 `415074e`，主库迁移 `c8e1a4b72d09`，无新增迁移。
@@ -11,10 +13,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 2bd2b5f66d10153b59bd695b510f7d115294ba81
-worktree_fingerprint: 384638708434ca7ea8c3f3982148ba87b393ac1664a53595a0d5f8e3256d6f2b
+git_head: 0946a9f9c6432f34889db3904f6416a675e7df8f
+worktree_fingerprint: 7fe2ae507c8b616865af017cb892b47023b1a579b461205925e4c3bee956e119
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T06:03:53.735678+00:00
+last_verified_at: 2026-12-16T06:33:41.312418+00:00
 -->
 
 ## 1. 项目目标
@@ -37,8 +39,23 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示：`READY_FOR_REVIEW`
 - 2026-12-16 工作台界面收敛与交互优化：`READY_FOR_REVIEW`
 - 2026-12-16 评测指标恢复与实验对比重构：`READY_FOR_REVIEW`
+- 2026-12-16 系统版本对比与完整诊断报告：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 系统版本对比与完整诊断报告 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `6c0d125`（Skill 和文档提交位于其后）。提交 `c3b6ade`（规范命名与版本发布）、`2fa586f`（类型化版本对比）、`4e01813`（完整诊断报告）、`6c0d125`（真实 Trace/不适用口径修复）。未新增迁移、依赖或数据库表；未修改技术负责人维护的 ADR、任务书、审查结论和门禁脚本；未推送、未创建 PR、未进入 Phase 5。
+- `SOURCE_VERIFIED`：用户可见系统类型统一为“知识库 / Agent / 通用 LLM”，新系统名称按“类型 · 业务名”生成，旧名称通过只读归一化兼容。被测系统列表增加“发布新版本”，在同一个 Target 下创建新 TargetVersion；电气知识库和海关后台带入当前配置，其它适配器克隆配置并确认，旧版本和历史运行不变。运行列表和详情采用规范标题。
+- `SOURCE_VERIFIED`：`compare-runs` 升级为类型化读模型，输出比较模式、固定条件检查、指标方向/单位、A/B 数值、样本级改善/回归/缺失统计和确定性结论。实验对比页增加结论横幅、固定条件标签、关键指标标识、全部/改善/回归筛选；选择写入 URL，可比时可打开带 `baselineRunId` 的 B 运行完整诊断。样本级回归优先于总体平均分，评分/执行缺失不会被当成通过。
+- `SOURCE_VERIFIED`：新增 `GET /runs/{id}/diagnosis`，只读汇总完整性、指标状态、基础发现、失败归因与证据、稳定性、延迟/Token、建议和限制，并返回 Markdown。诊断页重做后支持 JSON 和 Markdown 导出。真实 `PL-0003` 返回 5/5 完成、5/5 Trace、32 个 Span，明确写出召回率因缺少金标而 5/5 不适用，不再显示空白诊断页。
+- `SOURCE_VERIFIED`：修复读取不适用任务时把 `endToEndTaskSuccessRate` 显示为 0 的问题；任务成功和失败计数均为 0 时，新聚合和历史读取都返回 null。真实 `PL-0003` 的报告接口已返回 `endToEndTaskSuccessRate=null`。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 317 passed / 37 deselected / 8 accepted deprecation warnings；`uv run pytest -q -m postgres --tb=short` 33 passed / 321 deselected；`uv run ruff check .` 通过。前端 `npm test -- --run` 43 文件 / 124 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。
+- `TEST_VERIFIED`：`uv run python scripts/quality_gate.py --level task` 为 PASS（10/10），包含 Python 语法、Ruff、安全检查、架构检查、非 PostgreSQL 测试、前端 typecheck/lint/test/build 和 handoff 检查。
+- `TEST_VERIFIED`：新增 `tests/unit/test_target_naming.py`、`tests/unit/test_run_comparison.py`、`tests/unit/test_run_diagnosis.py`、`tests/unit/test_summary_rates.py`、`frontend/src/reports/DiagnosisReport.test.tsx`，并扩展 PostgreSQL API 测试覆盖规范命名、同名 v2、版本对比和诊断接口。
+- `SOURCE_VERIFIED` 浏览器核对：1462×836 下被测系统显示“知识库 · MCP Skills / 查询服务 / 质量管理”和“Agent · 内置示例”，均带 `v1` 与“发布新版本”；电气知识库的版本弹窗预填当前地址、知识库 ID、文档版本和 SecretRef 变量名。实验对比显示 A/B 摘要、中文固定条件差异和不可比结论。诊断页明确显示“质量指标不足”、5/5 Trace、32 Span、不适用原因、稳定性限制和建议；Markdown 导出文件已生成。665px 下实验对比与诊断页文档宽度均等于视口，无横向溢出。
+- `SOURCE_VERIFIED`：新增 `skills/evalhub-run-diagnosis/SKILL.md`，用 skill-creator 校验器验证通过。Skill 只读使用诊断接口和已保存证据，约束可比性、指标方向、样本级回归、证据充分性和输出结构，不调用 Target/Judge，不写历史结果。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 自动化，也未在真实触屏设备上测试；第一版不持久化项目级批准基线，选择保存在 URL。无交付阻塞，等待技术负责人独立复核。
 
 ### 2026-12-16 评测指标恢复与实验对比重构 · READY_FOR_REVIEW
 
@@ -972,6 +989,8 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 
 ## 14. 阻塞项
 
+2026-12-16 系统版本对比与完整诊断报告无交付阻塞；项目级永久批准基线和屏幕阅读器/axe 自动化不在此次范围，记录为后续增强项。
+
 2026-12-16 评测指标恢复与实验对比重构无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
 
 2026-12-16 工作台界面收敛与交互优化无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
@@ -1024,6 +1043,15 @@ d42e416 feat: bridge Modular RAG skills with native traces
 
 ```text
 2bd2b5f feat(web): restore metric catalog and rework experiment comparison
+```
+
+2026-12-16 系统版本对比与完整诊断报告实现 HEAD `6c0d125`，提交：
+
+```text
+c3b6ade feat: standardize target names and version publishing
+2fa586f feat: add typed version comparison model
+4e01813 feat: generate deterministic run diagnosis reports
+6c0d125 fix: keep diagnosis aligned with frozen evidence
 ```
 
 `HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
@@ -1110,10 +1138,21 @@ fix(web): prevent stale golden-path bootstrap reuse
 - `frontend/src/pages/ExperimentsPage.tsx`
 - `frontend/src/pages/ExperimentsPage.test.tsx`
 - `frontend/src/pages/RagQuickRunPage.test.tsx`
+- `frontend/src/reports/DiagnosisReport.tsx`
+- `frontend/src/reports/DiagnosisReport.test.tsx`
 - `frontend/src/pages/RunsPage.tsx`
 - `frontend/src/styles.css`
 - `frontend/src/layout/AppShell.test.tsx`
 - `frontend/src/pages/BenchmarksPage.test.tsx`
+- `src/evalhub/application/target_naming.py`
+- `src/evalhub/application/metric_semantics.py`
+- `src/evalhub/application/run_comparison.py`
+- `src/evalhub/application/run_diagnosis.py`
+- `skills/evalhub-run-diagnosis/SKILL.md`
+- `tests/unit/test_target_naming.py`
+- `tests/unit/test_run_comparison.py`
+- `tests/unit/test_run_diagnosis.py`
+- `tests/unit/test_summary_rates.py`
 
 ## 17. 下一会话恢复说明
 
@@ -1151,3 +1190,5 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 2026-12-16 界面优化追加：导航已收敛为 9 项，旧“评测报告 / 评测指标 / Trace 分析”页面删除但保留 URL 重定向；项目切换栏在所有页面可见，窄屏使用抽屉导航。评测方案页改为双栏并带实时配置摘要，打开 `http://127.0.0.1:58080/benchmarks` 即可查看。当前状态 `READY_FOR_REVIEW`。
 
 2026-12-16 追加：根据用户确认，恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名，以及旧“评测报告 / Trace 分析”页面移除和 URL 重定向。实验对比已改为自动选择 A/B 运行对，展示固定条件摘要、中文不可比原因、指标差值及逐题对比；打开 `http://127.0.0.1:58080/experiments` 和 `http://127.0.0.1:58080/evaluators` 可查看。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 追加：完成系统规范命名、同 Target 多版本发布、类型化版本对比和完整诊断报告。诊断入口为 Run 详情“诊断”页，接口为 `GET /api/v1/projects/{projectId}/runs/{runId}/diagnosis`，可带 `baselineRunId`；项目内 Skill 位于 `skills/evalhub-run-diagnosis/SKILL.md`。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
