@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
-import { RunCreateForm } from "./RunCreatePage";
+import {
+  RunCreateForm,
+  runBenchmarkOptions,
+  runDatasetOptions,
+  runTargetOptions,
+} from "./RunCreatePage";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -19,11 +24,14 @@ Object.defineProperty(window, "matchMedia", {
   })),
 });
 
+const sessionState = vi.hoisted(() => ({ category: undefined as string | undefined }));
+
 vi.mock("../session", () => ({
   useSession: () => ({
     session: {
       token: "token",
       projectId: "project-1",
+      category: sessionState.category,
     },
   }),
 }));
@@ -46,6 +54,10 @@ function renderPage() {
 }
 
 describe("run create page", () => {
+  beforeEach(() => {
+    sessionState.category = undefined;
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -68,8 +80,43 @@ describe("run create page", () => {
     fireEvent.click(screen.getByText("高级选项"));
     expect(await screen.findByText("评测方案（可不填）")).toBeTruthy();
     vi.spyOn(api,"bootstrap").mockResolvedValue({caseCount:40});
-    fireEvent.click(screen.getByText("载入 RAG 未审核候选集"));
+    fireEvent.click(screen.getByText("载入知识库未审核候选集"));
     await waitFor(()=>expect(api.bootstrap).toHaveBeenCalledWith("token", "project-1", "rag"));
     expect(await screen.findByText(/caseCount/)).toBeTruthy();
+    expect(await screen.findByText("操作结果")).toBeTruthy();
+  });
+
+  it("filters datasets by the latest case type instead of the source kind", () => {
+    const rows = [
+      { id: "golden", name: "黄金知识库", kind: "GOLDEN", caseTypes: ["RAG"] },
+      { id: "demo", name: "Agent 演示", kind: "DEMO", caseTypes: ["AGENT"] },
+      { id: "empty", name: "待导入", kind: "CUSTOM", caseTypes: [] },
+    ];
+    expect(runDatasetOptions(rows, "RAG").map((row) => row.id)).toEqual(["golden"]);
+    expect(runDatasetOptions(rows, "AGENT").map((row) => row.id)).toEqual(["demo"]);
+    expect(runDatasetOptions(rows, null).map((row) => row.id)).toEqual(["golden", "demo", "empty"]);
+  });
+
+  it("filters targets and plans to the current project platform", () => {
+    const targets = [
+      { id: "rag-target", name: "知识库 A", targetType: "RAG" },
+      { id: "agent-target", name: "Agent A", targetType: "AGENT" },
+    ];
+    const plans = [
+      { id: "rag-plan", name: "知识库方案", benchmarkType: "RAG" },
+      { id: "agent-plan", name: "Agent 方案", benchmarkType: "AGENT" },
+      { id: "mixed-plan", name: "混合方案", benchmarkType: "MIXED" },
+    ];
+
+    expect(runTargetOptions(targets, "RAG").map((row) => row.id)).toEqual(["rag-target"]);
+    expect(runTargetOptions(targets, "AGENT").map((row) => row.id)).toEqual(["agent-target"]);
+    expect(runTargetOptions(targets, null).map((row) => row.id)).toEqual(["rag-target", "agent-target"]);
+    expect(runBenchmarkOptions(plans, "RAG").map((row) => row.id)).toEqual(["rag-plan"]);
+    expect(runBenchmarkOptions(plans, "AGENT").map((row) => row.id)).toEqual(["agent-plan"]);
+    expect(runBenchmarkOptions(plans, null).map((row) => row.id)).toEqual([
+      "rag-plan",
+      "agent-plan",
+      "mixed-plan",
+    ]);
   });
 });

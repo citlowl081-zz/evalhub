@@ -470,3 +470,51 @@
 - 回归测试：`test_legacy_unsorted_evaluator_sets_remain_read_only_compatible`；截图项目 `/evaluators` 返回 200，真实评测可创建。
 - 防复发规则：冻结集合字段的比较必须先归一化为集合；跨基线读取保持只读兼容，禁止为了通过校验重写历史账本。
 - 当前状态：已解决。
+
+## LL-040 显式列宽在 Ant Design 自动表格布局下仍会被长文本挤扁
+
+- 发生阶段：Phase 4 测评流水线、被测系统和 Trace 列表的 1366/1600 宽度检查。
+- 问题描述：代码里已经给列分配了宽度，但“名称/数据集/评测运行”等长文本列仍把“进度”“状态”等列挤成竖排。
+- 触发条件：Ant Design/rc-table 未设置 `tableLayout="fixed"`，浏览器按 `table-layout: auto` 重新分配列宽。
+- 根本原因：`scroll.x` 只决定表格最小宽度，不保证自动布局遵循列宽；长单元格会扩张，短列会被压缩。
+- 修复措施：流水线、被测系统、Trace、数据集和指标表显式设置 `tableLayout="fixed"`，为每列定义宽度，并让 `scroll.x` 等于或略高于列宽总和；长文本在单元格内省略并保留完整标题。
+- 涉及文件：`frontend/src/pages/RunsPage.tsx`、`frontend/src/pages/TargetsPage.tsx`、`frontend/src/pages/TraceRecordsPage.tsx`、`frontend/src/pages/DatasetsPage.tsx`、`frontend/src/pages/EvaluatorsPage.tsx`。
+- 回归测试：`RunsPage.test.tsx`、`TargetsPage.test.tsx`、`TraceRecordsPage.test.tsx`；浏览器在 1600、1366、768、390 检查表格列宽与页面溢出。
+- 防复发规则：带显式列宽和内部滚动的表格必须同时设置 `tableLayout="fixed"`，并在真实浏览器检查渲染后的列宽；单元测试断言列宽常量不能替代浏览器列宽检查。
+- 当前状态：已解决。
+
+## LL-041 自动化测试项目混入正式项目选择器，正式评测集像“消失”了
+
+- 发生阶段：Phase 4 工作台多轮 E2E/调试之后。
+- 问题描述：项目下拉中有 130 多个 `phase1b-e2e-*`、`debug-*`、`pytest-e2e-*` 等自动化记录，按创建时间倒序排在正式项目前面；登录后的最近项目还可能是旧测试项目，用户找不到「电气知识库检索评测」中的 50 题集。
+- 触发条件：长期本地联调积累大量测试项目，且测试项目没有与正式项目分开呈现。
+- 根本原因：项目列表直接展示数据库中的全部历史名称和顺序，没有面向用户的项目分类、默认收起策略或自动化记录命名规则。
+- 修复措施：集中建立前端展示模型：正式项目优先，自动化测试项目默认收起并按“类别 · 月日时分”命名；原始项目名保留给搜索和调试；最近记录若是自动化项目，不再抢占登录入口，而是回到正式项目选择页并提示原因。没有删除或改写历史项目。
+- 涉及文件：`frontend/src/projects/groupProjects.ts`、`frontend/src/layout/AppShell.tsx`、`frontend/src/pages/ProjectCatalogPage.tsx`。
+- 回归测试：`groupProjects.test.ts`、`ProjectCatalogPage.test.tsx`、`AppShell.test.tsx`；真实浏览器确认默认只显示 2 个正式项目、130 个自动化记录可展开且名称不截断，旧 ID 仍可搜索。
+- 防复发规则：测试生成的项目必须与正式项目在展示层隔离；不要把内部 ID、epoch 时间戳和测试夹具名直接暴露为主要导航标签。
+- 当前状态：已解决。
+
+## LL-042 通用运行报告漏返回逐题指标，知识库概览显示“没有算出指标”
+
+- 发生阶段：66 题电气知识库复检 Run `PL-0009`（`6f8977df-dc6e-474b-8351-580b0531d33e`）展示核对。
+- 问题描述：报告顶部已有 Recall@3、Precision@3、MRR、NDCG@3 的 66 题汇总值，但下方“检索指标”、综合分析和分析助手显示没有可用指标；数据库中的 Trial、ExecutionResult、Trace 和评分结果均完整存在。
+- 触发条件：知识库或通用 LLM Run 使用通用 `run_report()` 接口，而前端 `LaneReport` 通过报告里的逐题 `metricResults` 构建热力图和总体指标。
+- 根本原因：`run_agent_report()` 已经返回 `metricResults`，通用 `run_report()` 只返回了 `metrics` 汇总，没有把仓库中已有的最新逐题指标结果带入同一报告契约。
+- 修复措施：在 `EvalHubService.run_report()` 返回现有 `_latest_metric_results(run_id)`；不重新评分、不修改历史评分批次或数据库数据，并让报告卡片标题保持单行、说明文字在空间不足时换行。
+- 涉及文件：`src/evalhub/services/evalhub.py`、`tests/unit/test_kb_review.py`、`frontend/src/styles.css`。
+- 回归测试：`test_electric_kb_report_uses_the_shared_knowledge_review` 先复现 `metricResults` 缺失并断言逐题指标；真实 API 核对 `PL-0009` 返回 264 条结果（4 个指标 × 66 个样本），浏览器确认 KPI、热力图、各指标总体/状态、综合分析和分析助手均恢复。
+- 防复发规则：凡是使用共享 `LaneReport` 的报告接口，都必须同时提供 `metrics` 汇总和逐题 `metricResults`；新增报告分支时用同一契约测试覆盖，不得让汇总页与逐题页读取两套不兼容的数据形状。
+- 当前状态：已解决。
+
+## LL-043 项目类型只过滤了部分页面，配置页仍跨类型混排
+
+- 发生阶段：用户要求“选中知识库就全部展示知识库、选中 Agent 就全部展示 Agent”，并反馈部分按钮点击没有反应。
+- 问题描述：总览、流水线和创建表单已经按项目类型过滤，但数据集、被测系统、评测方案、评测指标、模型配置、提示词管理、Trace 记录和实验对比仍展示全部类型；RAG/LLM 空项目还显示 Agent 示例入口。历史分类 `Agent Demo` 被直接当成 `AGENT DEMO` 传给接口，触发 `query.lane` 校验失败并回退到混合内容。
+- 触发条件：切换知识库/Agent 项目，或在 `Agent Demo` 历史项目打开流水线与 Trace；页面级过滤未覆盖分页接口时还会出现总数和页面数据不一致。
+- 根本原因：项目类型没有作为全站唯一作用域读取，各页面各自决定是否过滤；后端 Trace 列表没有类型过滤参数；部分异步按钮只写页面底部结果或只发请求，没有 loading、成功和错误反馈。
+- 修复措施：所有项目页面统一使用 `projectPlatform(session.category)` 归一为 `RAG`、`AGENT` 或 `LLM`；数据集、目标、方案、指标、模型、提示词、实验对比和创建表单按当前类型过滤，未分类项目才保留跨类型选择；Trace 服务端增加 `lane` 过滤后再分页；取消运行、模型连接测试、候选集载入等按钮增加可见 loading、弹窗或 toast 反馈。
+- 涉及文件：`frontend/src/projects/platform.ts`、`frontend/src/pages/DatasetsPage.tsx`、`TargetsPage.tsx`、`BenchmarksPage.tsx`、`EvaluatorsPage.tsx`、`ModelsPage.tsx`、`StandardsPage.tsx`、`TraceRecordsPage.tsx`、`ExperimentsPage.tsx`、`RunCreatePage.tsx`、`RunDetailPage.tsx`、`OverviewPage.tsx`、`frontend/src/targets/ConnectWizard.tsx`、`src/evalhub/services/evalhub.py`、`src/evalhub/api/routes.py`。
+- 回归测试：`platform.test.ts`、`evaluators/catalog.test.ts`、`scoringLanes.test.ts`、`DatasetsPage.test.tsx`、`EvaluatorsPage.test.tsx`、`ModelsPage.test.tsx`、`StandardsPage.test.tsx`、`TargetsPage.test.tsx`、`BenchmarksPage.test.tsx`、`OverviewPage.test.tsx`、`TraceRecordsPage.test.tsx`、`RunCreatePage.test.tsx`、`RunDetailPage.test.tsx`；真实浏览器分别在知识库与 Agent 项目检查全部 10 个工作台页面。
+- 防复发规则：项目作用域只能从统一归一后的平台值派生；所有分页列表必须在后端过滤类型；异步按钮必须给出 loading 和可观察的成功/失败结果。未分类项目才允许展示跨类型分类。
+- 当前状态：已解决。

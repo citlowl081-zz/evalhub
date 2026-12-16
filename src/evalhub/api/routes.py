@@ -1130,6 +1130,7 @@ def list_trace_records(
     query: str | None = Query(default=None, alias="q", max_length=200),
     group_by: str | None = Query(default=None, alias="groupBy", pattern="^run$"),
     hide_legacy: bool = Query(default=False, alias="hideLegacy"),
+    lane: str | None = Query(default=None, pattern="^(RAG|AGENT|LLM|OTHER)$"),
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return service.list_trace_records(
@@ -1138,6 +1139,7 @@ def list_trace_records(
         query=query,
         group_by=group_by,
         hide_legacy=hide_legacy,
+        lane=lane,
     )
 
 

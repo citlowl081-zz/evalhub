@@ -38,9 +38,9 @@ const LEGACY_TARGET_NAMES: Record<string, string> = {
   "电气知识库 · 质量管理": "质量管理",
 };
 
-export function emptyDraft(): ConnectDraft {
+export function emptyDraft(kind: SystemKind = "electric"): ConnectDraft {
   return {
-    kind: "electric",
+    kind,
     name: "",
     endpoint: "",
     usernameEnv: "",

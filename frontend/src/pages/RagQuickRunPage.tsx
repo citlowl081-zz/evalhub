@@ -103,7 +103,7 @@ function QuickRun({ token, projectId }: { token: string; projectId: string }) {
     if (!mounted.current) return;
     const body = {
       ...selection,
-      name: extended ? `RAG + Ragas · ${text(configs.find((j) => j.id === judge)?.name)}` : "RAG 基线 · DEMO",
+      name: extended ? `知识库 + Ragas · ${text(configs.find((j) => j.id === judge)?.name)}` : "知识库基线 · DEMO",
       maxConcurrency: concurrency,
       timeoutSeconds: timeout,
       maxAttempts: 2,
@@ -152,7 +152,7 @@ function QuickRun({ token, projectId }: { token: string; projectId: string }) {
     <div className="page">
       <div className="page-heading">
         <div>
-          <h1>RAG 快速评测</h1>
+          <h1>知识库快速评测</h1>
           <a href="/electric-review">电气知识库 · 业务 Trace 复算（本机）</a>
           <p>基线使用内置示例语料。BM25 召回 5 条候选，按 Top 3 评分并使用这 3 条上下文生成抽取式回答。无需外部模型凭据。</p>
         </div>
@@ -184,7 +184,7 @@ function QuickRun({ token, projectId }: { token: string; projectId: string }) {
                 {text(extended ? assets.ragasBenchmarkVersionId : assets.benchmarkVersionId)}
               </p>
             </Card>
-            <Card title="RAG 基线" loading={metrics.isLoading}>
+            <Card title="知识库基线" loading={metrics.isLoading}>
               {group(false)}
             </Card>
             <Card title="Ragas · 可选" loading={judges.isLoading}>

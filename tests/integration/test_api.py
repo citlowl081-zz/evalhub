@@ -125,6 +125,7 @@ def test_api_project_auth_pagination_and_hidden_context(
     )
     assert page.status_code == 200
     assert page.json()["pagination"]["pageSize"] == 1
+    assert page.json()["data"][0]["caseTypes"] == ["RAG"]
 
     target = client.post(
         f"/api/v1/projects/{project_id}/targets",
@@ -937,6 +938,7 @@ def test_dataset_unfreeze_adds_cases_and_reports_the_total(client: TestClient) -
     listing = client.get(f"/api/v1/projects/{project_id}/datasets", headers=headers)
     listed = next(item for item in listing.json()["data"] if item["id"] == dataset_id)
     assert listed["caseCount"] == 2
+    assert listed["caseTypes"] == ["LLM"]
 
 
 @pytest.mark.postgres

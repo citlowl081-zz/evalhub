@@ -1997,18 +1997,25 @@ class PostgresRepository:
                     )
             version_ids = [item[1] for item in latest_count.values()]
             markers: dict[str, list[str]] = {}
+            case_types: dict[str, set[str]] = {}
             if version_ids:
                 case_rows = session.execute(
-                    select(TestCaseRow.dataset_version_id, TestCaseRow.metadata_json).where(
-                        TestCaseRow.dataset_version_id.in_(version_ids)
-                    )
+                    select(
+                        TestCaseRow.dataset_version_id,
+                        TestCaseRow.case_type,
+                        TestCaseRow.metadata_json,
+                    ).where(TestCaseRow.dataset_version_id.in_(version_ids))
                 ).all()
                 version_to_dataset = {
                     item[1]: dataset_id for dataset_id, item in latest_count.items()
                 }
-                for version_id, metadata in case_rows:
+                for version_id, case_type, metadata in case_rows:
                     dataset_id = version_to_dataset.get(version_id)
-                    if dataset_id is None or not isinstance(metadata, dict):
+                    if dataset_id is None:
+                        continue
+                    if case_type:
+                        case_types.setdefault(dataset_id, set()).add(str(case_type))
+                    if not isinstance(metadata, dict):
                         continue
                     marker = str(metadata.get("sourceFormat") or metadata.get("sourcePath") or "")
                     if marker:
@@ -2023,6 +2030,7 @@ class PostgresRepository:
                         "kind": row.kind,
                         "description": row.description,
                         "caseCount": case_count,
+                        "caseTypes": sorted(case_types.get(row.id, set())),
                         "dataType": (
                             "未导入"
                             if case_count == 0

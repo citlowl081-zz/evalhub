@@ -73,10 +73,11 @@ describe("application shell", () => {
   });
 
   it("keeps the project switcher available outside the overview page", async () => {
-    renderShell();
+    const view = renderShell();
 
     expect(await screen.findByText("当前项目")).toBeTruthy();
     expect(screen.getByText("评测方案内容")).toBeTruthy();
+    expect(view.container.querySelector(".workspace-category")).toBeNull();
   });
 
   it("removes duplicate screens and keeps the consolidated navigation", async () => {

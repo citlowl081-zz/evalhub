@@ -16,7 +16,7 @@ describe("prompt assignments", () => {
         { providerId: "m2", version: 1, name: "未选用", modelId: "other", caseType: "LLM", active: false, purpose: "JUDGE" },
       ],
     );
-    expect(rows.map((row) => row.label)).toEqual(["RAG", "通用 LLM", "Agent"]);
+    expect(rows.map((row) => row.label)).toEqual(["知识库", "通用 LLM", "Agent"]);
     expect(rows[0]).toMatchObject({ projectId: "project-1", standard: null, extras: [{ id: "b" }, { id: "c" }] });
     expect(rows[1]).toMatchObject({ modelName: "", standard: null, extras: [] });
     expect(rows[2]?.standard).toMatchObject({ id: "a" });

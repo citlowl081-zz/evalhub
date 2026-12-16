@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import type { ProjectPlatform } from "../projects/platform";
 import {
   connectionSummary,
   draftFromVersion,
@@ -13,10 +14,16 @@ import {
   type ConnectDraft,
 } from "./connectFlow";
 
+const SYSTEM_KINDS: { value: ConnectDraft["kind"]; label: string; platform: ProjectPlatform }[] = [
+  { value: "electric", label: "电气知识库", platform: "RAG" },
+  { value: "customs", label: "海关后台", platform: "AGENT" },
+];
+
 export function ConnectWizard({
   open,
   token,
   projectId,
+  platform,
   onClose,
   onCreated,
   target,
@@ -25,12 +32,19 @@ export function ConnectWizard({
   open: boolean;
   token: string;
   projectId: string;
+  platform: ProjectPlatform | null;
   onClose: () => void;
   onCreated: (message: string, connected: boolean) => void;
   target?: JsonRecord | null;
   version?: JsonRecord | null;
 }) {
-  const [draft, setDraft] = useState<ConnectDraft>(emptyDraft());
+  const allowedKinds = useMemo(
+    () => SYSTEM_KINDS.filter((item) => !platform || item.platform === platform),
+    [platform],
+  );
+  const [draft, setDraft] = useState<ConnectDraft>(() =>
+    emptyDraft(allowedKinds[0]?.value ?? "electric"),
+  );
   const [busy, setBusy] = useState(false);
   const prepared = useMemo(() => prepareEndpoint(draft.endpoint), [draft.endpoint]);
   const publishingVersion = Boolean(target && version);
@@ -41,9 +55,9 @@ export function ConnectWizard({
     setDraft(
       target && version
         ? draftFromVersion(target, version)
-        : emptyDraft(),
+        : emptyDraft(allowedKinds[0]?.value ?? "electric"),
     );
-  }, [open, target, version]);
+  }, [allowedKinds, open, target, version]);
   useEffect(() => {
     if (!open || !prepared.note) {
       return;
@@ -56,7 +70,7 @@ export function ConnectWizard({
   }
 
   function close() {
-    setDraft(emptyDraft());
+    setDraft(emptyDraft(allowedKinds[0]?.value ?? "electric"));
     onClose();
   }
 
@@ -114,10 +128,8 @@ export function ConnectWizard({
         <Form.Item label="系统" required>
           <Select
             value={draft.kind}
-            options={[
-              { value: "electric", label: "电气知识库" },
-              { value: "customs", label: "海关后台" },
-            ]}
+            disabled={publishingVersion || Boolean(platform)}
+            options={allowedKinds.map((item) => ({ value: item.value, label: item.label }))}
             onChange={(kind: ConnectDraft["kind"]) => update({ kind })}
           />
         </Form.Item>
@@ -127,7 +139,11 @@ export function ConnectWizard({
             <span className="muted"> 将发布 v{Number(version?.version ?? 0) + 1}，旧版本和已有运行不变。</span>
           </p>
         ) : (
-          <Form.Item label="业务名称" required extra="系统会自动加上「知识库 ·」或「Agent ·」前缀。">
+          <Form.Item
+            label="业务名称"
+            required
+            extra={`系统会自动加上「${draft.kind === "electric" ? "知识库" : "Agent"} ·」前缀。`}
+          >
             <Input
               value={draft.name}
               placeholder={draft.kind === "electric" ? "例如 质量管理" : "例如 海关智能体"}

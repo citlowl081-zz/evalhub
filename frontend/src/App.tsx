@@ -15,6 +15,7 @@ import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
 import { RunCreateRedirect } from "./pages/RunCreatePage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
+import { projectPlatform } from "./projects/platform";
 import { useSession } from "./session";
 
 const RunDetailPage = lazy(() => import("./pages/RunDetailPage").then(m => ({default: m.RunDetailPage})));
@@ -29,6 +30,15 @@ function LoginGate() {
     return <Navigate to="/" replace />;
   }
   return <AccessPage />;
+}
+
+function RagQuickRunGate() {
+  const { session } = useSession();
+  const platform = projectPlatform(session?.category);
+  if (platform && platform !== "RAG") {
+    return <Navigate to="/runs" replace />;
+  }
+  return <RagQuickRunPage />;
 }
 
 function ProjectGate() {
@@ -51,7 +61,7 @@ export function App() {
       <Route path="/access" element={<Navigate to="/login" replace />} />
       <Route path="/projects" element={<Navigate to="/" replace />} />
       <Route element={<ProjectGate />}>
-        <Route path="runs/new/rag" element={<RagQuickRunPage />} />
+        <Route path="runs/new/rag" element={<RagQuickRunGate />} />
         <Route index element={<OverviewPage />} />
         <Route path="overview" element={<Navigate to="/" replace />} />
         <Route path="datasets" element={<DatasetsPage />} />

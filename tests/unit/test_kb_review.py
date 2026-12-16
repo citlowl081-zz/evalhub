@@ -7,6 +7,7 @@ from evalhub.config import Settings
 from evalhub.domain.models import (
     CaseType,
     EvidenceLocator,
+    MetricStatus,
     RagEvaluationMode,
     RagExpected,
     RelevantEvidence,
@@ -105,8 +106,20 @@ def test_electric_kb_report_uses_the_shared_knowledge_review(monkeypatch):
     trial = NS(
         case_key="case-1",
         id="trial-1",
+        trial_index=0,
         execution_result_id="execution-1",
-        evaluation_batch_id=None,
+        evaluation_batch_id="batch-1",
+    )
+    batch = NS(id="batch-1")
+    metric_result = NS(
+        status=MetricStatus.PASSED,
+        score=NS(
+            metric_key="recall_at_k",
+            value=NS(numeric=1.0),
+            normalized=1.0,
+            evidence={},
+            reason=None,
+        ),
     )
     run = NS(
         spec=NS(
@@ -146,6 +159,14 @@ def test_electric_kb_report_uses_the_shared_knowledge_review(monkeypatch):
         def report_results(self, batch_ids):
             return {}
 
+        def list_batches(self, execution_result_id):
+            assert execution_result_id == "execution-1"
+            return [batch]
+
+        def list_results(self, batch_id):
+            assert batch_id == "batch-1"
+            return [metric_result]
+
         def get_target(self, target_version_id):
             assert target_version_id == "target-version-1"
             return target
@@ -165,3 +186,16 @@ def test_electric_kb_report_uses_the_shared_knowledge_review(monkeypatch):
     assert review["rows"][0]["caseKey"] == "case-1"
     assert review["rows"][0]["items"][0]["hit"] is True
     assert review["rows"][0]["items"][0]["documentName"] == "规程.pdf"
+    assert report["metricResults"] == [
+        {
+            "trialId": "trial-1",
+            "trialIndex": 0,
+            "caseKey": "case-1",
+            "metricKey": "recall_at_k",
+            "status": "PASSED",
+            "value": 1.0,
+            "normalized": 1.0,
+            "ratio": None,
+            "reason": "",
+        }
+    ]

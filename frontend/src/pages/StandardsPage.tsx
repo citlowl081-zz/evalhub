@@ -4,8 +4,9 @@ import { useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
-import { SCORING_LANES, laneOf, type ScoringLane } from "../models/scoringLanes";
+import { laneOf, scoringLanesForPlatform, type ScoringLane } from "../models/scoringLanes";
 import { SCORE_PROMPTS, promptProblems, scorePromptById, type ScorePromptId } from "../models/scorePrompts";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 export function StandardsPage() {
@@ -14,6 +15,8 @@ export function StandardsPage() {
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const projectName = session?.projectName || projectId;
+  const platform = projectPlatform(session?.category);
+  const lanes = scoringLanesForPlatform(platform);
   const [form] = Form.useForm();
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -46,12 +49,16 @@ export function StandardsPage() {
       <div className="page-heading">
         <div>
           <h1>提示词管理</h1>
-          <p>每个项目单独管理评分提示词。模型配置只记录打分模型的接口，不保存提示词。运行时自动调用本项目对应的提示词。</p>
+          <p>
+            {platform
+              ? `当前项目只管理${platformLabel(platform)}评分提示词。模型配置只记录打分模型的接口，不保存提示词。`
+              : "每个项目单独管理评分提示词。模型配置只记录打分模型的接口，不保存提示词。运行时自动调用本项目对应的提示词。"}
+          </p>
         </div>
       </div>
       {standards.isError ? <Alert type="error" showIcon message={errorPresentation(standards.error).detail} /> : null}
       <div className="model-tables">
-        {SCORING_LANES.map((lane) => {
+        {lanes.map((lane) => {
           const rows = (standards.data ?? []).filter((item) => laneOf(item.caseType) === lane.value);
           return (
             <section key={lane.value} className="manage-block">
@@ -145,7 +152,7 @@ export function StandardsPage() {
             }
             const body = {
               name: values.name.trim(),
-              caseType: values.caseType,
+              caseType: platform ?? values.caseType,
               standard: values.standard.trim(),
               promptTemplate: values.promptTemplate.trim(),
             };
@@ -170,7 +177,13 @@ export function StandardsPage() {
             <Input placeholder="例如 海关可比分析" />
           </Form.Item>
           <Form.Item name="caseType" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-            <Select options={SCORING_LANES.map((item) => ({ value: item.value, label: item.label.replace("打分模型", "提示词") }))} />
+            <Select
+              disabled={Boolean(platform)}
+              options={lanes.map((item) => ({
+                value: item.value,
+                label: item.label.replace("打分模型", "提示词"),
+              }))}
+            />
           </Form.Item>
           <Form.Item label="从模板填入">
             <Select

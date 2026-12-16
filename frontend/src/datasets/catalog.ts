@@ -2,13 +2,14 @@ export const DATASET_CATEGORIES = [
   { kind: "GOLDEN", label: "黄金集" },
   { kind: "CANDIDATE", label: "候选集" },
   { kind: "CUSTOM", label: "自定义" },
+  { kind: "DEMO", label: "演示集" },
   { kind: "REGRESSION", label: "回归集" },
   { kind: "FAILURE", label: "失败集" },
   { kind: "PUBLIC", label: "公开集" },
 ] as const;
 
 export const TASK_TYPES = [
-  { value: "RAG", label: "RAG" },
+  { value: "RAG", label: "知识库" },
   { value: "AGENT", label: "Agent" },
   { value: "LLM", label: "通用 LLM" },
 ] as const;
@@ -16,7 +17,7 @@ export const TASK_TYPES = [
 export type DatasetLane = (typeof TASK_TYPES)[number]["value"];
 
 export const DATASET_LANES: { kind: DatasetLane; label: string; summary: string }[] = [
-  { kind: "RAG", label: "RAG", summary: "检索增强的问答数据。" },
+  { kind: "RAG", label: "知识库", summary: "知识库检索和回答数据。" },
   { kind: "AGENT", label: "Agent", summary: "需要工具或终态的任务数据。" },
   { kind: "LLM", label: "通用 LLM", summary: "直接问答，不依赖检索或工具。" },
 ];
@@ -40,7 +41,29 @@ export type DatasetListItem = {
   description: string;
   caseCount: number;
   dataType?: string;
+  caseType?: string;
+  caseTypes?: string[];
 };
+
+export function datasetTaskLane(
+  item: Pick<DatasetListItem, "kind" | "caseType" | "caseTypes">,
+): DatasetLane | null {
+  if (Array.isArray(item.caseTypes)) {
+    if (item.caseTypes.length === 0) {
+      return null;
+    }
+    const lanes = item.caseTypes.map(datasetLane);
+    const first = lanes[0] ?? null;
+    return first && lanes.every((lane) => lane === first) ? first : null;
+  }
+  if (item.caseType) {
+    const lane = datasetLane(item.caseType);
+    if (lane) {
+      return lane;
+    }
+  }
+  return datasetLane(item.kind);
+}
 
 export function folderShape(names: string[]): { label: string; parseable: boolean } {
   const files = names.map((name) => name.replace(/\\/g, "/").toLowerCase()).filter((name) => name && !name.endsWith("/"));
@@ -93,6 +116,23 @@ export function kindForCategory(input: string): string {
     (item) => item.label === trimmed || item.kind === trimmed.toUpperCase(),
   );
   return (preset?.kind ?? trimmed).slice(0, 32);
+}
+
+export function normalizedSourceKind(value: string | undefined, fallback = "CUSTOM"): string {
+  const trimmed = (value ?? "").trim();
+  return trimmed ? kindForCategory(trimmed) : fallback;
+}
+
+export function sourceKindOptions(current?: string): { value: string; label: string }[] {
+  const selected = normalizedSourceKind(current);
+  const options: { value: string; label: string }[] = DATASET_CATEGORIES.map((item) => ({
+    value: item.kind,
+    label: item.label,
+  }));
+  if (!options.some((item) => item.value === selected)) {
+    options.push({ value: selected, label: categoryOf(selected).label });
+  }
+  return options;
 }
 
 export function groupDatasets(items: DatasetListItem[]): DatasetGroup[] {

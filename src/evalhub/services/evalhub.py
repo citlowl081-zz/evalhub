@@ -1918,18 +1918,35 @@ class EvalHubService:
         query: str | None,
         group_by: str | None = None,
         hide_legacy: bool = False,
+        lane: str | None = None,
     ) -> dict[str, Any]:
         codes = self._pipeline_codes()
+        run_lanes = self._run_lanes() if lane else {}
         items = []
         for saved in self.repository.list_saved_traces():
             summary = trace_record_summary(*saved)
             summary["pipelineCode"] = codes.get(str(summary["runId"]))
             if hide_legacy and summary["legacy"]:
                 continue
+            if lane and (run_lanes.get(str(summary["runId"])) or "OTHER") != lane:
+                continue
             if matches_trace_query(summary, query or ""):
                 items.append(summary)
         if group_by == "run":
-            items = group_trace_records(items, self._run_label)
+            labels = self._trace_run_labels(codes)
+            items = group_trace_records(
+                items,
+                lambda run_id: labels.get(
+                    run_id,
+                    {
+                        "runName": None,
+                        "runStatus": None,
+                        "runCreatedAt": None,
+                        "canonicalName": None,
+                        "displayName": None,
+                    },
+                ),
+            )
         start = (page - 1) * page_size
         return {
             "data": items[start : start + page_size],
@@ -1949,16 +1966,62 @@ class EvalHubService:
         assign_pipeline_codes(rows)
         return {str(row["id"]): str(row["pipelineCode"]) for row in rows}
 
-    def _run_label(self, run_id: str) -> dict[str, Any]:
-        try:
-            run = self.repository.get_run(run_id)
-        except RepositoryError:
-            return {"runName": None, "runStatus": None, "runCreatedAt": None}
-        return {
-            "runName": run.spec.name,
-            "runStatus": run.status.value,
-            "runCreatedAt": run.created_at.isoformat(),
+    def _run_lanes(self) -> dict[str, str | None]:
+        dataset_lanes: dict[str, str | None] = {}
+        run_lanes: dict[str, str | None] = {}
+        for run in self.repository.list_runs(limit=1000):
+            dataset_version_id = run.spec.dataset_version_id
+            if dataset_version_id not in dataset_lanes:
+                try:
+                    dataset = self.repository.get_dataset(dataset_version_id)
+                    kinds = {case.case_type.value for case in dataset.cases}
+                    dataset_lanes[dataset_version_id] = next(
+                        (item for item in ("AGENT", "RAG", "LLM") if item in kinds),
+                        None,
+                    )
+                except Exception:  # noqa: BLE001
+                    dataset_lanes[dataset_version_id] = None
+            run_lanes[run.id] = dataset_lanes[dataset_version_id]
+        return run_lanes
+
+    def _trace_run_labels(self, codes: dict[str, str]) -> dict[str, dict[str, Any]]:
+        dataset_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_datasets()
         }
+        target_parents = {
+            str(row["id"]): row for row in self.repository.list_targets()
+        }
+        benchmark_names = {
+            str(row["id"]): str(row["name"]) for row in self.repository.list_benchmarks()
+        }
+        labels: dict[str, dict[str, Any]] = {}
+        for run in self.repository.list_runs(limit=1000):
+            fallback = {
+                "runName": run.spec.name,
+                "runStatus": run.status.value,
+                "runCreatedAt": run.created_at.isoformat(),
+                "canonicalName": None,
+                "displayName": run.spec.name,
+            }
+            try:
+                metadata = self._comparison_run_metadata(
+                    run,
+                    pipeline_code=codes.get(run.id, ""),
+                    target_parents=target_parents,
+                    benchmark_names=benchmark_names,
+                    dataset_names=dataset_names,
+                )
+            except Exception:  # noqa: BLE001
+                labels[run.id] = fallback
+                continue
+            labels[run.id] = {
+                "runName": run.spec.name,
+                "runStatus": run.status.value,
+                "runCreatedAt": run.created_at.isoformat(),
+                "canonicalName": metadata.get("canonicalName"),
+                "displayName": metadata.get("displayName") or run.spec.name,
+            }
+        return labels
 
     def get_trace_record(self, trace_id: str) -> dict[str, Any]:
         saved = self.repository.get_saved_trace(trace_id)
@@ -2059,6 +2122,7 @@ class EvalHubService:
             "attributions": attributions,
             "agentAttributions": self.run_agent_attributions(run_id),
             "agentStability": self.run_agent_stability(run_id),
+            "metricResults": self._latest_metric_results(run_id),
             **self._report_lane(run),
         }
 

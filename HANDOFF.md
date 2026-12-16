@@ -1,5 +1,9 @@
 # EvalHub Development Handoff
 
+2026-12-16 `codex/rag-evaluation`：完成当前项目类型全页统一作用域：知识库项目只显示 RAG/知识库数据与配置，Agent 项目只显示 Agent 数据与配置，通用 LLM 同理；Trace 分页接口增加 `lane` 过滤，历史 `Agent Demo` 归一为 `AGENT`；修复取消运行、模型连接测试、候选集/兼容性结果等按钮无可见反馈的问题；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史数据。
+
+2026-12-16 `codex/rag-evaluation`：修复 `PL-0009` 66 题复检概览漏显示指标的问题；通用 Run 报告补回逐题 `metricResults`，页面恢复 KPI、热力图、各指标总体/状态、综合分析和分析助手；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史评分数据。
+
 2026-12-16 `codex/rag-evaluation`：完成被测系统规范命名与同一系统多版本发布、类型化版本对比、自动完整诊断报告和可复用诊断 Skill；状态 `READY_FOR_REVIEW`。实现提交 `c3b6ade`、`2fa586f`、`4e01813`、`6c0d125`；主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或数据库表。
 
 2026-12-16 `codex/rag-evaluation`：恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名与旧“评测报告 / Trace 分析”重定向，并重构“实验对比”的 A/B 自动配对、固定条件摘要、中文不可比原因、指标差异和逐题对比；状态 `READY_FOR_REVIEW`。实现提交 `2bd2b5f`，主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或后端变更。
@@ -13,10 +17,10 @@
 2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
 
 <!-- harness-meta
-git_head: 0946a9f9c6432f34889db3904f6416a675e7df8f
-worktree_fingerprint: 7fe2ae507c8b616865af017cb892b47023b1a579b461205925e4c3bee956e119
+git_head: dc568b845d08e1381a3ae20d722b26611761ac0b
+worktree_fingerprint: bb8d4d51582718db6cbab248d252892b0130b9afa527243e06ab7bbcfb9c8679
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T06:33:41.312418+00:00
+last_verified_at: 2026-12-16T08:11:20.290009+00:00
 -->
 
 ## 1. 项目目标
@@ -40,8 +44,29 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 2026-12-16 工作台界面收敛与交互优化：`READY_FOR_REVIEW`
 - 2026-12-16 评测指标恢复与实验对比重构：`READY_FOR_REVIEW`
 - 2026-12-16 系统版本对比与完整诊断报告：`READY_FOR_REVIEW`
+- 2026-12-16 项目类型统一作用域与按钮交互修复：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
+
+### 2026-12-16 项目类型统一作用域与按钮交互修复 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；未新增迁移、依赖或数据库表，未改写历史 Dataset、Run、Trace 或评分数据；未推送、未创建 PR。
+- `SOURCE_VERIFIED`：统一以 `projectPlatform(session.category)` 为唯一项目作用域，归一为 `RAG`、`AGENT`、`LLM`；修正 `Agent Demo` 历史分类返回 `AGENT DEMO` 导致接口 `query.lane` 校验失败的问题。未分类项目保留跨类型入口，已分类项目在总览、流水线、数据集、被测系统、评测方案、评测指标、模型配置、提示词管理、Trace 记录、实验对比和创建表单中只显示当前类型。
+- `SOURCE_VERIFIED`：数据集、目标、方案、指标、模型、提示词与创建表单按当前类型过滤；共享指标仍纳入当前类型；评测方案、被测系统接入向导、内置示例和评估器创建只允许当前类型；旧 `/runs/new/rag` 在非知识库项目下重定向到流水线。
+- `SOURCE_VERIFIED`：`GET /projects/{projectId}/traces` 增加可选 `lane=RAG|AGENT|LLM|OTHER`，服务端先按项目内 Run 的实际数据集类型过滤，再分组与分页；不会因先分页再过滤造成总数错误。真实知识库项目返回 9 个 RAG Trace 分组、0 个 Agent 分组。
+- `SOURCE_VERIFIED` 按钮反馈：Run 详情“取消未完成任务”增加 loading、成功 toast 和查询刷新；模型配置“连接测试”成功改用弹窗、失败显示通知；创建测评的候选集/兼容性结果改用“操作结果”弹窗；流水线确认按钮、数据集行/新建、被测系统接入/发布/连接测试、评测方案校验/重置、模型添加/查看、提示词添加、Trace 开关/查看/返回、实验对比交换、Run 页签与重新打分弹窗均在真实浏览器逐项点验。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 通过 `320 passed / 38 deselected`；`uv run pytest -q -m postgres` 通过 `34 passed / 324 deselected`；`uv run ruff check .` 通过。前端 `npm run typecheck`、`npm run lint`、`npm test -- --run`（52 个测试文件 / 161 项）和 `npm run build` 通过（保留既有大包体积警告）。
+- `SOURCE_VERIFIED` 浏览器核对：知识库项目 10 个工作台页面均无 Agent/通用 LLM 内容；Agent 项目 10 个工作台页面均无知识库/通用 LLM 内容，Agent 创建表单与接入向导只展示 Agent 选项；知识库项目中创建测评、流水线确认、数据集抽屉/新建、被测系统接入/发布/连接测试、方案校验/重置、模型添加/查看/连接测试反馈、提示词添加、Trace 开关/查看/返回、实验对比交换与 Run 页签/重新打分均有响应。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化；无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 PL-0009 概览指标区恢复 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；未新增迁移、依赖或数据库表，未重打分、未改写历史 `EvaluationBatch`、`Score`、`Trial` 或数据库数据；未推送、未创建 PR。
+- `SOURCE_VERIFIED`：根因是 `EvalHubService.run_report()` 只返回 `metrics` 汇总，漏掉前端共享 `LaneReport` 所需的逐题 `metricResults`；`run_agent_report()` 已有该字段。修复后通用报告直接复用现有 `_latest_metric_results(run_id)`，不改变评分语义。
+- `SOURCE_VERIFIED` 真实 API 核对：项目 `电气知识库检索评测` 的 `PL-0009`（`6f8977df-dc6e-474b-8351-580b0531d33e`）报告返回 264 条 `metricResults`，其中 Recall@3、Precision@3、MRR、NDCG@3 各 66 条；汇总值保持 Recall@3 0.682（45/66）、Precision@3 0.227、MRR 0.614、NDCG@3 0.631。
+- `SOURCE_VERIFIED` 浏览器核对：在 `http://127.0.0.1:5175` 打开 `PL-0009`，页面显示 66 个用例的 KPI 卡、用例 × 指标热力图、各指标总体/状态、综合分析和可用的分析助手；默认桌面宽度及 768px、390px 检查无页面横向溢出，指标区标题不再竖排，浏览器控制台无错误。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 通过 `320 passed / 38 deselected`；`uv run ruff check .` 通过；前端 `npm run typecheck`、`npm run lint`、`npm test -- --run`（50 个测试文件 / 152 项）、`npm run build` 均通过（保留既有大包体积警告）。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化；无交付阻塞，等待技术负责人独立复核。
 
 ### 2026-12-16 系统版本对比与完整诊断报告 · READY_FOR_REVIEW
 
@@ -1192,3 +1217,7 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 2026-12-16 追加：根据用户确认，恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名，以及旧“评测报告 / Trace 分析”页面移除和 URL 重定向。实验对比已改为自动选择 A/B 运行对，展示固定条件摘要、中文不可比原因、指标差值及逐题对比；打开 `http://127.0.0.1:58080/experiments` 和 `http://127.0.0.1:58080/evaluators` 可查看。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
 
 2026-12-16 追加：完成系统规范命名、同 Target 多版本发布、类型化版本对比和完整诊断报告。诊断入口为 Run 详情“诊断”页，接口为 `GET /api/v1/projects/{projectId}/runs/{runId}/diagnosis`，可带 `baselineRunId`；项目内 Skill 位于 `skills/evalhub-run-diagnosis/SKILL.md`。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 工作台展示修复：最近项目改为只保存项目 ID、名称和类型到 `localStorage`，登录后校验仍存在才自动进入；无记录或项目失效时显示可搜索项目选择页，不再自动打开「海关」或最旧项目。数据集只读列表接口补充最新版本排序后的 `caseTypes`，页面按实际 `caseType` 分组、只展示有数据的分组，并把 `kind` 单独作为黄金集/候选集/自定义/演示集等来源展示；新建和导入也把任务类型与来源类型分开提交。评测指标每个名称只显示最新版和 `vN` 标签，旧版本通过展开行查看。流水线合并名称与被测系统、重分配列宽并改为固定表格布局；被测系统、Trace、数据集和指标表都在表格内部横向滚动。Trace 分组接口补充 `canonicalName`/`displayName`，页面按本地时间显示到分钟。用户可见的「RAG」统一为「知识库」，内部枚举值仍为 `RAG`；旧项目分类「海关」按 Agent、「电气」按知识库只读兼容，不改历史数据。全站顶栏不再重复显示项目类型标签，项目总览按类型进入正确创建流程，最近测评使用规范标题，未分类项目不再套用海关流程示例。验证：前端 `50` 个测试文件 / `148` 项通过，`npm run typecheck`、`npm run lint`、`npm run build` 通过；定向 PostgreSQL API 与 Trace 测试 `3` 项通过；浏览器在 `1600`、`1366`、`768`、`390` 四档检查项目总览、数据集、流水线、被测系统、Trace、实验对比、评测指标、评测方案和模型配置，页面无横向溢出，窄屏横向滚动留在表格内部；真实数据核对 50 题集仍为 50 条，`电气知识库检索评测` 可创建知识库测评并列出全部 4 个 RAG 数据集，旧截图项目按知识库/Agent 分组并显示来源标签。未执行独立屏幕阅读器/axe 自动化；无新增交付阻塞。`uv run python scripts/quality_gate.py --level task` 通过（10/10 PASS）。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 项目选择器与题库扩展：项目选择器按正式项目优先排序，`130` 个 `phase1b-e2e-*`、`debug-*`、`pytest-e2e-*`、`worker-judge-*` 等自动化记录默认收起，展开后按“类别 · 月日时分”显示，不再直接展示 epoch ID；正式项目标签明确区分“知识库 / 电气知识库检索评测”和“客户演示 · 知识库问答”，旧 ID 仍可搜索。数据集页标题明确显示当前项目名，切换客户演示项目时只显示 8 条演示数据，切换电气项目时显示 16、50、66 三套题库。最近记录若指向自动化项目，登录后不再自动进入，而是回到正式项目选择页并给出提示。原 50 题集保持不动并继续可见；新增 `质量管理 · 16题 V5扩展 · 历史坏例/边界/对抗 · 未审诊断`（dataset `04610e00-ef93-41b1-ab1b-2cb3120bff10`，version `cebed5ed-ce83-4b68-8dca-fc28b266af7b`），含 6 条历史坏例复测、5 条边界、3 条对抗/噪声、2 条规程条款改写，均带固定标准证据、样本设计元数据、确定性检索评分规则和 `UNREVIEWED_CANDIDATE` 标记，没有虚构生产请求。16 题单跑 Run `ed0f4b77-ea19-42fd-b7fe-ebfde5fcd0c5` 为 `COMPLETED`：16/16 成功、16 Trace，Recall@3 `0.500`（8/16）、Precision@3 `0.167`、MRR `0.427`、NDCG@3 `0.446`。随后建立 `质量管理 · 66题 V5 · 50原题及16扩展切片 · 未审诊断`（dataset `97f76315-9629-4873-9848-af464b9d3f5d`，version `03408f0c-b78a-4eb8-a13d-9d8c05247f72`）并完成单次真实复检 Run `6f8977df-dc6e-474b-8351-580b0531d33e`：`COMPLETED`，66/66 成功、66 ExecutionResult、66 Trace、墙钟 `344.10` 秒，Recall@3 `0.682`（45/66）、Precision@3 `0.227`、MRR `0.614`、NDCG@3 `0.631`。66 题 Run 分切片 Recall@3：V4 原题 50 条 `0.740`、历史坏例 6 条 `0.333`、边界 5 条 `0.400`、对抗/噪声 3 条 `1.000`、规程改写 2 条 `0.500`；21 次未命中中 14 次返回已知同摘录副本，严格指标不计为命中，已登记 `KI-028`。复现脚本为 `scripts/electric_quality_extension.py`，16 题入口为 `.evalhub/electric/quality-v5.jsonl` 对应 `--submit`，66 题合并文件由 `--include-base` 生成；临时扩到 2 个 Worker 已完成并恢复为 1 个，最终 Compose 服务全部 healthy。验证：前端 `50` 个测试文件 / `152` 项通过，后端非 PostgreSQL 测试 `320` 项通过，`npm run typecheck`、`npm run lint`、`npm run build`、`uv run ruff check .` 通过；浏览器确认正式项目标签清晰、展开测试记录后名称在桌面和 390px 下均不截断、旧 ID 可搜索、自动化最近项目不会抢占登录入口，数据集页明确显示当前项目并同时可见 16、50、66 三套题库。所有历史原始 50 题数据未改写。`uv run python scripts/quality_gate.py --level task` 通过（10/10 PASS）。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。

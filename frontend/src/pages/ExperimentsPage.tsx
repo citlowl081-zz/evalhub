@@ -8,7 +8,7 @@ import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
 import { describeMetric } from "../evaluators/catalog";
 import { asRecord, formatMetric, isActiveRun, numberOrNull, text } from "../lib/display";
-import { platformLabel, projectPlatform } from "../projects/platform";
+import { platformCreateLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 const EMPTY_ROWS: JsonRecord[] = [];
@@ -24,7 +24,7 @@ const STATUS_LABEL: Record<string, { label: string; color: string }> = {
 };
 
 const LANE_LABEL: Record<string, string> = {
-  RAG: "RAG",
+  RAG: "知识库",
   AGENT: "Agent",
   LLM: "通用 LLM",
   OTHER: "未分类",
@@ -37,7 +37,7 @@ const FACTOR_LABEL: Record<string, string> = {
   evaluator_set_hash: "指标集合不同",
   judge_set_hash: "评分模型或提示词不同",
   execution_conditions_hash: "执行条件不同",
-  rag_mode: "RAG 模式不同",
+  rag_mode: "知识库模式不同",
   workflow_id: "任务流程不同",
 };
 
@@ -254,11 +254,18 @@ function formatDateTime(value: unknown): string {
   });
 }
 
-function runOptionLabel(row: JsonRecord): string {
-  const displayName = text(row.displayName);
-  const name = displayName || [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ");
+export function runOptionDisplay(row: JsonRecord): { label: string; title: string } {
+  const fullName =
+    text(row.canonicalName) ||
+    text(row.displayName) ||
+    [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") ||
+    "未命名运行";
   const status = statusLabel(row.status);
-  return `${name || "未命名运行"} · ${status}`;
+  const compact = fullName.length > 28 ? `${fullName.slice(0, 27)}…` : fullName;
+  return {
+    label: `${compact} · ${status}`,
+    title: `${fullName} · ${status}`,
+  };
 }
 
 export function ExperimentsPage() {
@@ -278,9 +285,14 @@ export function ExperimentsPage() {
   const autoBatchApplied = useRef(false);
 
   const runs = useQuery({
-    queryKey: ["experiment-runs", projectId],
+    queryKey: ["experiment-runs", projectId, platform],
     queryFn: ({ signal }) =>
-      api.runBoard(token, projectId, { page: 1, pageSize: 100, order: "desc" }, signal),
+      api.runBoard(
+        token,
+        projectId,
+        { page: 1, pageSize: 100, order: "desc", lane: platform ?? undefined },
+        signal,
+      ),
   });
   const runRows = runs.data?.data ?? EMPTY_ROWS;
   const leftRun = runRows.find((row) => text(row.id) === leftRunId);
@@ -365,7 +377,7 @@ export function ExperimentsPage() {
   );
   const runOptions = runRows.map((row) => ({
     value: text(row.id),
-    label: runOptionLabel(row),
+    ...runOptionDisplay(row),
   }));
   const leftOptions = runOptions.filter((item) => item.value !== rightRunId);
   const rightOptions = runOptions.filter((item) => item.value !== leftRunId);
@@ -421,7 +433,7 @@ export function ExperimentsPage() {
                 navigate(platform ? `/runs?create=1&module=${platform}` : "/runs?create=1")
               }
             >
-              {platform ? `创建${platformLabel(platform)}测评` : "创建评测"}
+              {platform ? platformCreateLabel(platform) : "创建评测"}
             </Button>
           </Empty>
         ) : (

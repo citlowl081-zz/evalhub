@@ -50,6 +50,7 @@ function renderPage(strict = false) {
       <MemoryRouter initialEntries={["/"]}>
         <Routes>
           <Route path="/" element={<OverviewPage />} />
+          <Route path="/runs" element={<RunsProbe />} />
           <Route path="/runs/:runId" element={<RunDetailProbe />} />
         </Routes>
       </MemoryRouter>
@@ -73,6 +74,11 @@ function RunDetailProbe() {
   return <div>Run 详情已打开 {location.search}</div>;
 }
 
+function RunsProbe() {
+  const location = useLocation();
+  return <div>流水线已打开 {location.search}</div>;
+}
+
 describe("overview golden path", () => {
   beforeEach(() => {
     sessionState.current = {
@@ -92,7 +98,7 @@ describe("overview golden path", () => {
     mockEmptyProject();
 
     renderPage();
-    expect(await screen.findByRole("button", { name: "RAG 快速评测" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "创建测评" })).toBeTruthy();
 
     expect(
       await screen.findByRole("button", { name: /运行确定性 Agent 示例/ }),
@@ -100,6 +106,71 @@ describe("overview golden path", () => {
     expect(screen.getByText(/DEMO \/ DETERMINISTIC_TEST_DOUBLE/)).toBeTruthy();
     expect(screen.getByText(/非真实模型/)).toBeTruthy();
     expect(screen.getByText(/非公司黄金集/)).toBeTruthy();
+    expect(screen.queryByText(/海关可比分析/)).toBeNull();
+  });
+
+  it.each([
+    ["RAG", "创建知识库测评", "module=RAG"],
+    ["AGENT", "创建 Agent 测评", "module=AGENT"],
+    ["LLM", "创建通用 LLM 测评", "module=LLM"],
+  ])("routes a %s project to the matching run creation flow", async (category, label, query) => {
+    sessionState.current = { ...sessionState.current, category };
+    mockEmptyProject();
+
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: label }));
+
+    expect(await screen.findByText(new RegExp(`流水线已打开.*${query}`))).toBeTruthy();
+  });
+
+  it.each(["RAG", "LLM"])("keeps the Agent demo entry out of a %s project", async (category) => {
+    sessionState.current = { ...sessionState.current, category };
+    mockEmptyProject();
+
+    renderPage();
+
+    expect(await screen.findByText("还没有测评。")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /运行确定性 Agent 示例/ })).toBeNull();
+    expect(screen.queryByText(/DEMO \/ DETERMINISTIC_TEST_DOUBLE/)).toBeNull();
+  });
+
+  it("uses the canonical pipeline title for recent runs", async () => {
+    const row = {
+      id: "run-1",
+      pipelineCode: "PL-0001",
+      name: "旧的自由名称",
+      canonicalName: "PL-0001 · 知识库 · 质量管理 v1 · 检索评测",
+      status: "COMPLETED",
+      averageScore: 0.8,
+    };
+    vi.spyOn(api, "listDatasets").mockResolvedValue(emptyPage());
+    vi.spyOn(api, "listRuns").mockResolvedValue({
+      ...emptyPage(),
+      data: [row],
+      pagination: { page: 1, pageSize: 1, hasMore: false, total: 1 },
+    });
+    vi.spyOn(api, "runBoard").mockResolvedValue({
+      ...emptyPage(),
+      data: [row],
+      pagination: { page: 1, pageSize: 30, hasMore: false, total: 1 },
+      laneCounts: { ALL: 1, RAG: 1 },
+      statusCounts: { COMPLETED: 1 },
+    });
+
+    renderPage();
+
+    expect(await screen.findByText(row.canonicalName)).toBeTruthy();
+    expect(screen.queryByText(row.name)).toBeNull();
+  });
+
+  it("shows an Agent evaluation process instead of the customs task-flow example", async () => {
+    sessionState.current = { ...sessionState.current, category: "AGENT" };
+    mockEmptyProject();
+
+    renderPage();
+
+    expect(await screen.findByText("隔离执行")).toBeTruthy();
+    expect(screen.queryByText(/海关可比分析/)).toBeNull();
   });
 
   it("bootstraps agent_demo, creates a run and navigates to its detail", async () => {

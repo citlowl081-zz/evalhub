@@ -12,13 +12,14 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Drawer, Form, Input, Modal, Select, Tag } from "antd";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Button, Checkbox, Drawer, Form, Input, Modal, Select } from "antd";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
-import { PROJECT_PLATFORMS, platformLabel } from "../projects/platform";
+import { projectViews, visibleProjectViews } from "../projects/groupProjects";
+import { PROJECT_PLATFORMS } from "../projects/platform";
 import { useSession } from "../session";
 
 type NavItem = { key: string; icon: ReactNode; label: string };
@@ -119,17 +120,39 @@ export function AppShell() {
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [showAutomated, setShowAutomated] = useState(false);
+  const [projectSearch, setProjectSearch] = useState("");
   const contentRef = useRef<HTMLDivElement>(null);
   const projects = useQuery({
     queryKey: ["workspace-projects", session?.username],
     queryFn: ({ signal }) => api.listWorkspaceProjects(session?.token ?? "", signal),
   });
-  const options = (projects.data?.data ?? []).map((item) => ({
-    value: text(item.id),
-    label: `${platformLabel(text(item.category))} / ${text(item.name)}`,
-    projectName: text(item.name),
-    category: text(item.category) || "未分类",
+  const views = useMemo(
+    () =>
+      projectViews(
+        (projects.data?.data ?? []).map((item) => ({
+          id: text(item.id),
+          name: text(item.name),
+          category: text(item.category) || "未分类",
+          createdAt: text(item.createdAt),
+        })),
+      ),
+    [projects.data],
+  );
+  const automatedCount = views.filter((item) => item.automated).length;
+  const options = visibleProjectViews(views, {
+    showAutomated,
+    query: projectSearch,
+    selectedId: session?.projectId ?? null,
+  }).map((item) => ({
+    value: item.id,
+    label: item.optionLabel,
+    title: item.rawName,
+    searchText: item.searchText,
+    projectName: item.rawName,
+    category: item.category,
   }));
+  const currentView = views.find((item) => item.id === session?.projectId);
   useEffect(() => {
     if (contentRef.current) {
       contentRef.current.scrollTop = 0;
@@ -194,9 +217,34 @@ export function AppShell() {
               loading={projects.isLoading}
               options={options}
               showSearch
-              optionFilterProp="label"
+              optionFilterProp="searchText"
+              notFoundContent="没有匹配的项目"
+              onSearch={setProjectSearch}
+              onDropdownVisibleChange={(open) => {
+                if (!open) {
+                  setProjectSearch("");
+                }
+              }}
+              dropdownRender={(menu) => (
+                <div className="project-picker-dropdown">
+                  {menu}
+                  {automatedCount > 0 ? (
+                    <div
+                      className="project-picker-toggle"
+                      onMouseDown={(event) => event.stopPropagation()}
+                    >
+                      <Checkbox
+                        checked={showAutomated}
+                        onChange={(event) => setShowAutomated(event.target.checked)}
+                      >
+                        {`显示自动化测试记录（${automatedCount}）`}
+                      </Checkbox>
+                    </div>
+                  ) : null}
+                </div>
+              )}
               aria-label="切换项目"
-              placeholder={session?.projectName ? `${platformLabel(session.category)} / ${session.projectName}` : "选择项目"}
+              placeholder={currentView?.optionLabel ?? session?.projectName ?? "选择项目"}
               onChange={(value) => {
                 const picked = options.find((item) => item.value === value);
                 if (!picked) {
@@ -210,7 +258,6 @@ export function AppShell() {
                 navigate(projectChangePath(location.pathname));
               }}
             />
-            {session?.category ? <Tag className="workspace-category">{platformLabel(session.category)}</Tag> : null}
           </div>
           <div className="workspace-actions">
             <span className="workspace-page-label">{pageLabel(location.pathname)}</span>

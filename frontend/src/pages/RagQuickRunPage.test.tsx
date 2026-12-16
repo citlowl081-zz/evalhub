@@ -40,6 +40,7 @@ it("abandons an outstanding compatibility check when projects change", async () 
     </QueryClientProvider>
   );
   const page = render(tree());
+  expect(screen.getByRole("heading", { name: "知识库快速评测" })).toBeTruthy();
   fireEvent.click(screen.getByText("准备评测资产"));
   await screen.findByLabelText("mrr");
   fireEvent.click(screen.getByText("开始评测"));

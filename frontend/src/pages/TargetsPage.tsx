@@ -6,6 +6,7 @@ import { DeleteButton } from "../components/DeleteButton";
 import { QueryState, SafeText } from "../components/States";
 import { asRecord, errorPresentation, executionClassLabel, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 import { ConnectWizard } from "../targets/ConnectWizard";
 import {
@@ -21,6 +22,21 @@ const ADAPTERS = [
   { value: "advanced-rag", label: "内置知识库示例", targetType: "RAG", capabilities: ["RETRIEVAL"] },
 ];
 
+export const TARGET_TABLE_COLUMNS = {
+  name: 230,
+  type: 96,
+  method: 104,
+  address: 246,
+  source: 136,
+  recent: 200,
+  actions: 268,
+} as const;
+
+export const TARGET_TABLE_SCROLL_X = Object.values(TARGET_TABLE_COLUMNS).reduce(
+  (sum, width) => sum + width,
+  0,
+);
+
 type Probe = { tone: "ok" | "bad" | "neutral"; text: string };
 
 export function TargetsPage() {
@@ -28,6 +44,7 @@ export function TargetsPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, Probe>>({});
   const [builtinOpen, setBuiltinOpen] = useState(false);
@@ -40,7 +57,10 @@ export function TargetsPage() {
     queryKey: ["targets", projectId],
     queryFn: ({ signal }) => api.listTargets(token, projectId, signal),
   });
-  const listed = targets.data ?? [];
+  const listed = (targets.data ?? []).filter(
+    (row) => !platform || projectPlatform(text(row.targetType)) === platform,
+  );
+  const adapters = ADAPTERS.filter((item) => !platform || item.targetType === platform);
   const faces = useQuery({
     queryKey: ["target-faces", projectId, listed.map((row) => text(row.id)).join("|")],
     enabled: listed.length > 0,
@@ -150,12 +170,19 @@ export function TargetsPage() {
       <div className="page-heading">
         <div>
           <h1>被测系统</h1>
-          <p>这里列出当前项目已经接入的系统。换系统时走右上角的接入，填写地址和账号变量。</p>
+          <p>
+            {platform
+              ? `当前项目只显示${platformLabel(platform)}被测系统。`
+              : "这里列出当前项目已经接入的系统。"}
+            换系统时走右上角的接入，填写地址和账号变量。
+          </p>
         </div>
         <div>
-          <Button type="primary" onClick={() => setWizardOpen(true)}>
-            接入外部系统
-          </Button>
+          {platform !== "LLM" ? (
+            <Button type="primary" onClick={() => setWizardOpen(true)}>
+              接入外部系统
+            </Button>
+          ) : null}
         </div>
       </div>
       <div className="target-board">
@@ -166,15 +193,22 @@ export function TargetsPage() {
               <p className="muted">连接测试在右侧。结果写在这一行，不展开配置。</p>
             </div>
           </div>
-          <QueryState isLoading={targets.isLoading} error={targets.error} empty={listed.length === 0}>
+          <QueryState
+            isLoading={targets.isLoading}
+            error={targets.error}
+            empty={listed.length === 0}
+            emptyText={platform ? `当前项目还没有${platformLabel(platform)}被测系统` : "还没有被测系统"}
+          >
             <Table
               rowKey={(row) => text(row.id)}
-              scroll={{ x: 1050 }}
+              tableLayout="fixed"
+              scroll={{ x: TARGET_TABLE_SCROLL_X }}
               dataSource={listed}
               pagination={false}
               columns={[
                 {
                   title: "名称",
+                  width: TARGET_TABLE_COLUMNS.name,
                   render: (_value: unknown, row: JsonRecord) => {
                     const displayName =
                       text(row.displayName) || canonicalTargetName(row.name, row.targetType);
@@ -190,28 +224,29 @@ export function TargetsPage() {
                 {
                   title: "类型",
                   dataIndex: "targetType",
-                  width: 110,
+                  width: TARGET_TABLE_COLUMNS.type,
                   render: (value) => targetTypeLabel(value),
                 },
                 {
                   title: "接法",
-                  width: 120,
+                  width: TARGET_TABLE_COLUMNS.method,
                   render: (_value: unknown, row: JsonRecord) => faceOf(faces.data, row).method,
                 },
                 {
                   title: "地址",
+                  width: TARGET_TABLE_COLUMNS.address,
                   render: (_value: unknown, row: JsonRecord) => (
                     <span className="target-address">{faceOf(faces.data, row).address}</span>
                   ),
                 },
                 {
                   title: "来源",
-                  width: 150,
+                  width: TARGET_TABLE_COLUMNS.source,
                   render: (_value: unknown, row: JsonRecord) => faceOf(faces.data, row).source,
                 },
                 {
                   title: "最近测试",
-                  width: 220,
+                  width: TARGET_TABLE_COLUMNS.recent,
                   render: (_value: unknown, row: JsonRecord) => {
                     const probe = probes[text(row.id)];
                     if (testingId === text(row.id)) {
@@ -225,7 +260,7 @@ export function TargetsPage() {
                 },
                 {
                   title: "操作",
-                  width: 260,
+                  width: TARGET_TABLE_COLUMNS.actions,
                   align: "right",
                   render: (_value: unknown, row: JsonRecord) => {
                     const adapter = text(faces.data?.[text(row.id)]?.adapterName);
@@ -267,22 +302,23 @@ export function TargetsPage() {
             />
           </QueryState>
         </section>
-        <section>
-          <Button type="link" style={{ paddingLeft: 0 }} onClick={() => setBuiltinOpen((open) => !open)}>
-            {builtinOpen ? "收起内置示例" : "登记内置示例"}
-          </Button>
-          <p className="muted">内置示例只登记平台自带的确定性适配器，不连接外部项目。</p>
-          {builtinOpen ? (
+        {adapters.length > 0 ? (
+          <section>
+            <Button type="link" style={{ paddingLeft: 0 }} onClick={() => setBuiltinOpen((open) => !open)}>
+              {builtinOpen ? "收起内置示例" : "登记内置示例"}
+            </Button>
+            <p className="muted">内置示例只登记平台自带的确定性适配器，不连接外部项目。</p>
+            {builtinOpen ? (
             <Form
               layout="inline"
               style={{ marginTop: 12 }}
               onFinish={async (values: { name: string; adapterName: string }) => {
-                const adapter = ADAPTERS.find((item) => item.value === values.adapterName);
+                const adapter = adapters.find((item) => item.value === values.adapterName);
                 const adapterConfig: JsonRecord = {};
                 if (values.adapterName === "advanced-rag") {
                   adapterConfig.retrieval_strategy = "bm25";
                 }
-                const targetType = adapter?.targetType ?? "RAG";
+                const targetType = adapter?.targetType ?? adapters[0]?.targetType ?? "RAG";
                 const displayName = canonicalTargetName(values.name, targetType);
                 try {
                   const target = await api.createTarget(token, projectId, {
@@ -310,18 +346,20 @@ export function TargetsPage() {
               <Form.Item name="name" rules={[{ required: true }]}>
                 <Input placeholder="业务名称，例如 内置检索" />
               </Form.Item>
-              <Form.Item name="adapterName" initialValue="deterministic-bm25-rag">
-                <Select style={{ width: 240 }} options={ADAPTERS.map((item) => ({ value: item.value, label: item.label }))} />
+              <Form.Item name="adapterName" initialValue={adapters[0]?.value}>
+                <Select style={{ width: 240 }} options={adapters.map((item) => ({ value: item.value, label: item.label }))} />
               </Form.Item>
               <Button htmlType="submit">登记</Button>
             </Form>
-          ) : null}
-        </section>
+            ) : null}
+          </section>
+        ) : null}
       </div>
       <ConnectWizard
         open={wizardOpen}
         token={token}
         projectId={projectId}
+        platform={platform}
         onClose={() => setWizardOpen(false)}
         onCreated={(message, connected) => {
           toast(message, connected ? undefined : "bad");
@@ -335,6 +373,7 @@ export function TargetsPage() {
         open={Boolean(versionEditor)}
         token={token}
         projectId={projectId}
+        platform={platform}
         target={versionEditor?.target}
         version={versionEditor?.version}
         onClose={() => setVersionEditor(null)}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
 
 import pytest
@@ -671,6 +672,63 @@ def test_agent_telemetry_round_trip(repository, usage, collected, names) -> None
     assert report["totalOutputTokens"] == expected.get("output_tokens")
     assert report["averageTargetLatencyMs"] == expected.get("latency_ms")
     assert report["p95TargetLatencyMs"] == expected.get("latency_ms")
+
+
+@pytest.mark.postgres
+def test_grouped_trace_records_include_the_canonical_run_title(repository) -> None:
+    repo, factory, project_id = repository
+    case = agent_case()
+    run, trials, *_ = seed_run(repo, cases=[case])
+    claim = repo.claim_trial(trial_id=trials[0].id, worker_id="worker-a", lease_seconds=10)
+    assert claim is not None
+    started = datetime.now(UTC)
+    execution = ExecutionResult(
+        attempt_id=claim.attempt.id,
+        status=ExecutionStatus.SUCCEEDED,
+        target_input=case.target_input,
+        output={"answer": "ok"},
+        trace=Trace(
+            trace_id="trace-canonical-title",
+            spans=[
+                Span(
+                    span_id="root",
+                    span_type="AGENT",
+                    name="任务执行",
+                    started_at=started,
+                    ended_at=started + timedelta(milliseconds=20),
+                )
+            ],
+        ),
+    )
+    repo.commit_execution(claim, execution)
+
+    service = EvalHubService(
+        PostgresRepository(factory, project_id),
+        settings=Settings(database_url=DATABASE_URL),
+    )
+    page = service.list_trace_records(
+        page=1,
+        page_size=20,
+        query=None,
+        group_by="run",
+        lane="AGENT",
+    )
+
+    assert len(page["data"]) == 1
+    row = page["data"][0]
+    assert row["runName"] == "pg-run"
+    assert row["canonicalName"] != row["runName"]
+    assert row["displayName"].startswith("PL-0001 · ")
+
+    other_lane = service.list_trace_records(
+        page=1,
+        page_size=20,
+        query=None,
+        group_by="run",
+        lane="RAG",
+    )
+    assert other_lane["data"] == []
+    assert other_lane["pagination"]["total"] == 0
 
 
 @pytest.mark.postgres

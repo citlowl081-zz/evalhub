@@ -29,7 +29,7 @@ export type PromptAssignment = {
 };
 
 export const PROMPT_SYSTEMS: { value: ScoringLane; label: string }[] = [
-  { value: "RAG", label: "RAG" },
+  { value: "RAG", label: "知识库" },
   { value: "LLM", label: "通用 LLM" },
   { value: "AGENT", label: "Agent" },
 ];

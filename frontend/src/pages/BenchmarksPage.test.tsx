@@ -58,6 +58,12 @@ describe("benchmark page", () => {
         benchmarkType: "RAG",
         description: "5 题检索与 Trace",
       },
+      {
+        id: "benchmark-agent",
+        name: "海关 Agent 方案",
+        benchmarkType: "AGENT",
+        description: "另一个项目类型的方案",
+      },
     ]);
     vi.spyOn(api, "listTargets").mockResolvedValue([]);
   });
@@ -75,7 +81,10 @@ describe("benchmark page", () => {
     expect(view.container.querySelector(".benchmark-aside")).toBeTruthy();
     expect(await screen.findByText("当前配置")).toBeTruthy();
     expect(await screen.findByText("已有评测方案")).toBeTruthy();
+    expect(screen.getByText("知识库评测方式")).toBeTruthy();
     expect(screen.getByText("Modular RAG · 检索方案")).toBeTruthy();
+    expect(screen.queryByText("海关 Agent 方案")).toBeNull();
+    expect(screen.queryByText("混合")).toBeNull();
     expect(screen.queryByText("Modular RAG · 检索方案 · RAG · benchmark-1")).toBeNull();
   });
 

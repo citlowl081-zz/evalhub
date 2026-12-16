@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Select, Space, Tabs } from "antd";
 import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
@@ -9,7 +9,8 @@ import { CasesPanel, DiagnosePanel, RescoreButton } from "../reports/RunPanels";
 import type { ReportLane } from "../reports/sections";
 import { TraceRecordView } from "../traces/TraceRecordView";
 import { chainSteps, evaluationTitle, sampleChoice, sampleLabel } from "../traces/runTrace";
-import { isActiveRun, numberOrNull, text } from "../lib/display";
+import { errorPresentation, isActiveRun, numberOrNull, text } from "../lib/display";
+import { toast } from "../lib/toast";
 import { useSession } from "../session";
 
 const DETAIL_TABS = ["overview", "cases", "trace", "diagnose"];
@@ -31,8 +32,10 @@ export function RunDetailPage() {
   const requestedTab = OLD_TABS[requested] ?? requested;
   const baselineRunId = params.get("baselineRunId") ?? "";
   const { session } = useSession();
+  const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const [cancelling, setCancelling] = useState(false);
   const [pickedTrial, setPickedTrial] = useState("");
   const [staleBatches, setStaleBatches] = useState<Set<string> | null>(null);
   const [submittedAt, setSubmittedAt] = useState(0);
@@ -83,6 +86,25 @@ export function RunDetailPage() {
     const trial = (trials.data?.data ?? []).find((row) => text(row.caseKey) === caseKey);
     if (trial) openTrace(text(trial.id));
   };
+  async function cancelRun() {
+    if (cancelling) {
+      return;
+    }
+    setCancelling(true);
+    try {
+      await api.cancelRun(token, projectId, runId);
+      toast("已取消。");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["progress", projectId, runId] }),
+        queryClient.invalidateQueries({ queryKey: ["run", projectId, runId] }),
+        queryClient.invalidateQueries({ queryKey: ["run-board", projectId] }),
+      ]);
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   return (
     <div className="page run-detail">
@@ -111,7 +133,7 @@ export function RunDetailPage() {
             }}
           />
           {active ? (
-            <Button danger onClick={() => api.cancelRun(token, projectId, runId)}>
+            <Button danger loading={cancelling} onClick={() => void cancelRun()}>
               取消未完成任务
             </Button>
           ) : null}
@@ -137,7 +159,7 @@ export function RunDetailPage() {
                   onOpenCase={openCase}
                 />
               ) : (
-                <p className="muted">这条运行没有归到 RAG、通用 LLM 或 Agent。</p>
+                <p className="muted">这条运行没有归到知识库、通用 LLM 或 Agent。</p>
               ),
             },
             {

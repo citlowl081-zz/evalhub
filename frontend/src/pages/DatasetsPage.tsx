@@ -4,10 +4,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { QueryState, SafeJson } from "../components/States";
-import { DATASET_LANES, categoryOf, datasetLane, type DatasetListItem } from "../datasets/catalog";
+import {
+  DATASET_LANES,
+  categoryOf,
+  datasetTaskLane,
+  normalizedSourceKind,
+  sourceKindOptions,
+  type DatasetListItem,
+} from "../datasets/catalog";
 import { DatasetSetupModal } from "../datasets/DatasetSetupModal";
 import { asRecord, errorPresentation, reviewStatusLabel, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import { projectViews } from "../projects/groupProjects";
 import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
@@ -28,6 +36,14 @@ export function DatasetsPage() {
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const platform = projectPlatform(session?.category);
+  const currentProjectName =
+    projectViews([
+      {
+        id: "current",
+        name: session?.projectName || "当前项目",
+        category: session?.category || "未分类",
+      },
+    ])[0]?.displayName || "当前项目";
   const [datasetId, setDatasetId] = useState<string | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -60,15 +76,22 @@ export function DatasetsPage() {
         description: text(row.description),
         caseCount: Number(row.caseCount ?? 0) || 0,
         dataType: text(row.dataType),
+        caseType: text(row.caseType),
+        caseTypes: Array.isArray(row.caseTypes) ? row.caseTypes.map(text).filter(Boolean) : undefined,
       })),
     [datasets.data],
   );
   const listed = items.filter((item) => item.id);
-  const lanes = DATASET_LANES.filter((lane) => !platform || lane.kind === platform).map((lane) => ({
+  const scoped = listed
+    .map((item) => ({ item, lane: datasetTaskLane(item) }))
+    .filter(({ lane }) => !platform || lane === platform || lane === null);
+  const lanes = DATASET_LANES.map((lane) => ({
     ...lane,
-    rows: listed.filter((item) => datasetLane(item.kind) === lane.kind),
-  }));
-  const uncategorized = listed.filter((item) => !datasetLane(item.kind));
+    rows: scoped
+      .filter(({ lane: itemLane }) => (itemLane ?? platform) === lane.kind)
+      .map(({ item }) => item),
+  })).filter((lane) => lane.rows.length > 0);
+  const uncategorized = platform ? [] : scoped.filter(({ lane }) => !lane).map(({ item }) => item);
   const selected = items.find((item) => item.id === datasetId) ?? null;
   const importing = items.find((item) => item.id === importingId) ?? null;
 
@@ -79,7 +102,7 @@ export function DatasetsPage() {
     }
   }, [datasetId, versionId, versions.data]);
 
-  const totalCases = items.reduce((sum, item) => sum + item.caseCount, 0);
+  const totalCases = scoped.reduce((sum, { item }) => sum + item.caseCount, 0);
   const editing = items.find((item) => item.id === editingId) ?? null;
 
   async function refresh() {
@@ -88,16 +111,30 @@ export function DatasetsPage() {
     await queryClient.invalidateQueries({ queryKey: ["evaluation-view", projectId] });
   }
 
+  async function removeDataset(row: DatasetListItem) {
+    try {
+      await api.deleteDataset(token, projectId, row.id);
+      if (datasetId === row.id) {
+        setDatasetId(null);
+        setVersionId(null);
+      }
+      toast(`已删除 ${row.name || "数据集"}`);
+      await refresh();
+    } catch (caught) {
+      toast(errorPresentation(caught).detail, "bad");
+    }
+  }
+
   return (
     <div className="page">
       <div className="page-heading">
         <div>
           <h1>数据集</h1>
           <p>
-            {platform
-              ? `${session?.projectName || "当前项目"}只收${platformLabel(platform)}数据，共 ${lanes.reduce((sum, lane) => sum + lane.rows.reduce((inner, row) => inner + row.caseCount, 0), 0)} 条。`
-              : `${session?.projectName || "当前项目"}的数据按 RAG、Agent、通用 LLM 分表，共 ${totalCases} 条。`}
-            新建时选择一种文件格式。点一行，从右侧弹出参考答案和预期终态。这些内容不会发给被测系统。
+            <strong>{`当前项目「${currentProjectName}」`}</strong>
+            {platform ? `（${platformLabel(platform)}）` : ""}：
+            列表按每个数据集最新版本的实际 caseType 分组，来源类型单独标注，共 {totalCases} 条。
+            点一行，从右侧弹出参考答案和预期终态；这些内容不会发给被测系统。
           </p>
         </div>
         <Button
@@ -112,7 +149,12 @@ export function DatasetsPage() {
       </div>
       <div className="dataset-board">
         <div className="dataset-tables">
-          <QueryState isLoading={datasets.isLoading} error={datasets.error} empty={false}>
+          <QueryState
+            isLoading={datasets.isLoading}
+            error={datasets.error}
+            empty={scoped.length === 0}
+            emptyText={platform ? `当前项目还没有${platformLabel(platform)}数据集` : "还没有数据集"}
+          >
             {lanes.map((lane) => (
               <section key={lane.kind} className="manage-block">
                 <div className="panel-head">
@@ -132,28 +174,16 @@ export function DatasetsPage() {
                   onImport={setImportingId}
                   onEdit={setEditingId}
                   onRun={startRun}
-                  onDelete={async (row) => {
-                    try {
-                      await api.deleteDataset(token, projectId, row.id);
-                      if (datasetId === row.id) {
-                        setDatasetId(null);
-                        setVersionId(null);
-                      }
-                      toast(`已删除 ${row.name || "数据集"}`);
-                      await refresh();
-                    } catch (caught) {
-                      toast(errorPresentation(caught).detail, "bad");
-                    }
-                  }}
+                  onDelete={removeDataset}
                 />
               </section>
             ))}
-            {!platform && uncategorized.length > 0 ? (
+            {uncategorized.length > 0 ? (
               <section className="manage-block">
                 <div className="panel-head">
                   <div>
                     <h2>未分类</h2>
-                    <p className="muted">这些数据集还不是 RAG、Agent 或通用 LLM。修改时可以归进一类。</p>
+                    <p className="muted">这些数据集的最新版本还没有可用的 caseType，或混用了多个任务类型。</p>
                   </div>
                 </div>
                 <DatasetTable
@@ -167,19 +197,7 @@ export function DatasetsPage() {
                   onImport={setImportingId}
                   onEdit={setEditingId}
                   onRun={startRun}
-                  onDelete={async (row) => {
-                    try {
-                      await api.deleteDataset(token, projectId, row.id);
-                      if (datasetId === row.id) {
-                        setDatasetId(null);
-                        setVersionId(null);
-                      }
-                      toast(`已删除 ${row.name || "数据集"}`);
-                      await refresh();
-                    } catch (caught) {
-                      toast(errorPresentation(caught).detail, "bad");
-                    }
-                  }}
+                  onDelete={removeDataset}
                 />
               </section>
             ) : null}
@@ -248,19 +266,15 @@ export function DatasetsPage() {
             layout="vertical"
             initialValues={{
               name: editing.name,
-              category: platform ?? datasetLane(editing.kind) ?? undefined,
+              sourceKind: normalizedSourceKind(editing.kind),
               description: editing.description,
             }}
-            onFinish={async (values: { name: string; category: string; description?: string }) => {
-              const category = datasetLane(values.category || "");
-              if (!category) {
-                toast("请选择 RAG、Agent 或通用 LLM", "bad");
-                return;
-              }
+            onFinish={async (values: { name: string; sourceKind: string; description?: string }) => {
+              const sourceKind = normalizedSourceKind(values.sourceKind);
               try {
                 await api.updateDataset(token, projectId, editing.id, {
                   name: values.name.trim(),
-                  kind: category,
+                  kind: sourceKind,
                   description: values.description?.trim() || "",
                 });
                 toast(`已修改 ${values.name.trim()}`);
@@ -274,13 +288,13 @@ export function DatasetsPage() {
             <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
               <Input />
             </Form.Item>
-            <Form.Item name="category" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-              <Select
-                options={(platform ? DATASET_LANES.filter((item) => item.kind === platform) : DATASET_LANES).map((item) => ({
-                  value: item.kind,
-                  label: item.label,
-                }))}
-              />
+            <Form.Item
+              name="sourceKind"
+              label="来源类型"
+              rules={[{ required: true, message: "请选择来源类型" }]}
+              extra="任务类型由最新版本里的 caseType 决定，不在这里修改。"
+            >
+              <Select options={sourceKindOptions(editing.kind)} />
             </Form.Item>
             <Form.Item name="description" label="说明">
               <Input />
@@ -365,8 +379,9 @@ function DatasetTable({
       <Table
         rowKey="id"
         size="small"
+        tableLayout="fixed"
         pagination={false}
-        scroll={{ x: 860 }}
+        scroll={{ x: 1080 }}
         dataSource={rows}
         locale={{ emptyText }}
         rowClassName={(row) => (row.id === selectedId ? "dataset-row-selected" : "")}
@@ -374,11 +389,11 @@ function DatasetTable({
           onClick: () => onSelect(row),
         })}
         columns={[
-          { title: "名称", dataIndex: "name", render: (value: string) => value || "未命名数据集" },
-          { title: "类别", width: 110, render: (_value, row) => categoryOf(row.kind).label },
-          { title: "说明", dataIndex: "description", ellipsis: true, render: (value: string) => value || "没有说明" },
-          { title: "数据类型", dataIndex: "dataType", width: 160, render: (value: string) => value || "未记录" },
-          { title: "数据量", dataIndex: "caseCount", width: 90, render: (value: number) => `${value || 0} 条` },
+          { title: "名称", dataIndex: "name", width: 260, render: (value: string) => value || "未命名数据集" },
+          { title: "来源", width: 100, render: (_value, row) => categoryOf(row.kind).label },
+          { title: "说明", dataIndex: "description", width: 220, ellipsis: true, render: (value: string) => value || "没有说明" },
+          { title: "数据类型", dataIndex: "dataType", width: 140, render: (value: string) => value || "未记录" },
+          { title: "数据量", dataIndex: "caseCount", width: 80, render: (value: number) => `${value || 0} 条` },
           {
             title: "操作",
             width: 280,

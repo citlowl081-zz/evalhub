@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { incompatibilityText, metricsForModule, validationDetails } from "./runModules";
+import { EVAL_MODULES, incompatibilityText, metricsForModule, validationDetails } from "./runModules";
 
 const metrics = [
   { id: "exact", name: "exact_match", appliesTo: ["RAG", "LLM", "AGENT"] },
@@ -29,5 +29,9 @@ describe("evaluation modules", () => {
     expect(
       validationDetails([{ loc: ["body", "ragMode"], msg: "Extra inputs are not permitted" }]),
     ).toBe("多传了接口不接受的字段 ragMode");
+  });
+
+  it("uses 知识库 for the user-visible RAG module label", () => {
+    expect(EVAL_MODULES.find((item) => item.value === "RAG")?.label).toBe("知识库");
   });
 });

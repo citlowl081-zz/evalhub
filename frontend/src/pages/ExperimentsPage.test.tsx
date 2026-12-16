@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type JsonRecord } from "../api/client";
-import { ExperimentsPage, chooseDefaultRunPair } from "./ExperimentsPage";
+import { ExperimentsPage, chooseDefaultRunPair, runOptionDisplay } from "./ExperimentsPage";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -103,7 +103,7 @@ describe("experiments page", () => {
     renderPage();
 
     expect(await screen.findByText("当前项目还没有评测任务")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "创建RAG测评" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "创建知识库测评" })).toBeTruthy();
   });
 
   it("auto selects the latest same-lane runs and explains why they cannot be compared", async () => {
@@ -302,5 +302,20 @@ describe("experiments page", () => {
     ];
 
     expect(chooseDefaultRunPair(runs, "RAG")).toEqual(["same-old", "same-new"]);
+  });
+
+  it("shortens long run selector labels while keeping the full title for hover", () => {
+    const option = runOptionDisplay({
+      id: "run-long",
+      pipelineCode: "PL-0009",
+      canonicalName:
+        "PL-0009 · 知识库 · 质量管理 50题 V4 完整检索诊断 · 检索加生成评测",
+      status: "COMPLETED",
+    });
+
+    expect(option.label.length).toBeLessThan(option.title.length);
+    expect(option.label).toContain("PL-0009");
+    expect(option.label.endsWith("· 已完成")).toBe(true);
+    expect(option.title).toContain("检索加生成评测");
   });
 });

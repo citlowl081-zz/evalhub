@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type Page } from "../api/client";
 import { RunDetailPage } from "./RunDetailPage";
+
+const toastMock = vi.hoisted(() => vi.fn());
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -32,6 +34,10 @@ vi.mock("../session", () => ({
       projectId: "project-1",
     },
   }),
+}));
+
+vi.mock("../lib/toast", () => ({
+  toast: toastMock,
 }));
 
 function emptyPage<T>(): Page<T> {
@@ -86,6 +92,7 @@ function renderPage(initialEntry = "/runs/run-1") {
 describe("run detail reports", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    toastMock.mockReset();
     vi.spyOn(api, "getRun").mockResolvedValue({ spec: { name: "DEMO" } });
     vi.spyOn(api, "runBoard").mockResolvedValue({
       ...emptyPage(),
@@ -132,6 +139,31 @@ describe("run detail reports", () => {
     expect((await screen.findAllByText(/这条测评还在跑/)).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "取消未完成任务" })).toBeTruthy();
     expect((screen.getByRole("button", { name: "重新打分" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("cancels an active run with a loading state and visible confirmation", async () => {
+    vi.spyOn(api, "progress").mockResolvedValue(progress("RUNNING"));
+    vi.spyOn(api, "agentReport").mockRejectedValue(
+      new ApiError("run summary not found", 404, "RESOURCE_NOT_FOUND"),
+    );
+    let finish: (value: Record<string, unknown>) => void = () => undefined;
+    const cancel = vi.spyOn(api, "cancelRun").mockImplementation(
+      () => new Promise<Record<string, unknown>>((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    renderPage("/runs/run-1?tab=overview");
+
+    const button = await screen.findByRole("button", { name: "取消未完成任务" });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(cancel).toHaveBeenCalledWith("token", "project-1", "run-1"),
+    );
+    expect(button.classList.contains("ant-btn-loading")).toBe(true);
+
+    finish({});
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("已取消。"));
   });
 
   it("shows the case table and opens the new Trace panel from the cases tab", async () => {

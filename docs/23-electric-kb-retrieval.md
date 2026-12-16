@@ -124,3 +124,16 @@ uv run python scripts/electric_kb.py replay --project <EvalHub项目UUID> --snap
 - `TEST_VERIFIED`：`tests/unit/test_electric_adapter.py` 覆盖登录、会话绑定、真实字段映射、空检索、失败关闭和并发会话冲突重建；`tests/unit/test_kb_review.py` 覆盖 `electric-kb` 报告；前端覆盖接入表单、思考模式开关、模型扩展参数回读与共享 `KnowledgeReview` 展示。
 - `TEST_VERIFIED` + 真实后端联调：质量管理 50 题未审诊断集以 `electric-kb` 真实执行，Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` 为 `COMPLETED`，50/50 Trial 成功、50 ExecutionResult、50 Trace、50 个不同 conversation id。Recall@3=0.740、Precision@3=0.247、MRR=0.673、NDCG@3=0.690；`knowledgeReview` 为 37 命中 / 13 未命中，且逐题均有关联 Trace。运行墙钟 6 分 15.16 秒（并发 2），Worker 记录的 50 个 Trial 用时均值 14.961 秒、P95 21.918 秒、最大值 25.398 秒。
 - 该 50 题集仍是 `UNREVIEWED` 诊断集，以上数值仅证明真实链路与报告读路径可用，不是公司正式验收成绩。
+
+### 2026-12-16 题库扩展与真实复测
+
+- 原始 50 题集保持不变，仍在项目「电气知识库检索评测」中可见；对应真实联调 Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` 为 `COMPLETED`，50/50 成功，Recall@3 0.740（37/50）、Precision@3 0.247、MRR 0.673、NDCG@3 0.690。
+- 新增数据集 `质量管理 · 16题 V5扩展 · 历史坏例/边界/对抗 · 未审诊断`（dataset `04610e00-ef93-41b1-ab1b-2cb3120bff10`，version `cebed5ed-ce83-4b68-8dca-fc28b266af7b`）。16 条均来自 V4 已存在的固定文档证据，按四类来源标注：6 条历史坏例复测、5 条边界问法、3 条对抗/噪声问法、2 条规程条款改写。没有生产请求日志，因此没有虚构“真实请求”来源。
+- 每条扩展样本都记录用户目标、预期结果、固定知识库与文档版本、只供 Evaluator 使用的标准证据、确定性 Top 3 指标和 `UNREVIEWED_CANDIDATE` 审核状态；未把参考里的 Agent 初始环境、工具调用和终态字段套到纯检索目标上。
+- 扩展集真实复测 Run `ed0f4b77-ea19-42fd-b7fe-ebfde5fcd0c5` 为 `COMPLETED`，16/16 Trial 成功、16 条 ExecutionResult、16 条 Trace，墙钟 169.68 秒。整体 Recall@3 0.500（8/16）、Precision@3 0.167、MRR 0.427、NDCG@3 0.446。
+- 分切片结果：对抗/噪声 3 条 Recall@3 1.000；边界 5 条 0.400；规程条款改写 2 条 0.500；历史坏例复测 6 条 0.333。说明简单噪声没有击穿检索，但表格字段和条款级边界仍是主要短板。
+- 16 条中有 8 条未命中，其中 6 条实际返回了已知“同摘录副本”文档（如 `(1).xlsx`、`(1).pdf`）。严格指标不把未确认副本算命中，页面单独提示待核对，详见 `KI-028`。该结果仍不是公司正式验收成绩。
+- 另建合并数据集 `质量管理 · 66题 V5 · 50原题及16扩展切片 · 未审诊断`（dataset `97f76315-9629-4873-9848-af464b9d3f5d`，version `03408f0c-b78a-4eb8-a13d-9d8c05247f72`）并完成单次真实复检 Run `6f8977df-dc6e-474b-8351-580b0531d33e`：`COMPLETED`，66/66 Trial 成功、66 条 ExecutionResult、66 条 Trace，墙钟 344.10 秒。整体 Recall@3 0.682（45/66）、Precision@3 0.227、MRR 0.614、NDCG@3 0.631。
+- 66 题 Run 的分切片结果与独立 16 题运行一致：V4 原题 50 条 Recall@3 0.740；历史坏例 6 条 0.333；边界 5 条 0.400；对抗/噪声 3 条 1.000；规程改写 2 条 0.500。21 次未命中中有 14 次返回已知同摘录副本，严格指标仍不计为命中。
+- 可重复入口：`EVALHUB_ALLOWED_TARGET_HOSTS=host.docker.internal EVALHUB_ALLOW_PRIVATE_TARGETS=true uv run python scripts/electric_quality_extension.py --submit`。脚本生成的文件位于忽略目录 `.evalhub/electric/quality-v5.jsonl`；`--include-base` 可生成 66 题合并候选文件。
+- `PL-0009` 报告接口已恢复返回 264 条逐题 `metricResults`（`recall_at_k`、`precision_at_k`、`mrr`、`ndcg_at_k` 各 66 条）；页面的 KPI、热力图、各指标总体/状态、综合分析和分析助手均可正常显示。这是报告读模型的展示修复，评分账本、66 个 Trial 和历史数据均未改写。

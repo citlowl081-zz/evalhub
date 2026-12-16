@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Checkbox, Collapse, Form, Input, InputNumber, Segmented, Select } from "antd";
+import { Alert, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
-import { datasetLane } from "../datasets/catalog";
+import { datasetLane, datasetTaskLane } from "../datasets/catalog";
 import {
   INPUT_SHAPES,
   OUTPUT_SHAPES,
@@ -41,6 +41,51 @@ type RunFormValues = {
   timeoutSeconds: number;
   experimentAllowedChanges: string[];
 };
+
+type DatasetOptionRow = {
+  id?: unknown;
+  name?: unknown;
+  kind?: unknown;
+  caseType?: unknown;
+  caseTypes?: unknown;
+};
+
+export function runDatasetOptions<T extends DatasetOptionRow>(
+  rows: T[],
+  platform: EvalModule | null,
+): T[] {
+  if (!platform) {
+    return rows;
+  }
+  return rows.filter(
+    (row) =>
+      datasetTaskLane({
+        kind: text(row.kind),
+        caseType: text(row.caseType),
+        caseTypes: Array.isArray(row.caseTypes) ? row.caseTypes.map(text).filter(Boolean) : undefined,
+      }) === platform,
+  );
+}
+
+export function runTargetOptions<T extends { targetType?: unknown }>(
+  rows: T[],
+  platform: EvalModule | null,
+): T[] {
+  if (!platform) {
+    return rows;
+  }
+  return rows.filter((row) => projectPlatform(text(row.targetType)) === platform);
+}
+
+export function runBenchmarkOptions<T extends { benchmarkType?: unknown }>(
+  rows: T[],
+  platform: EvalModule | null,
+): T[] {
+  if (!platform) {
+    return rows;
+  }
+  return rows.filter((row) => text(row.benchmarkType) === platform);
+}
 
 export function RunCreateRedirect() {
   const [params] = useSearchParams();
@@ -126,8 +171,16 @@ export function RunCreateForm({
     [cases.data],
   );
   const contract = { input: inputShape, output: outputShape };
-  const blockers = benchmarkVersionId && cases.isSuccess ? contractBlockers(contract, samples) : [];
-  const notes = benchmarkVersionId && cases.isSuccess ? contractNotes(contract, samples) : [];
+  const targetRows = runTargetOptions(targets.data ?? [], platform);
+  const benchmarkRows = runBenchmarkOptions(benchmarks.data ?? [], platform);
+  const blockers =
+    benchmarkVersionId && cases.isSuccess && evalModule === "AGENT"
+      ? contractBlockers(contract, samples)
+      : [];
+  const notes =
+    benchmarkVersionId && cases.isSuccess && evalModule === "AGENT"
+      ? contractNotes(contract, samples)
+      : [];
   const modulePlan = metricsForModule(
     (evaluators.data ?? []).map((item) => metricRef(item)),
     arrayOfIds(benchmarkVersion.data?.evaluatorVersionIds),
@@ -135,7 +188,16 @@ export function RunCreateForm({
   );
   const dataset = (datasets.data?.data ?? []).find((row) => text(row.id) === datasetId);
   const caseLane = samples.map((item) => datasetLane(item.caseType)).find((item) => item) ?? null;
-  const lane = datasetLane(text(dataset?.kind)) ?? caseLane;
+  const datasetTask = dataset
+    ? datasetTaskLane({
+        kind: text(dataset.kind),
+        caseType: text(dataset.caseType),
+        caseTypes: Array.isArray(dataset.caseTypes)
+          ? dataset.caseTypes.map(text).filter(Boolean)
+          : undefined,
+      })
+    : null;
+  const lane = datasetTask ?? caseLane;
   const scoringModel = (providers.data ?? []).find(
     (row) => text(row.purpose) === "JUDGE" && text(row.caseType) === lane && row.active === true,
   );
@@ -192,7 +254,7 @@ export function RunCreateForm({
         }
         const datasetMode = evalModule === "RAG" ? values.ragMode || null : null;
         if (evalModule === "RAG" && !datasetMode) {
-          toast("RAG 要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
+          toast("知识库要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
           return;
         }
         if (values.targetVersionId && targetVersion.isLoading) {
@@ -220,14 +282,14 @@ export function RunCreateForm({
         onCreated(text(created.id));
         return;
       }
-      const problems = contractBlockers(contract, samples);
+      const problems = evalModule === "AGENT" ? contractBlockers(contract, samples) : [];
       if (problems.length > 0) {
         toast(problems[0], "bad");
         return;
       }
       const ragMode = evalModule === "RAG" ? values.ragMode || text(benchmarkVersion.data?.ragMode) || null : null;
       if (evalModule === "RAG" && !ragMode) {
-        toast("RAG 模块要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
+        toast("知识库模块要选择评测方式：只评检索、只评生成，或检索加生成。", "bad");
         return;
       }
       if (modulePlan.selected.length === 0) {
@@ -236,7 +298,7 @@ export function RunCreateForm({
         return;
       }
       const evaluatorVersionIds = modulePlan.selected.map((item) => item.id);
-      const compatibility = await api.checkCompatibility(token, projectId, evalModule === "RAG" ? "rag" : "agent", {
+      const compatibility = await api.checkCompatibility(token, projectId, evalModule === "AGENT" ? "agent" : "rag", {
         benchmarkVersionId: values.benchmarkVersionId,
         targetVersionId: values.targetVersionId,
         evaluatorVersionIds,
@@ -284,7 +346,7 @@ export function RunCreateForm({
           label="数据集"
           versionName="datasetVersionId"
           kind="datasets"
-          parents={(datasets.data?.data ?? []).filter((row) => !platform || datasetLane(text(row.kind)) === platform)}
+          parents={runDatasetOptions(datasets.data?.data ?? [], platform)}
           parentId={datasetId}
           onParentChange={setDatasetId}
           required={!benchmarkVersionId}
@@ -296,13 +358,13 @@ export function RunCreateForm({
           label="被测系统"
           versionName="targetVersionId"
           kind="targets"
-          parents={targets.data ?? []}
+          parents={targetRows}
           required
           token={token}
           projectId={projectId}
         />
         </div>
-        {targets.isSuccess && (targets.data ?? []).length === 0 ? (
+        {targets.isSuccess && targetRows.length === 0 ? (
           <p className="muted">
             还没有被测系统，先去 <Link to="/targets">被测系统</Link> 接入。
           </p>
@@ -332,7 +394,7 @@ export function RunCreateForm({
         ) : null}
         {evalModule === "RAG" ? (
           <>
-            <Form.Item name="ragMode" label="RAG 评测方式" rules={[{ required: true, message: "请选择评测方式" }]}>
+            <Form.Item name="ragMode" label="知识库评测方式" rules={[{ required: true, message: "请选择评测方式" }]}>
               <Select
                 placeholder="选择只评检索、只评生成，或检索加生成"
                 options={[
@@ -352,7 +414,7 @@ export function RunCreateForm({
                 }
               }}
             >
-              载入 RAG 未审核候选集
+              载入知识库未审核候选集
             </Button>
           </>
         ) : null}
@@ -370,7 +432,7 @@ export function RunCreateForm({
                     label="评测方案（可不填）"
                     versionName="benchmarkVersionId"
                     kind="benchmarks"
-                    parents={benchmarks.data ?? []}
+                    parents={benchmarkRows}
                     allowClear
                     token={token}
                     projectId={projectId}
@@ -395,46 +457,57 @@ export function RunCreateForm({
                           </p>
                         </Form.Item>
                       )}
-                      <section className="contract-board">
-                        <h2>智能体接口</h2>
-                        <div className="contract-grid">
-                          <div>
-                            <span>发给智能体</span>
-                            <Segmented
-                              block
-                              value={inputShape}
-                              options={INPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
-                              onChange={(value) => setInputShape(value as AgentInputShape)}
+                      {evalModule === "AGENT" ? (
+                        <>
+                          <section className="contract-board">
+                            <h2>智能体接口</h2>
+                            <div className="contract-grid">
+                              <div>
+                                <span>发给智能体</span>
+                                <Segmented
+                                  block
+                                  value={inputShape}
+                                  options={INPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
+                                  onChange={(value) => setInputShape(value as AgentInputShape)}
+                                />
+                              </div>
+                              <div>
+                                <span>用来评分</span>
+                                <Segmented
+                                  block
+                                  value={outputShape}
+                                  options={OUTPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
+                                  onChange={(value) => setOutputShape(value as AgentOutputShape)}
+                                />
+                              </div>
+                            </div>
+                            {cases.isSuccess ? (
+                              <p className="muted">
+                                送出：{sentInputSummary(samples).join("、") || "无"}；只用于评分：
+                                {scoreFieldSummary(samples).join("、") || "没有列出字段名"}
+                              </p>
+                            ) : null}
+                            {blockers.map((item) => <Alert key={item} type="warning" showIcon message={item} style={{ marginTop: 8 }} />)}
+                            {notes.map((item) => <Alert key={item} type="info" showIcon message={item} style={{ marginTop: 8 }} />)}
+                          </section>
+                          <Form.Item name="experimentAllowedChanges" label="允许变化的实验因素" initialValue={["target_version_id"]}>
+                            <Select
+                              mode="multiple"
+                              options={[{ value: "target_version_id", label: "被测系统版本" }]}
                             />
-                          </div>
-                          <div>
-                            <span>用来评分</span>
-                            <Segmented
-                              block
-                              value={outputShape}
-                              options={OUTPUT_SHAPES.map((item) => ({ value: item.value, label: item.label }))}
-                              onChange={(value) => setOutputShape(value as AgentOutputShape)}
-                            />
-                          </div>
-                        </div>
-                        {cases.isSuccess ? (
-                          <p className="muted">
-                            送出：{sentInputSummary(samples).join("、") || "无"}；只用于评分：
-                            {scoreFieldSummary(samples).join("、") || "没有列出字段名"}
-                          </p>
-                        ) : null}
-                        {blockers.map((item) => <Alert key={item} type="warning" showIcon message={item} style={{ marginTop: 8 }} />)}
-                        {notes.map((item) => <Alert key={item} type="info" showIcon message={item} style={{ marginTop: 8 }} />)}
-                      </section>
-                      <Form.Item name="experimentAllowedChanges" label="允许变化的实验因素" initialValue={["target_version_id"]}>
-                        <Select
-                          mode="multiple"
-                          options={[
-                            { value: "target_version_id", label: "被测系统版本" },
-                            { value: "rag_mode", label: "RAG 模式" },
-                          ]}
-                        />
-                      </Form.Item>
+                          </Form.Item>
+                        </>
+                      ) : evalModule === "RAG" ? (
+                        <Form.Item name="experimentAllowedChanges" label="允许变化的实验因素" initialValue={["target_version_id"]}>
+                          <Select
+                            mode="multiple"
+                            options={[
+                              { value: "target_version_id", label: "被测系统版本" },
+                              { value: "rag_mode", label: "知识库模式" },
+                            ]}
+                          />
+                        </Form.Item>
+                      ) : null}
                     </>
                   ) : null}
                   {platform === "RAG" || platform === "LLM" ? null : (
@@ -477,7 +550,15 @@ export function RunCreateForm({
           <Button type="primary" htmlType="submit" loading={busy}>开始测评</Button>
         </div>
       </Form>
-      {preview ? <SafeJson value={preview} /> : null}
+      <Modal
+        title="操作结果"
+        open={preview !== null}
+        footer={null}
+        destroyOnClose
+        onCancel={() => setPreview(null)}
+      >
+        <SafeJson value={preview} />
+      </Modal>
     </div>
   );
 }
@@ -699,7 +780,7 @@ function BootstrapActions({
             }
           }}
         >
-          载入 RAG 未审核候选集
+          载入知识库未审核候选集
         </Button>
       )}
       <Button
