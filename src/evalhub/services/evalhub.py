@@ -36,7 +36,10 @@ from evalhub.application.report_analysis import (
     read_analysis,
 )
 from evalhub.application.run_comparison import build_run_comparison
-from evalhub.application.run_diagnosis import build_run_diagnosis
+from evalhub.application.run_diagnosis import (
+    build_run_diagnosis,
+    summarize_trace_coverage,
+)
 from evalhub.application.scoring_standards import (
     SCORE_RESPONSE_SCHEMA,
     one_standard,
@@ -2152,21 +2155,10 @@ class EvalHubService:
             ),
             "maxTrialsPerCase": max(per_case.values(), default=0),
         }
-        traces = [
-            execution.trace
-            for trial in trials
-            if trial.execution_result_id
-            for execution in [executions.get(trial.execution_result_id)]
-            if execution is not None and execution.trace is not None
-        ]
-        trace_summary = {
-            "trialsWithTrace": len(traces),
-            "traceCount": len(traces),
-            "spanCount": sum(len(trace.spans) for trace in traces),
-            "toolSpanCount": sum(
-                span.type == "TOOL" for trace in traces for span in trace.spans
-            ),
-        }
+        trace_summary = summarize_trace_coverage(
+            trials=trials,
+            executions=executions,
+        )
         attribution_rows = [
             *self.run_attributions(run_id),
             *self.run_agent_attributions(run_id),

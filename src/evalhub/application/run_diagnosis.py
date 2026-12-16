@@ -83,6 +83,26 @@ _PRIORITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "INFO": 3}
 _SEVERITY_ORDER = {"CRITICAL": 0, "ERROR": 1, "WARNING": 2, "INFO": 3}
 
 
+def summarize_trace_coverage(*, trials: list[Any], executions: dict[str, Any]) -> dict[str, int]:
+    traces = []
+    for trial in trials:
+        execution_id = getattr(trial, "execution_result_id", None)
+        execution = executions.get(execution_id) if execution_id else None
+        trace = getattr(execution, "trace", None) if execution is not None else None
+        if trace is not None:
+            traces.append(trace)
+    return {
+        "trialsWithTrace": len(traces),
+        "traceCount": len(traces),
+        "spanCount": sum(len(trace.spans) for trace in traces),
+        "toolSpanCount": sum(
+            getattr(span, "span_type", getattr(span, "type", None)) == "TOOL"
+            for trace in traces
+            for span in trace.spans
+        ),
+    }
+
+
 def build_run_diagnosis(
     *,
     run: dict[str, Any],
@@ -306,7 +326,7 @@ def _metric_row(
         status = "SCORED"
     reasons = list(
         dict.fromkeys(
-            str(row.get("reason"))
+            _reason_text(str(row.get("reason") or ""))
             for row in metric_results
             if isinstance(row, dict)
             and str(row.get("metricKey") or "") == key
@@ -917,3 +937,21 @@ def _percent(value: Any) -> str:
 
 def _plain(value: Any) -> str:
     return " ".join(str(value or "").split()).replace("|", "/") or "—"
+
+
+def _reason_text(value: str) -> str:
+    compact = " ".join(value.split())
+    patterns = (
+        ("no relevant evidence labels", "用例没有标准检索证据（金标）"),
+        ("no expected evidence", "用例没有标准证据"),
+        ("expected context is missing", "用例没有提供预期上下文"),
+        ("no expected answer", "用例没有标准答案"),
+        ("no tool calls were made", "没有发生工具调用"),
+        ("tool call collection is unavailable", "未采集到工具调用"),
+        ("failed json schema validation", "输出不符合 JSON 结构"),
+    )
+    folded = compact.casefold()
+    for marker, translated in patterns:
+        if marker in folded:
+            return translated
+    return compact

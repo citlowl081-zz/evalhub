@@ -1,4 +1,9 @@
-from evalhub.application.run_diagnosis import build_run_diagnosis
+from types import SimpleNamespace
+
+from evalhub.application.run_diagnosis import (
+    build_run_diagnosis,
+    summarize_trace_coverage,
+)
 
 
 def run_context() -> dict:
@@ -64,7 +69,7 @@ def test_diagnosis_explains_a_completed_run_with_only_not_applicable_metrics() -
                 "metricKey": "recall_at_k",
                 "status": "NOT_APPLICABLE",
                 "value": None,
-                "reason": "no expected evidence",
+                "reason": "no relevant evidence labels",
             }
             for index in range(5)
         ],
@@ -86,7 +91,7 @@ def test_diagnosis_explains_a_completed_run_with_only_not_applicable_metrics() -
     assert result["completeness"]["traceCoverage"] == 1.0
     assert result["metrics"][0]["metricKey"] == "recall_at_k"
     assert result["metrics"][0]["status"] == "NOT_APPLICABLE"
-    assert result["metrics"][0]["reasons"] == ["no expected evidence"]
+    assert result["metrics"][0]["reasons"] == ["用例没有标准检索证据（金标）"]
     assert any("召回率" in finding["title"] for finding in result["findings"])
     assert any("标准证据" in item["action"] for item in result["recommendations"])
     assert "单运行诊断" in " ".join(result["limitations"])
@@ -206,3 +211,27 @@ def test_active_run_returns_a_running_diagnosis_instead_of_an_error() -> None:
     assert result["status"] == "RUNNING"
     assert result["verdict"]["status"] == "RUNNING"
     assert "完成后" in result["verdict"]["summary"]
+
+
+def test_trace_summary_reads_the_frozen_span_type_field() -> None:
+    execution = SimpleNamespace(
+        trace=SimpleNamespace(
+            spans=[
+                SimpleNamespace(span_type="TOOL"),
+                SimpleNamespace(span_type="RETRIEVER"),
+            ]
+        )
+    )
+    trial = SimpleNamespace(execution_result_id="execution-1")
+
+    result = summarize_trace_coverage(
+        trials=[trial],
+        executions={"execution-1": execution},
+    )
+
+    assert result == {
+        "trialsWithTrace": 1,
+        "traceCount": 1,
+        "spanCount": 2,
+        "toolSpanCount": 1,
+    }

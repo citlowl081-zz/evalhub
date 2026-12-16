@@ -1170,6 +1170,8 @@ class RunSummary(StrictModel):
     @classmethod
     def from_storage(cls, payload: dict[str, Any]) -> RunSummary:
         summary = cls.model_validate(payload)
+        if summary.task_success_count + summary.task_failure_count == 0:
+            summary.end_to_end_task_success_rate = None
         if "telemetryVersion" not in payload and "telemetry_version" not in payload:
             summary.total_input_tokens = summary.total_input_tokens or None
             summary.total_output_tokens = summary.total_output_tokens or None

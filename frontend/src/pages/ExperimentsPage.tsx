@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Empty, Segmented, Select, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
 import { describeMetric } from "../evaluators/catalog";
@@ -264,14 +264,17 @@ function runOptionLabel(row: JsonRecord): string {
 export function ExperimentsPage() {
   const { session } = useSession();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const platform = projectPlatform(session?.category);
-  const [leftRunId, setLeftRunId] = useState("");
-  const [rightRunId, setRightRunId] = useState("");
+  const [leftRunId, setLeftRunId] = useState(() => params.get("leftRunId") ?? "");
+  const [rightRunId, setRightRunId] = useState(() => params.get("rightRunId") ?? "");
   const [leftBatchId, setLeftBatchId] = useState("");
   const [rightBatchId, setRightBatchId] = useState("");
-  const autoPairApplied = useRef(false);
+  const autoPairApplied = useRef(
+    Boolean(params.get("leftRunId") && params.get("rightRunId")),
+  );
   const autoBatchApplied = useRef(false);
 
   const runs = useQuery({
@@ -381,12 +384,14 @@ export function ExperimentsPage() {
 
   function changeLeftRun(value: string) {
     setLeftRunId(value);
+    setParams({ leftRunId: value, rightRunId }, { replace: true });
     setLeftBatchId("");
     autoBatchApplied.current = false;
   }
 
   function changeRightRun(value: string) {
     setRightRunId(value);
+    setParams({ leftRunId, rightRunId: value }, { replace: true });
     setRightBatchId("");
     autoBatchApplied.current = false;
   }
@@ -394,6 +399,7 @@ export function ExperimentsPage() {
   function swapRuns() {
     setLeftRunId(rightRunId);
     setRightRunId(leftRunId);
+    setParams({ leftRunId: rightRunId, rightRunId: leftRunId }, { replace: true });
     setLeftBatchId(rightBatchId);
     setRightBatchId(leftBatchId);
   }
