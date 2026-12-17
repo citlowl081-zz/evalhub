@@ -17,7 +17,7 @@ import {
   type AgentOutputShape,
 } from "../flows/agentContract";
 import { EVALUATION_FLOWS, writeTaskFlowId } from "../flows/evaluationFlows";
-import { groupMetricChoices, metricChoices } from "../flows/metricChoice";
+import { groupMetricChoices, metricChoices, type RagMode } from "../flows/metricChoice";
 import {
   EVAL_MODULES,
   arrayOfIds,
@@ -77,6 +77,7 @@ export function RunCreateForm({
   const benchmarkVersionId = Form.useWatch("benchmarkVersionId", form);
   const targetVersionId = Form.useWatch("targetVersionId", form);
   const pickedDatasetVersionId = Form.useWatch("datasetVersionId", form);
+  const ragMode = ragModeOf(Form.useWatch("ragMode", form));
   const demoFlow = EVALUATION_FLOWS.find((item) => item.id === demoFlowId);
 
   const datasets = useQuery({
@@ -155,8 +156,9 @@ export function RunCreateForm({
             ? (adapterConfig as Record<string, unknown>)
             : null,
         hasJudge: Boolean(scoringModel && scoringStandard),
+        ragMode: evalModule === "RAG" ? ragMode : null,
       }),
-    [adapterConfig, evaluators.data, lane, scoringModel, scoringStandard, targetVersion.data],
+    [adapterConfig, evaluators.data, evalModule, lane, ragMode, scoringModel, scoringStandard, targetVersion.data],
   );
   const defaultMetricKey = choices
     .filter((item) => item.defaultOn)
@@ -164,7 +166,7 @@ export function RunCreateForm({
     .join(",");
   useEffect(() => {
     setMetricsTouched(false);
-  }, [datasetId, targetVersionId]);
+  }, [datasetId, targetVersionId, ragMode]);
   useEffect(() => {
     if (!metricsTouched) {
       setMetricIds(defaultMetricKey ? defaultMetricKey.split(",") : []);
@@ -314,15 +316,31 @@ export function RunCreateForm({
           standard={scoringStandard}
           metricsReady={Boolean(targetVersionId) && targetVersion.isSuccess}
         />
-        {!benchmarkVersionId && lane && targetVersion.isSuccess ? (
+        {evalModule === "RAG" && !benchmarkVersionId ? (
+          <Form.Item name="ragMode" label="RAG 评测方式" rules={[{ required: true, message: "请选择评测方式" }]}>
+            <Select
+              placeholder="先选只评检索、只评生成，或检索加生成"
+              options={[
+                { value: "RETRIEVAL_ONLY", label: "只评检索" },
+                { value: "GENERATION_ONLY", label: "只评生成" },
+                { value: "END_TO_END", label: "检索加生成" },
+              ]}
+            />
+          </Form.Item>
+        ) : null}
+        {!benchmarkVersionId && lane && targetVersion.isSuccess && (evalModule !== "RAG" || ragMode) ? (
           <MetricPicker
             choices={choices}
             selected={metricIds}
+            note={evalModule === "RAG" ? "灰掉的是这个评测方式用不上的，不能勾选。" : undefined}
             onChange={(ids) => {
               setMetricsTouched(true);
               setMetricIds(ids);
             }}
           />
+        ) : null}
+        {evalModule === "RAG" && !benchmarkVersionId && lane && targetVersion.isSuccess && !ragMode ? (
+          <p className="muted">先选择评测方式，再勾选指标。</p>
         ) : null}
         {!benchmarkVersionId && lane && !targetVersion.isSuccess ? (
           <p className="muted">选好被测系统后，再勾选这次要算的指标。比较重要的几项会默认勾上。</p>
@@ -332,16 +350,6 @@ export function RunCreateForm({
         ) : null}
         {evalModule === "RAG" ? (
           <>
-            <Form.Item name="ragMode" label="RAG 评测方式" rules={[{ required: true, message: "请选择评测方式" }]}>
-              <Select
-                placeholder="选择只评检索、只评生成，或检索加生成"
-                options={[
-                  { value: "RETRIEVAL_ONLY", label: "只评检索" },
-                  { value: "GENERATION_ONLY", label: "只评生成" },
-                  { value: "END_TO_END", label: "检索加生成" },
-                ]}
-              />
-            </Form.Item>
             <p className="muted">没有自己的测试集时，可以载入仓库里的未审核候选集。它配的是确定性检索替身，不是公司黄金集。</p>
             <Button
               onClick={async () => {
@@ -530,21 +538,30 @@ function ScoringNote({
   );
 }
 
+function ragModeOf(value: unknown): RagMode | null {
+  if (value === "RETRIEVAL_ONLY" || value === "GENERATION_ONLY" || value === "END_TO_END") {
+    return value;
+  }
+  return null;
+}
+
 function MetricPicker({
   choices,
   selected,
   onChange,
+  note,
 }: {
   choices: ReturnType<typeof metricChoices>;
   selected: string[];
   onChange: (ids: string[]) => void;
+  note?: string;
 }) {
   const groups = groupMetricChoices(choices);
   return (
     <section className="metric-picker">
       <h2>这次计算的指标</h2>
       <p className="muted">
-        默认勾上现在会自动算的几项。其余能选的可以加上；灰掉的是这个被测系统给不出结果，或者还缺打分模型、向量模型。
+        {note ?? "默认勾上现在会自动算的几项。其余能选的可以加上；灰掉的是这个被测系统给不出结果，或者还缺打分模型、向量模型。"}
       </p>
       {groups.map((group) => (
         <div key={group.kind} className="metric-choice-group">

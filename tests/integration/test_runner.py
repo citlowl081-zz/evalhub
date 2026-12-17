@@ -16,6 +16,8 @@ from evalhub.domain.models import (
     DatasetVersion,
     EnvironmentInitialization,
     EnvironmentSnapshot,
+    ErrorClass,
+    ErrorInfo,
     EvaluationAttempt,
     EvaluationBatch,
     EvaluationBatchStatus,
@@ -284,6 +286,47 @@ async def test_same_runner_executes_rag_and_agent_and_rescore_does_not_rerun_tar
     assert repository.list_results(agent_trial.evaluation_batch_id) == old_results
     assert [(result.id, result.score) for result in old_results] == old_snapshot
     assert new_results
+
+
+@pytest.mark.asyncio
+async def test_rescore_refuses_a_failed_execution_and_keeps_the_target_failure() -> None:
+    async def target_execution(input_value: TargetInput, runtime):
+        del input_value, runtime
+        return TargetObservation(
+            status=ExecutionStatus.TARGET_FAILED,
+            output={},
+            error=ErrorInfo(
+                error_class=ErrorClass.TARGET_EXECUTION,
+                code="ELECTRIC_HTTP",
+                message="会话不存在",
+            ),
+        )
+
+    evaluator = ExactMatchEvaluator()
+    repository, runner, run_id = build_runner(
+        cases=[rag_case()],
+        evaluators=[evaluator],
+        adapter=PythonFunctionAdapter(target_execution),
+    )
+    await runner.run(run_id)
+    trial = repository.list_trials(run_id)[0]
+    assert trial.status == TrialStatus.TARGET_FAILED
+
+    with pytest.raises(ValueError, match="执行失败"):
+        await runner.rescore_execution(
+            run_id=run_id,
+            execution_result_id=trial.execution_result_id,
+            evaluator_version_ids=[evaluator.version.id],
+        )
+
+    assert repository.list_trials(run_id)[0].status == TrialStatus.TARGET_FAILED
+    assert repository.list_batches(trial.execution_result_id) == []
+
+    redelivered = await runner.evaluate_existing_trial(run_id=run_id, trial_id=trial.id)
+
+    assert redelivered.status == TrialStatus.TARGET_FAILED
+    assert repository.list_trials(run_id)[0].status == TrialStatus.TARGET_FAILED
+    assert repository.list_batches(trial.execution_result_id) == []
 
 
 @pytest.mark.asyncio

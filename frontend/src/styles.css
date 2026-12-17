@@ -3896,6 +3896,10 @@ p.score-points {
   color: #2f6fed;
 }
 
+.trace-section-switch {
+  margin-bottom: 16px;
+}
+
 .process-time {
   color: #98a2b3;
   font-variant-numeric: tabular-nums;

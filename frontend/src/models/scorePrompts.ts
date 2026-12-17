@@ -1,4 +1,13 @@
-export type ScorePromptId = "rubric" | "correctness" | "completeness" | "reference_free" | "customs" | "custom";
+import type { ScoringLane } from "./scoringLanes";
+
+export type ScorePromptId =
+  | "rubric"
+  | "correctness"
+  | "completeness"
+  | "reference_free"
+  | "rag"
+  | "customs"
+  | "custom";
 
 export type ScorePrompt = {
   id: ScorePromptId;
@@ -6,6 +15,7 @@ export type ScorePrompt = {
   summary: string;
   standard: string;
   template: string;
+  lanes?: ScoringLane[];
 };
 
 export const SCORE_PLACEHOLDERS = ["input", "expected", "output"] as const;
@@ -107,8 +117,32 @@ export const SCORE_PROMPTS: ScorePrompt[] = [
     ].join("\n"),
   },
   {
+    id: "rag",
+    name: "知识库问答",
+    lanes: ["RAG"],
+    summary: "看回答是否切题、是否和标准答案一致。没有标准答案时只看回答本身，不打 0 分。",
+    standard: "回答切题、关键事实和标准答案一致、没有编造时接近 1。答非所问、和标准答案矛盾或编造规定时接近 0。标准答案为空时不要打 0 分。",
+    template: [
+      "你是评测评分员。这是一次知识库问答。只根据下面的材料打分，不要补充材料里没有的事实。",
+      "任务输入是用户的问题。标准答案可能为空（null 或 {{}}）。实际输出是知识库给出的回答。",
+      "标准答案为空时，只判断回答是否切题、是否清楚、有没有明显编造；不要因为缺少标准答案打 0 分。",
+      "标准答案不为空时，核对回答里的结论、数值、条款和步骤是否与标准答案一致。表达不同但事实相同算对。标准答案没有要求的额外内容，只要不矛盾就不扣分。",
+      "分数使用 0 到 1。只返回一个 JSON 对象，字段是 score 和 reason。reason 用中文，写清扣分原因。材料不足以判断时在 reason 里说明，不要猜一个分数。",
+      "",
+      "任务输入：",
+      "{input}",
+      "",
+      "标准答案：",
+      "{expected}",
+      "",
+      "实际输出：",
+      "{output}",
+    ].join("\n"),
+  },
+  {
     id: "customs",
     name: "海关可比分析",
+    lanes: ["AGENT"],
     summary: "按报告正文和结论核对画像、财务、分类和报告要点。可比企业的行业类别按方向判断，不必逐字相同。名单不在材料里时不打 0 分。",
     standard: "画像和财务关键字段一致、可比企业的行业方向正确、报告要点齐全时接近 1。同一大类或相近业务不算分类错误。企业认错、财务大面积矛盾，或把明确排除的行业当成可比时接近 0。名单不在报告里时不打 0 分。某一项没有材料时不要编成 0 分。",
     template: [
@@ -143,6 +177,10 @@ export const SCORE_PROMPTS: ScorePrompt[] = [
   },
 ];
 
+export function promptsForLane(lane: ScoringLane | null): ScorePrompt[] {
+  return SCORE_PROMPTS.filter((item) => lane == null || item.lanes == null || item.lanes.includes(lane));
+}
+
 export function scorePromptById(id: ScorePromptId): ScorePrompt {
   return SCORE_PROMPTS.find((item) => item.id === id) ?? SCORE_PROMPTS[0];
 }
@@ -157,7 +195,10 @@ export function promptProblems(template: string): string | null {
   if (!value) {
     return "请填写评分提示词";
   }
-  const names = [...value.matchAll(/\{([^{}]+)\}/g)].map((item) => item[1].trim());
+  const names = placeholderNames(value);
+  if (names == null || names.some((name) => !name || /^\d+$/.test(name))) {
+    return "提示词里的大括号只能用于 {input}、{expected}、{output}；其他大括号要写成 {{ 和 }}";
+  }
   const unknown = names.find((name) => !SCORE_PLACEHOLDERS.includes(name as (typeof SCORE_PLACEHOLDERS)[number]));
   if (unknown) {
     return `不能使用 {${unknown}}。评分时只会填入 {input}、{expected}、{output}`;
@@ -167,4 +208,30 @@ export function promptProblems(template: string): string | null {
     return `提示词需要包含 ${missing.map((name) => `{${name}}`).join("、")}，分别对应任务输入、标准答案和实际输出`;
   }
   return null;
+}
+
+// Mirrors Python str.format, which the rubric judge uses to fill the template.
+function placeholderNames(value: string): string[] | null {
+  const names: string[] = [];
+  let index = 0;
+  while (index < value.length) {
+    const char = value[index];
+    const next = value[index + 1];
+    if ((char === "{" && next === "{") || (char === "}" && next === "}")) {
+      index += 2;
+    } else if (char === "}") {
+      return null;
+    } else if (char === "{") {
+      const end = value.indexOf("}", index + 1);
+      const name = end < 0 ? null : value.slice(index + 1, end);
+      if (name == null || name.includes("{")) {
+        return null;
+      }
+      names.push(name);
+      index = end + 1;
+    } else {
+      index += 1;
+    }
+  }
+  return names;
 }

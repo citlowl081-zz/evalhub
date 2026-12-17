@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Segmented, Switch, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { DeleteButton } from "../components/DeleteButton";
@@ -9,11 +9,51 @@ import { QueryState } from "../components/States";
 import { errorPresentation, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import { useFitPageSize } from "../lib/pageSize";
+import { TracePage } from "./TracePage";
 import { TraceRecordView } from "../traces/TraceRecordView";
 import { OBSERVATION_LABEL, formatDuration, observationKind } from "../traces/observations";
+import { projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 export function TraceRecordsPage() {
+  return (
+    <TraceSection page="records">
+      <TraceRecordList />
+    </TraceSection>
+  );
+}
+
+export function TraceAnalysisPage() {
+  return (
+    <TraceSection page="analysis">
+      <TracePage />
+    </TraceSection>
+  );
+}
+
+function TraceSection({ page, children }: { page: "records" | "analysis"; children: ReactNode }) {
+  const navigate = useNavigate();
+  const { session } = useSession();
+  const rag = projectPlatform(session?.category) === "RAG";
+  return (
+    <div className="page trace-section">
+      {rag ? null : (
+        <Segmented
+          className="trace-section-switch"
+          value={page}
+          options={[
+            { value: "records", label: "记录" },
+            { value: "analysis", label: "分析" },
+          ]}
+          onChange={(value) => navigate(value === "analysis" ? "/trace-records/analysis" : "/trace-records")}
+        />
+      )}
+      {children}
+    </div>
+  );
+}
+
+function TraceRecordList() {
   const { session } = useSession();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -73,7 +113,7 @@ export function TraceRecordsPage() {
   };
 
   return (
-    <div className="page">
+    <>
       <div className="page-heading lf-heading">
         <div>
           <h1>Trace 记录</h1>
@@ -148,7 +188,7 @@ export function TraceRecordsPage() {
           />
         )}
       </QueryState>
-    </div>
+    </>
   );
 }
 

@@ -44,6 +44,7 @@ from evalhub.application.trace_records import (
     trace_record_summary,
 )
 from evalhub.config import Settings
+from evalhub.demos.advanced_rag import create_advanced_cases
 from evalhub.demos.agent import create_agent_cases
 from evalhub.domain.models import (
     BenchmarkVersion,
@@ -77,6 +78,7 @@ from evalhub.models.gateway import OpenAICompatibleGateway
 from evalhub.persistence.postgres import PostgresRepository
 from evalhub.protocols.core import EvaluationRuntime
 from evalhub.repositories.memory import RepositoryError
+from evalhub.runner.engine import is_scorable
 from evalhub.secrets import EnvSecretResolver, reject_inline_secrets
 from evalhub.worker.factory import builtin_evaluators
 
@@ -1017,6 +1019,8 @@ class EvalHubService:
         if mode != RagEvaluationMode.RETRIEVAL_ONLY:
             provided_fields.add("execution.output")
             provided_fields.add("execution.output.answer")
+            if _target_provides_citations(target):
+                provided_fields.add("execution.output.citations")
         available = []
         incompatible = []
         missing_fields: dict[str, list[str]] = {}
@@ -1191,7 +1195,9 @@ class EvalHubService:
         judge_config_version_id: str | None = None,
     ) -> dict[str, Any]:
         self.repository.get_run(run_id)
-        self.repository.get_execution(execution_result_id)
+        execution = self.repository.get_execution(execution_result_id)
+        if not is_scorable(execution):
+            raise ValueError(f"执行失败（{execution.status.value}）的结果不能评分")
         for evaluator_id in evaluator_version_ids:
             self.repository.get_evaluator(evaluator_id)
         if judge_config_version_id:
@@ -1250,6 +1256,7 @@ class EvalHubService:
             trial.execution_result_id
             for trial in self.repository.list_trials(run_id)
             if trial.execution_result_id
+            and is_scorable(self.repository.get_execution(trial.execution_result_id))
         ]
         if not executions:
             raise ValueError("这次运行没有可评分的执行结果")
@@ -2071,7 +2078,28 @@ class EvalHubService:
             rag_mode=spec["rag_mode"],
             publish=True,
         )
+        extra: dict[str, Any] = {}
+        if spec.get("optional_evaluators"):
+            extended = self.create_benchmark_version(
+                benchmark_id=benchmark_id,
+                dataset_version_id=dataset.id,
+                evaluator_names=list(spec["evaluators"]) + list(spec["optional_evaluators"]),
+                trials_per_case=spec["trials_per_case"],
+                threshold_policy={},
+                rag_mode=spec["rag_mode"],
+                publish=True,
+            )
+            extra = {
+                "ragasBenchmarkVersionId": extended.id,
+                "ragMode": spec["rag_mode"].value,
+                "targetName": spec["target_name"],
+                "datasetName": spec["dataset_name"],
+                "benchmarkName": spec["benchmark_name"],
+                "baselineIds": benchmark.evaluator_version_ids,
+                "availableIds": extended.evaluator_version_ids,
+            }
         return {
+            **extra,
             "kind": kind,
             "reviewStatus": spec["review_status"],
             "executionClass": execution_class_for_adapter(spec["adapter_name"]),
@@ -2144,6 +2172,13 @@ def _attach_trial_progress(row: dict[str, Any], trials: list[Any]) -> None:
     row["cancelledTrials"] = sum(item == "CANCELLED" for item in statuses)
 
 
+def _target_provides_citations(target: Any) -> bool:
+    if target.adapter_name in {"advanced-rag", "electric-kb"}:
+        return True
+    mapping = target.adapter_config.get("response_mapping") or {}
+    return bool(isinstance(mapping, dict) and mapping.get("citations"))
+
+
 def _metric_note(result: Any) -> str:
     evidence = result.score.evidence or {}
     key = result.score.metric_key
@@ -2161,6 +2196,28 @@ def _metric_note(result: Any) -> str:
 
 
 _BOOTSTRAP_SPECS: dict[str, dict[str, Any]] = {
+    "rag_demo": {
+        "case_factory": create_advanced_cases,
+        "dataset_name": "RAG 快速评测示例集",
+        "dataset_kind": "DEMO",
+        "description": "内置语料检索与抽取式回答",
+        "target_name": "知识库 · 内置检索示例",
+        "target_type": "RAG",
+        "adapter_name": "advanced-rag",
+        "capabilities": ["RETRIEVAL", "TRACE"],
+        "benchmark_name": "RAG 快速评测",
+        "benchmark_type": "RAG",
+        "evaluators": ["recall_at_k", "precision_at_k", "mrr", "ndcg_at_k"],
+        "optional_evaluators": [
+            "ragas_context_precision",
+            "ragas_context_recall",
+            "ragas_faithfulness",
+        ],
+        "trials_per_case": 1,
+        "rag_mode": RagEvaluationMode.END_TO_END,
+        "review_status": "DEMO",
+        "note": "确定性测试替身，非公司黄金集，非真实模型结果。",
+    },
     "rag": {
         "filename": "rag_golden_candidate.jsonl",
         "dataset_name": "RAG 未审核候选集",

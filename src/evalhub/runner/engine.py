@@ -218,10 +218,7 @@ class EvaluationRunner:
                 self.repository.complete_claim(claim, final_trial)
                 return final_trial
 
-            if execution.status not in {
-                ExecutionStatus.SUCCEEDED,
-                ExecutionStatus.PARTIAL,
-            }:
+            if not is_scorable(execution):
                 final_trial = self._finalize_trial_from_execution(claim.trial, execution)
                 self.repository.complete_claim(claim, final_trial)
                 return final_trial
@@ -295,6 +292,8 @@ class EvaluationRunner:
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(run_id)
         execution = self.repository.get_execution(execution_result_id)
+        if not is_scorable(execution):
+            raise ValueError(f"执行失败（{execution.status.value}）的结果不能评分")
         trial = next(
             trial
             for trial in self.repository.list_trials(run.id)
@@ -322,6 +321,11 @@ class EvaluationRunner:
         if trial.execution_result_id is None:
             raise ValueError("trial has no ExecutionResult to score")
         execution = self.repository.get_execution(trial.execution_result_id)
+        if not is_scorable(execution):
+            trial = self._finalize_trial_from_execution(trial, execution)
+            self.repository.save_trial(trial)
+            self.finalize_if_complete(run_id)
+            return trial
         existing = [
             batch
             for batch in self.repository.list_batches(execution.id)
@@ -733,6 +737,10 @@ def _empty_score(metric_key: str, reason: str):
         status=MetricStatus.NOT_APPLICABLE,
         reason=reason,
     )
+
+
+def is_scorable(execution: ExecutionResult) -> bool:
+    return execution.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.PARTIAL}
 
 
 def _trial_status_for_results(results: list[EvaluationResult]) -> TrialStatus:

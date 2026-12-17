@@ -8,10 +8,12 @@ import { toast } from "../lib/toast";
 import {
   SCORING_LANES,
   laneOf,
+  lanesForPlatform,
   latestProviderVersions,
   secretEnvLabel,
   type ScoringLane,
 } from "../models/scoringLanes";
+import { projectPlatform } from "../projects/platform";
 import {
   VENDOR_PRESETS,
   modelsFor,
@@ -56,6 +58,7 @@ export function ModelsPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const lanes = lanesForPlatform(projectPlatform(session?.category));
   const [form] = Form.useForm();
   const [vendorId, setVendorId] = useState<VendorId>("custom");
   const [lane, setLane] = useState<ScoringLane>("AGENT");
@@ -126,13 +129,13 @@ export function ModelsPage() {
       <div className="page-heading">
         <div>
           <h1>模型配置</h1>
-          <p>只配置打分模型，按 RAG、通用 LLM 和 Agent 分开。正在使用的模型带标签。提示词在「提示词管理」里按项目单独管理。运行时自动调用正在使用的模型和该项目对应的提示词。</p>
+          <p>只配置当前项目这一类的打分模型。正在使用的模型带标签。提示词在「提示词管理」里，也只显示这一类。</p>
         </div>
       </div>
       {providers.isError ? <Alert type="error" showIcon message={errorPresentation(providers.error).detail} /> : null}
 
       <div className="model-tables">
-        {SCORING_LANES.map((item) => {
+        {lanes.map((item) => {
           const laneRows = rows.filter((row) => row.lane === item.value);
           return (
             <section key={item.value} className="manage-block">
@@ -265,7 +268,7 @@ export function ModelsPage() {
               toast("接口地址需要以 http:// 或 https:// 开头", "bad");
               return;
             }
-            const nextLane = values.caseType ?? lane;
+            const nextLane = lanes.length === 1 ? lanes[0].value : (values.caseType ?? lane);
             try {
               const current = rows.find((item) => item.providerId === editingId);
               const providerId = editingId
@@ -322,9 +325,9 @@ export function ModelsPage() {
             <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
               <Input placeholder="例如 Qwen3.6-27B 评分" />
             </Form.Item>
-            {editingId ? (
+            {editingId && lanes.length > 1 ? (
               <Form.Item name="caseType" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-                <Select options={SCORING_LANES.map((item) => ({ value: item.value, label: item.label }))} />
+                <Select options={lanes.map((item) => ({ value: item.value, label: item.label }))} />
               </Form.Item>
             ) : null}
             <Form.Item label="厂商">

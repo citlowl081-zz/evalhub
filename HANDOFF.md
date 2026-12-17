@@ -1,10 +1,10 @@
 # EvalHub Development Handoff
 
 <!-- harness-meta
-git_head: 4cbdb8d7bfc6e2306b3ccb168a3e3e1b6188a826
-worktree_fingerprint: 134adef110bd84017b6852c2aef9767be565d6d56d3349808594058d33ac1284
+git_head: c39b6de9dbd8d04a41396ecb034a4e4cbe306a69
+worktree_fingerprint: c71de3e4ce461f2ca7cd938f149514c2af1f66a939179ebc5d73465dae422dc0
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-16T07:44:00.070844+00:00
+last_verified_at: 2026-12-17T03:13:31.323836+00:00
 -->
 
 ## 1. 项目目标
@@ -74,7 +74,9 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 2026-12-14 Trace 记录。评测资产可以浏览已保存轨迹。现有项目还没有 ExecutionResult，列表显示「没有数据」。
 
-2026-12-16 电气知识库已按自己的登录接口接入。项目「dianqi」里的「电气知识库」连接测试为 PASSED，HTTP 200，「账号已登录」。问答执行还没有跑。
+2026-12-16 电气知识库已按自己的登录接口接入。项目「dianqi」里的「电气知识库」连接测试为 PASSED，HTTP 200，「账号已登录」。
+
+2026-12-17 电气问答已跑通 EvalHub → 电气后端（admin）→ RAGFlow `10.10.201.67:8080`。电气后端连的 RAGFlow 只有「项目管理」「规章制度」「公司介绍」三个库（索引已重新解析，能检索到片段），没有电气安全和质量管理资料，所以这类题仍会回答「未找到相关内容」，检索指标是 DATA_MISSING。要得到有意义的分数，需要把电气资料放进这个 RAGFlow，或者把电气后端指向有资料的 RAGFlow。
 
 ## 6. 下一步
 
@@ -673,6 +675,46 @@ Postgres 集成测试当时连不上 55432，跳过了。`docker compose up -d -
 2026-12-16 Trace 分析的阶段合并不再写死在分析代码里。span 自带 `stageGroup`/`stageGroupLabel` 时按它合并；旧轨迹按被测系统适配器各自声明的表合并，海关的表是 `adapters/customs.py` 的 `STAGE_GROUPS`，由服务按 `customs-gateway` 选用。海关适配器新产生的阶段 span 会写上这两个属性。其他系统不声明时，每个阶段编号各算一段。PL-0021 仍是 8 个阶段，报告生成和硬性筛选照旧合并。已重启 api、web 和 worker。
 
 2026-12-16 Benchmark 和实验对比两页按通用被测系统重做，页面上没有海关专用的字。新增只读接口 `GET /projects/{p}/benchmarks/overview`，列出每个 Benchmark 的版本（数据集名称和版本、用例数、冻结的指标、重复次数、RAG 模式、跑过几次）和用过它的测评；`compare_runs` 多返回逐项因素表和两边的指标名单（`application/comparison.py` 的 `comparison_factors`）。Benchmark 页：默认只列跑过的，自动生成的按数据集名显示并标「自动」，有评分走势小图；下方是冻结内容、按类别分组的指标（没冻结时写明指标每次测评里选）、成绩单（勾两次直接去对比）、版本历史和「用它创建测评」；新建改成弹窗，指标按类别勾选，Agent 不列 DeepEval 五项等。实验对比页：选基线和实验，先给「可以比/不能比」和因素表。不能比时只列不一致的因素、指标多了少了哪些和重跑建议，不给结论；能比时给提示词评分变化、变好/持平/变差用例数、按类别的逐项指标（左右发散条）和逐个用例表（20 条一页，可展开看每项 A/B）。实测：PL-0018 → PL-0020 可以比，提示词评分 0.610 → 0.530，lq-resin 和 ny-terminal 各降 0.2，其余 3 个持平；PL-0020 → PL-0021 不能比，指标组 7 项 → 14 项、评分模型配置都是未声明的变化。前端 vitest 76 项通过，`npm run build` 通过；`tests/unit` 179 项通过，ruff 通过。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 从远端 `ljc`（`1c971f7`）只接入 RAG 部分，Agent 页面和接口保持本地版本。RAG 项目侧栏多一项「知识库快速评测」（`/runs/new/rag`），非 RAG 项目会回到测评流水线。它用 `rag_demo` 准备内置语料、BM25 检索示例和召回、精确率、首位命中、排序质量，Ragas 三项要先选并测通评分模型。电气检索复核在 `/electric-review`，题库和 Trace 只在浏览器里算，不上传。RAG 项目的侧栏改成远端那套：评测配置、评测方案，Trace 记录放在评测分析里；评测报告和 Trace 分析在 RAG 项目里回到测评流水线和 Trace 记录。Agent 项目的侧栏、报告、Trace 分析、实验对比和海关适配器没有改。`RagQuickRunPage` 与 `electricScore` 共 8 项测试通过，ruff 通过。没有整支合并远端，没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 检索加生成仍会因引用准确率失败：接口要求 `execution.output.citations`，页面却把「有回答」当成「有引用」。电气知识库现在把返回的片段写入回答引用。兼容性检查只在电气知识库、Advanced RAG，或 HTTP 映射了引用字段时，才认为这项指标可用。没有引用的被测系统在页面上锁住，原因是「这次不会采集回答里的引用」。`test_electric_kb.py` 2 项通过，`metricChoice.test.ts` 4 项通过，ruff 通过。已重启 api 和 worker。页面包是 `index-DuHHYEHJ.js`，`58080` 的 `/api/v1/health` 返回 200。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 创建 RAG 测评时先选评测方式，再勾选指标。只评检索锁住要回答的指标（提示词评分、精确匹配），只评生成锁住检索指标，检索加生成两边都能选。没选方式时不出现指标勾选。`metricChoice.test.ts` 3 项通过。宿主机 `npm run build` 的包是 `index-B3uT7NKu.js`。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 模型配置和提示词管理只显示当前项目类型。RAG 项目不再列出 LLM、Agent 两栏，Agent 项目不再列出另外两类。添加时类别跟着项目，不能改成别的类型。知识库问答模板只在 RAG 里出现，海关可比分析只在 Agent 里出现。`scoringLanes.test.ts` 与 `scorePrompts.test.ts` 共 6 项通过。宿主机 `npm run build` 的包是 `index-Dg-cMCBb.js`，`58080` 已返回这个包。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 页面接口 502。网页容器把 `api` 解析成重启前的地址 `172.18.0.7`，API 重启后实际地址是 `172.18.0.2`，连接被拒绝。`frontend/nginx.conf` 改为用 Docker DNS `127.0.0.11` 每次解析。本机 `compose.override.yaml` 把这份配置挂进 web，`docker compose up -d --no-build --no-deps web` 后 `http://127.0.0.1:58080/api/v1/health` 返回 200。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 打分模型继续按项目分开，没有做成全项目共用。电气项目 `dianqi` 配上使用中的 RAG 打分模型：公网 `http://113.128.201.101:8000/v1`，模型名 `Qwen3.6-27B`，并发 32，生成上限 2048，密钥只存 `env://EVALHUB_QWEN27_API_KEY`。内网 `172.16.0.61` 没有启用。32K 上下文、MTP 多预测 1 个 token、物理机 GPU 1 和 2 是这台模型服务的能力说明，没有写进请求参数。`dianqi` 和「海关」各有一条 RAG 提示词「知识库问答」，占位符只有 `{input}`、`{expected}`、`{output}`。海关原有的「海关可比分析」和三条打分模型没改，并发仍是 RAG/LLM 8、Agent 4。项目「111」仍是空的。页面提示改成换项目要在该项目再配一次。`scorePrompts.test.ts` 3 项通过，ruff 通过。重启 api 和 worker 后接口读到上述配置。宿主机 `npm run build` 的包是 `index-BTyYNiea.js`。没有做连接测试，不能当成真实模型验收。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-16 侧栏按项目类别分开。Agent 和通用 LLM 的评测分析仍是评测报告、Trace 记录、实验对比；Trace 分析是 Trace 记录的第二页（`/trace-records/analysis`，页顶「记录 / 分析」）。RAG 项目（电气 `dianqi`，类别 `rag`）用远端那套侧栏，评测分析只有 Trace 记录和实验对比，不出现评测报告。电气项目打开 `/reports` 会回到测评流水线，打开 Trace 分析或 `/traces` 会回到 Trace 记录，页顶也没有「记录 / 分析」。没有运行 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-17 电气知识库问答跑通。以下改动在电气项目 `D:\工作\workspace\电气`（不在本仓库）：
+- 后端 `app/config.py` 原来启用的 RAGFlow 密钥返回 401，`/assistant/me` 建不了 RAGFlow 助手，于是报「用户尚未配置知识助手」。注释里另一把密钥在 `10.10.201.67` 返回 200，已改用它，并重建 `electric-kb-backend`。
+- 电气本地库没有任何知识库记录。已在 `knowledge_base` 表插入三条，指向 RAGFlow 现有的三个数据集，没有改 RAGFlow 里的数据。admin 的助手和会话都绑了这三个库。
+- `conversation.py` 的新建会话在返回前显式提交。FastAPI 0.168 在响应发出后才执行 `get_db` 的提交，问答接口另开会话读不到刚建的会话，串行也会间歇报「会话不存在」。
+- 同一账号并发新建会话时，后端会把同一条空会话返回给多个请求，问题会互相串上下文。这个被测系统要用并发 1。
+
+EvalHub 本仓库修了三处：
+- 「知识库问答」模板里写了 `{}`，`str.format` 把它当成位置参数，提示词评分 25 次都是 IndexError。模板改成 `{{}}`，前后端的 `prompt_problems` 改为按 `str.format` 规则检查，空花括号、数字、孤立花括号都会被拦下。`dianqi` 和海关的两条已保存标准经 PATCH 修正。
+- `Qwen3.6-27B` 开着思考，加上 `response_format=json_object` 后 JSON 进了 reasoning，content 为空（JUDGE_EMPTY_RESPONSE）。`dianqi` 发布 v2，`extraParams` 加 `chat_template_kwargs.enable_thinking=false`。连接测试 PASSED；对一次运行的 28 条重新打分都是 PASSED。这是公网 Qwen 真实请求，但只是连通性证据，不算 REAL_MODEL_VERIFIED 验收。
+- 重新打分和事件重复投递（`evaluate_existing_trial`）会给 TARGET_FAILED 的执行打分，并把试用改写成 INCOMPLETE 或 COMPLETED。现在三处入口（引擎 `rescore_execution`、`evaluate_existing_trial`，服务 `rescore`、`judge_score_run`）只给 SUCCEEDED/PARTIAL 打分。失败的执行保持原状态，不写评分批次。
+
+测试：
+- `test_scoring_standards.py` 9 项、`test_judge_score_selection.py` 2 项、`test_runner.py::test_rescore_refuses_a_failed_execution_and_keeps_the_target_failure` 通过。
+- 非 postgres 离线测试 221 项通过，ruff 和 `architecture_check` 通过。
+- 前端 vitest 90 项通过，`npm run build` 通过。
+
+运行 `9fafdfdf` 的 9 条失败试用已用修好的引擎恢复成 TARGET_FAILED，旧评分批次保留未删。已重启 api 和 worker。没有运行 postgres 标记测试和 `scripts/quality_gate.py`，没有进入 Phase 5。
+
+2026-12-17 `dianqi` 导入 RAG 数据集「质量管理 · 66题 V5 · 未审诊断」（数据集 `f5289287`，版本 1 `adcccc41`，草稿未发布）。文件 `quality-v5-66.jsonl` 的 SHA-256 与导入说明一致（`3805835c…`）。走的是页面同一接口 `versions/import`，caseType 为 RAG。逐条比对 66 条：问题、类型、参考答案、证据 chunkId、元数据全部一致，保留原 caseKey。来源标注为未审诊断，不是黄金集。用例证据指向来源知识库 `4dc58563` 的文档；当前电气后端连的 RAGFlow 里没有这些文档，检索指标的 chunkId 可能对不上。没有改代码。
+
+2026-12-17 电气 Trace 原来三个步骤共用整次调用的起止时间，只记路径，失败时不写 Trace。现在登录、新建会话、知识问答各自计时。登录只记「已登录」，不记账号和令牌。会话记会话编号和知识库范围。问答记问题、回答、片段数，以及前 8 个片段的文档、分数和前 200 字。失败时保留已走过的步骤，出错那步为 ERROR 并带报错原文。`test_electric_kb.py` 3 项通过，离线测试 222 项通过，ruff 通过，已重启 worker。worker 内对 dianqi 被测系统真实问一题：登录 205ms、新建会话 59ms、问答 7250ms，回答「未找到相关内容」，0 个片段。
+
+排查到 RAGFlow `10.10.201.67` 检索索引为空。「规章制度」里的「出差制度.md」在文档列表中是 DONE、8 个片段，但按文档列片段返回 0 条。`/api/v1/retrieval` 对三个库用关键词或向量查询，「出差」「公司介绍」都返回 0 条。所以知识库每题都答未找到，不是 EvalHub 或电气后端没连上。要恢复，需要在 RAGFlow 重新解析这些文档，或者换一台索引正常的 RAGFlow。这是共享服务器，没有擅自重新解析。
+
+经用户同意，已通过 RAGFlow 接口 `POST /api/v1/datasets/{id}/chunks` 重新解析三个库的全部 11 份文档，没有删除文档。全部 DONE，共 140 个片段，按文档列出的片段数与 chunk_count 一致。`/api/v1/retrieval` 查「出差住宿标准」返回 13 条，首条是「出差制度.md」，相似度 0.907。在 worker 内用 dianqi 被测系统真实问两题：「出差住宿标准是多少？」答出 A/B/C 类城市 500/300/250 元，「公司是什么时候成立的？」答出 2017 年 7 月，两题都带 8 个引用，三步 Trace 都是 OK。质量管理 V5 数据集的证据文档仍不在这台 RAGFlow，跑该数据集时检索类指标仍会对不上。没有改代码。
 
 ## 13. 当前已知问题
 

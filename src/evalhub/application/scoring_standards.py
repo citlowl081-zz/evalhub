@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import re
+from string import Formatter
 
 SCORING_CASE_TYPES = frozenset({"RAG", "LLM", "AGENT"})
 _PLACEHOLDERS = ("input", "expected", "output")
+_STRAY_BRACE = "提示词里的大括号只能用于 {input}、{expected}、{output}；其他大括号要写成 {{ 和 }}"
 SCORE_RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -25,7 +26,14 @@ def prompt_problems(template: str) -> str | None:
     value = template.strip()
     if not value:
         return "请填写评分提示词"
-    names = [item.strip() for item in re.findall(r"\{([^{}]+)\}", value)]
+    try:
+        names = [
+            field for _text, field, _spec, _conv in Formatter().parse(value) if field is not None
+        ]
+    except ValueError:
+        return _STRAY_BRACE
+    if any(not name or name.isdigit() for name in names):
+        return _STRAY_BRACE
     unknown = next((name for name in names if name not in _PLACEHOLDERS), None)
     if unknown:
         return f"不能使用 {{{unknown}}}。评分时只会填入 {{input}}、{{expected}}、{{output}}"

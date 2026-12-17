@@ -103,6 +103,9 @@ async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> N
         "answer": "绝缘电阻应大于规定值",
         "conversationId": "conv-1",
         "source": "electric-kb",
+        "citations": [
+            {"chunkId": "c1", "documentId": "doc-1", "documentVersion": ""},
+        ],
     }
     assert seen[0][0] == "/application/knowledge/api/v1/auth/login"
     assert seen[0][1] == {"username": "demo-user", "password": "demo-secret"}
@@ -116,3 +119,62 @@ async def test_execute_logs_in_opens_a_conversation_and_asks_the_question() -> N
     assert "demo-secret" not in json.dumps(dumped)
     assert observation.retrieval is not None
     assert observation.retrieval.items[0].document_id == "doc-1"
+
+    login, conversation, answer = observation.trace.spans
+    assert [span.name for span in observation.trace.spans] == ["登录", "新建会话", "知识问答"]
+    assert login.ended_at <= conversation.started_at <= conversation.ended_at
+    assert conversation.ended_at <= answer.started_at
+    assert login.attributes["output"] == {"httpStatus": 200, "result": "已登录"}
+    assert conversation.attributes["output"]["conversationId"] == "conv-1"
+    assert answer.attributes["input"] == {"question": "绝缘电阻怎么测"}
+    assert answer.attributes["output"]["answer"] == "绝缘电阻应大于规定值"
+    assert answer.attributes["output"]["chunkCount"] == 1
+    assert answer.attributes["output"]["chunks"][0]["documentId"] == "doc-1"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_answer_keeps_the_steps_and_the_error_in_the_trace() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth/login"):
+            return httpx.Response(
+                200, json={"code": 0, "data": {"token": {"access_token": "session-token"}}}
+            )
+        if request.url.path.endswith("/conversations/"):
+            return httpx.Response(200, json={"code": 0, "data": {"id": "conv-1"}})
+        return httpx.Response(400, json={"code": 1002, "message": "会话不存在"})
+
+    adapter = ElectricKbAdapter(
+        policy=EndpointPolicy(allowed_hosts=frozenset({"127.0.0.1"}), allow_private_networks=True),
+        secret_resolver=_Resolver(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    observation = await adapter.execute(
+        TargetExecutionRequest(
+            run_id="run",
+            trial_id="trial",
+            attempt_id="attempt",
+            target_version=TargetVersion(
+                version=1,
+                adapter_name="electric-kb",
+                adapter_config={
+                    "gateway_url": "http://127.0.0.1:9000",
+                    "username_secret_ref": "env://ELECTRIC_KB_USERNAME",
+                    "password_secret_ref": "env://ELECTRIC_KB_PASSWORD",
+                    "agent_execution_mode": "TEST",
+                    "allow_private_networks": True,
+                    "allowed_hosts": ["127.0.0.1"],
+                },
+            ),
+            target_input=TargetInput(query="绝缘电阻怎么测"),
+        ),
+        TargetRuntime(timeout_seconds=5),
+    )
+
+    assert observation.status == ExecutionStatus.TARGET_FAILED
+    assert observation.error.message == "电气知识库返回 HTTP 400：会话不存在"
+    assert observation.trace is not None
+    assert observation.trace.status == "ERROR"
+    assert [span.status for span in observation.trace.spans] == ["OK", "OK", "ERROR"]
+    failed = observation.trace.spans[-1]
+    assert failed.attributes["output"] == {"error": "电气知识库返回 HTTP 400：会话不存在"}
+    assert "session-token" not in json.dumps(observation.model_dump(mode="json"))

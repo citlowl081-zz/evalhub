@@ -1,3 +1,5 @@
+import type { ProjectPlatform } from "../projects/platform";
+
 export type ScoringLane = "RAG" | "LLM" | "AGENT";
 
 export const SCORING_LANES: { value: ScoringLane; label: string; summary: string }[] = [
@@ -5,6 +7,13 @@ export const SCORING_LANES: { value: ScoringLane; label: string; summary: string
   { value: "LLM", label: "LLM 打分模型", summary: "给通用模型的回答打分。" },
   { value: "AGENT", label: "Agent 打分模型", summary: "给智能体的过程和结果打分。" },
 ];
+
+export function lanesForPlatform(platform: ProjectPlatform | null): typeof SCORING_LANES {
+  if (platform == null) {
+    return SCORING_LANES;
+  }
+  return SCORING_LANES.filter((item) => item.value === platform);
+}
 
 export function laneOf(value: unknown): ScoringLane | null {
   const text = String(value ?? "");

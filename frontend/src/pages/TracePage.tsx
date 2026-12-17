@@ -80,7 +80,7 @@ export function TracePage() {
   const summary = overview(cases, stages);
 
   return (
-    <div className="page trace-analysis">
+    <div className="trace-analysis">
       <div className="page-heading">
         <div>
           <h1>Trace 分析</h1>

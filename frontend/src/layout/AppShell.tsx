@@ -9,7 +9,6 @@ import {
   FormOutlined,
   NodeIndexOutlined,
   SettingOutlined,
-  ShareAltOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,59 +18,32 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
-import { PROJECT_PLATFORMS, platformLabel } from "../projects/platform";
+import { PROJECT_PLATFORMS, platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
+import { selectedNavKey, sidebarFor } from "./nav";
 
-const groups: { label: string; items: { key: string; icon: ReactNode; label: string }[] }[] = [
-  {
-    label: "工作台",
-    items: [
-      { key: "/", icon: <DashboardOutlined />, label: "项目总览" },
-      { key: "/runs", icon: <ThunderboltOutlined />, label: "测评流水线" },
-    ],
-  },
-  {
-    label: "评测资产",
-    items: [
-      { key: "/datasets", icon: <DatabaseOutlined />, label: "数据集" },
-      { key: "/trace-records", icon: <NodeIndexOutlined />, label: "Trace 记录" },
-      { key: "/targets", icon: <ApartmentOutlined />, label: "被测系统" },
-      { key: "/benchmarks", icon: <ClusterOutlined />, label: "Benchmark" },
-      { key: "/evaluators", icon: <ExperimentOutlined />, label: "评测指标" },
-      { key: "/models", icon: <SettingOutlined />, label: "模型配置" },
-      { key: "/standards", icon: <FormOutlined />, label: "提示词管理" },
-    ],
-  },
-  {
-    label: "评测分析",
-    items: [
-      { key: "/reports", icon: <FileSearchOutlined />, label: "评测报告" },
-      { key: "/traces", icon: <ShareAltOutlined />, label: "Trace 分析" },
-      { key: "/experiments", icon: <BarChartOutlined />, label: "实验对比" },
-    ],
-  },
-];
-
-function selectedKey(pathname: string): string {
-  if (pathname.startsWith("/reports")) {
-    return "/reports";
-  }
-  if (pathname.startsWith("/runs")) {
-    return "/runs";
-  }
-  if (pathname.startsWith("/trace-records")) {
-    return "/trace-records";
-  }
-  const match = groups.flatMap((group) => group.items).find((item) => item.key === pathname);
-  return match?.key ?? "/";
-}
+const icons: Record<string, ReactNode> = {
+  "/": <DashboardOutlined />,
+  "/runs": <ThunderboltOutlined />,
+  "/datasets": <DatabaseOutlined />,
+  "/targets": <ApartmentOutlined />,
+  "/benchmarks": <ClusterOutlined />,
+  "/evaluators": <ExperimentOutlined />,
+  "/models": <SettingOutlined />,
+  "/standards": <FormOutlined />,
+  "/reports": <FileSearchOutlined />,
+  "/trace-records": <NodeIndexOutlined />,
+  "/experiments": <BarChartOutlined />,
+};
 
 export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const { session, openProject, leave } = useSession();
-  const current = selectedKey(location.pathname);
+  const platform = projectPlatform(session?.category);
+  const groups = sidebarFor(platform);
+  const current = selectedNavKey(location.pathname, platform);
   const onOverview = location.pathname === "/";
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -106,7 +78,7 @@ export function AppShell() {
                   className={item.key === current ? "nav-item active" : "nav-item"}
                   onClick={() => navigate(item.key)}
                 >
-                  {item.icon}
+                  {icons[item.key]}
                   {item.label}
                 </button>
               ))}

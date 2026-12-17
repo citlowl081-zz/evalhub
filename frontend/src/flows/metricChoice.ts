@@ -23,6 +23,10 @@ export type MetricChoice = {
   defaultOn: boolean;
 };
 
+export type RagMode = "RETRIEVAL_ONLY" | "GENERATION_ONLY" | "END_TO_END";
+
+const RAG_RETRIEVAL_DEFAULTS = new Set(["recall_at_k", "precision_at_k", "mrr", "ndcg_at_k"]);
+
 const AGENT_DEFAULTS = new Set([
   "tool_execution_success_rate",
   "invalid_tool_call_rate",
@@ -47,6 +51,7 @@ export function metricChoices(input: {
   adapterName: string;
   adapterConfig: Record<string, unknown> | null;
   hasJudge: boolean;
+  ragMode?: RagMode | null;
 }): MetricChoice[] {
   const provided = providedFields(input);
   const blocked = laneBlocker(input);
@@ -75,6 +80,7 @@ function toChoice(
     capabilities: readonly string[];
     adapterConfig: Record<string, unknown> | null;
     hasJudge: boolean;
+    ragMode?: RagMode | null;
   },
   provided: Set<string>,
   blocked: string | null,
@@ -82,13 +88,11 @@ function toChoice(
   const copy = describeMetric(metric.name);
   const reason = choiceReason(metric, input, provided, blocked);
   const enabled = reason === null;
+  const agentDefault =
+    input.lane === "AGENT" && input.capabilities.includes("TOOLS") && AGENT_DEFAULTS.has(metric.name);
+  const retrievalDefault = input.lane === "RAG" && RAG_RETRIEVAL_DEFAULTS.has(metric.name);
   const defaultOn =
-    enabled &&
-    (metric.name === "rubric_judge"
-      ? input.hasJudge
-      : input.lane === "AGENT" &&
-        input.capabilities.includes("TOOLS") &&
-        AGENT_DEFAULTS.has(metric.name));
+    enabled && (metric.name === "rubric_judge" ? input.hasJudge : agentDefault || retrievalDefault);
   return {
     id: metric.id,
     name: metric.name,
@@ -103,11 +107,27 @@ function toChoice(
 
 function choiceReason(
   metric: MetricOffer,
-  input: { lane: "RAG" | "AGENT" | "LLM" | null; hasJudge: boolean; adapterConfig: Record<string, unknown> | null },
+  input: {
+    lane: "RAG" | "AGENT" | "LLM" | null;
+    hasJudge: boolean;
+    adapterConfig: Record<string, unknown> | null;
+    ragMode?: RagMode | null;
+  },
   provided: Set<string>,
   blocked: string | null,
 ): string | null {
   const config = metric.config ?? {};
+  if (input.lane === "RAG" && !input.ragMode) {
+    return "先选择评测方式";
+  }
+  if (input.lane === "RAG") {
+    const missing = (metric.requiredFields ?? []).find(
+      (field) => field.startsWith("execution.") && !provided.has(field),
+    );
+    if (missing) {
+      return ragFieldReason(missing, input.ragMode);
+    }
+  }
   if (config.requiresEmbedding === true && !input.adapterConfig?.embedding_provider_version_id) {
     return "需要向量模型";
   }
@@ -148,7 +168,11 @@ function providedFields(input: {
   capabilities: readonly string[];
   adapterName: string;
   adapterConfig: Record<string, unknown> | null;
+  ragMode?: RagMode | null;
 }): Set<string> {
+  if (input.lane === "RAG") {
+    return ragFields(input);
+  }
   if (input.lane !== "AGENT") {
     return new Set();
   }
@@ -176,6 +200,62 @@ function providedFields(input: {
     return new Set(["execution.output", "execution.output.answer"]);
   }
   return fields;
+}
+
+function ragFields(input: {
+  capabilities: readonly string[];
+  adapterName: string;
+  adapterConfig: Record<string, unknown> | null;
+  ragMode?: RagMode | null;
+}): Set<string> {
+  const mode = input.ragMode;
+  const fields = new Set<string>();
+  if (!mode) {
+    return fields;
+  }
+  const retrieval = mode === "RETRIEVAL_ONLY" || mode === "END_TO_END";
+  const generation = mode === "GENERATION_ONLY" || mode === "END_TO_END";
+  if (retrieval && input.capabilities.includes("RETRIEVAL")) {
+    fields.add("execution.retrieval.items");
+  }
+  if (
+    retrieval &&
+    (input.adapterName === "advanced-rag" || input.adapterConfig?.provides_actual_generation_contexts)
+  ) {
+    fields.add("execution.retrieval.actualGenerationContexts");
+  }
+  if (generation) {
+    fields.add("execution.output");
+    fields.add("execution.output.answer");
+    if (providesCitations(input)) {
+      fields.add("execution.output.citations");
+    }
+  }
+  return fields;
+}
+
+function providesCitations(input: { adapterName: string; adapterConfig: Record<string, unknown> | null }): boolean {
+  if (input.adapterName === "advanced-rag" || input.adapterName === "electric-kb") {
+    return true;
+  }
+  const mapping = input.adapterConfig?.response_mapping;
+  return mapping !== null && typeof mapping === "object" && Boolean((mapping as Record<string, unknown>).citations);
+}
+
+function ragFieldReason(field: string, mode: RagMode | null | undefined): string {
+  if (field.startsWith("execution.output") && mode === "RETRIEVAL_ONLY") {
+    return "只评检索不会生成回答";
+  }
+  if (field.startsWith("execution.retrieval") && mode === "GENERATION_ONLY") {
+    return "只评生成不评检索结果";
+  }
+  if (field === "execution.output.citations") {
+    return "这次不会采集回答里的引用";
+  }
+  if (field.startsWith("execution.retrieval.actualGenerationContexts")) {
+    return "被测系统没有送给生成模型的上下文";
+  }
+  return missingFieldReason(field);
 }
 
 function covers(provided: Set<string>, field: string): boolean {

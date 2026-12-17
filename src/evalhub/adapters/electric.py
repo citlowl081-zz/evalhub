@@ -7,7 +7,7 @@ in the HTTP client and is not written into the trace. Gold answers are not sent.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -91,9 +91,11 @@ class ElectricKbAdapter:
         timeout = httpx.Timeout(runtime.timeout_seconds)
         client = self.client or httpx.AsyncClient(timeout=timeout, follow_redirects=False)
         owns_client = self.client is None
-        started = _now()
+        steps = _Steps()
+        conversation_id = ""
         try:
-            login = await _post_json(
+            steps.begin("HTTP", "登录", _LOGIN_PATH)
+            status, login = await _post_json(
                 client,
                 f"{gateway}{_LOGIN_PATH}",
                 {"username": username, "password": password},
@@ -101,69 +103,76 @@ class ElectricKbAdapter:
             )
             access_token = login_access_token(login)
             if not access_token:
-                return _failed("ELECTRIC_LOGIN", login_failure_message(login, 200))
-            created = await _post_json(client, f"{gateway}{_CONVERSATION_PATH}", {}, access_token)
+                message = login_failure_message(login, status)
+                steps.fail(message)
+                return _failed("ELECTRIC_LOGIN", message, steps.trace(None))
+            steps.done({"httpStatus": status, "result": "已登录"})
+            steps.begin("HTTP", "新建会话", _CONVERSATION_PATH)
+            status, created = await _post_json(
+                client, f"{gateway}{_CONVERSATION_PATH}", {}, access_token
+            )
             conversation_id = _conversation_id(created)
             if not conversation_id:
-                return _failed(
-                    "ELECTRIC_CONVERSATION",
-                    _envelope_message(created, "电气知识库没有返回会话编号"),
-                )
-            answered = await _post_json(
+                message = _envelope_message(created, "电气知识库没有返回会话编号")
+                steps.fail(message)
+                return _failed("ELECTRIC_CONVERSATION", message, steps.trace(None))
+            steps.done(
+                {
+                    "httpStatus": status,
+                    "conversationId": conversation_id,
+                    "kbIds": _data(created).get("kb_ids"),
+                }
+            )
+            steps.begin("RETRIEVER", "知识问答", _COMPLETION_PATH, {"question": question[:500]})
+            status, answered = await _post_json(
                 client,
                 f"{gateway}{_COMPLETION_PATH}",
                 {"conversation_id": conversation_id, "question": question},
                 access_token,
             )
         except RuntimeError as exc:
-            return _failed("ELECTRIC_HTTP", str(exc))
+            steps.fail(str(exc))
+            return _failed("ELECTRIC_HTTP", str(exc), steps.trace(conversation_id or None))
         finally:
             if owns_client:
                 await client.aclose()
         data = _data(answered)
         answer = data.get("answer")
         if not isinstance(answer, str):
-            return _failed("ELECTRIC_ANSWER_MISSING", "电气知识库没有返回回答")
-        finished = _now()
+            steps.fail(_envelope_message(answered, "电气知识库没有返回回答"))
+            return _failed(
+                "ELECTRIC_ANSWER_MISSING", "电气知识库没有返回回答", steps.trace(conversation_id)
+            )
         items = _references(data.get("chunks"))
+        steps.done(
+            {
+                "httpStatus": status,
+                "answer": answer[:4000],
+                "chunkCount": len(items),
+                "chunks": _chunk_summaries(data.get("chunks")),
+            }
+        )
         return TargetObservation(
             status=ExecutionStatus.SUCCEEDED,
             output={
                 "answer": answer,
                 "conversationId": conversation_id,
                 "source": "electric-kb",
+                "citations": [
+                    {
+                        "chunkId": item.chunk_id,
+                        "documentId": item.document_id,
+                        "documentVersion": item.document_version,
+                    }
+                    for item in items
+                    if item.chunk_id
+                ],
             },
             messages=[ChatMessage(role="assistant", content=answer)],
             retrieval=(
                 RetrievalObservation(items=items, top_k=len(items) or None) if items else None
             ),
-            trace=Trace(
-                external_trace_id=conversation_id,
-                trace_schema="CUSTOM",
-                spans=[
-                    Span(
-                        span_type="HTTP",
-                        name="登录",
-                        started_at=started,
-                        ended_at=finished,
-                        attributes={"path": _LOGIN_PATH},
-                    ),
-                    Span(
-                        span_type="HTTP",
-                        name="新建会话",
-                        started_at=started,
-                        ended_at=finished,
-                        attributes={"path": _CONVERSATION_PATH, "conversationId": conversation_id},
-                    ),
-                    Span(
-                        span_type="RETRIEVER",
-                        name="知识问答",
-                        started_at=started,
-                        ended_at=finished,
-                        attributes={"path": _COMPLETION_PATH, "question": question[:500]},
-                    ),
-                ],
-            ),
+            trace=steps.trace(conversation_id),
             usage=Usage(),
             finish_reason=FinishReason.COMPLETED,
             trace_collected=True,
@@ -244,7 +253,76 @@ def _references(chunks: Any) -> list[RetrievalItem]:
     return items
 
 
-def _failed(code: str, message: str) -> TargetObservation:
+def _chunk_summaries(chunks: Any) -> list[dict[str, Any]]:
+    if not isinstance(chunks, list):
+        return []
+    rows = []
+    for chunk in chunks[:8]:
+        if not isinstance(chunk, dict):
+            continue
+        content = chunk.get("content")
+        score = chunk.get("score")
+        rows.append(
+            {
+                "chunkId": chunk.get("id"),
+                "documentId": chunk.get("document_id") or chunk.get("doc_id"),
+                "documentName": chunk.get("document_name") or chunk.get("docnm_kwd"),
+                "score": score if isinstance(score, int | float) else None,
+                "content": content[:200] if isinstance(content, str) else None,
+            }
+        )
+    return rows
+
+
+class _Steps:
+    """Each HTTP call gets its own span; secrets never enter the attributes."""
+
+    def __init__(self) -> None:
+        self.spans: list[Span] = []
+        self._open: Span | None = None
+
+    def begin(
+        self,
+        span_type: Literal["HTTP", "RETRIEVER"],
+        name: str,
+        path: str,
+        input_value: dict[str, Any] | None = None,
+    ) -> None:
+        attributes: dict[str, Any] = {"path": path}
+        if input_value is not None:
+            attributes["input"] = input_value
+        self._open = Span(span_type=span_type, name=name, attributes=attributes)
+
+    def done(self, output: dict[str, Any]) -> None:
+        self._close("OK", output)
+
+    def fail(self, message: str) -> None:
+        self._close("ERROR", {"error": message[:500]})
+
+    def trace(self, conversation_id: str | None) -> Trace:
+        failed = any(span.status == "ERROR" for span in self.spans)
+        return Trace(
+            external_trace_id=conversation_id,
+            trace_schema="CUSTOM",
+            spans=self.spans,
+            status="ERROR" if failed else "OK",
+        )
+
+    def _close(self, status: Literal["OK", "ERROR"], output: dict[str, Any]) -> None:
+        if self._open is None:
+            return
+        span = self._open.model_copy(
+            update={
+                "ended_at": _now(),
+                "status": status,
+                "attributes": {**self._open.attributes, "output": output},
+            }
+        )
+        self.spans.append(span)
+        self._open = None
+
+
+def _failed(code: str, message: str, trace: Trace | None = None) -> TargetObservation:
     return TargetObservation(
         status=ExecutionStatus.TARGET_FAILED,
         error=ErrorInfo(
@@ -254,6 +332,8 @@ def _failed(code: str, message: str) -> TargetObservation:
         ),
         counts_as_task_failure=True,
         finish_reason=FinishReason.TARGET_ERROR,
+        trace=trace,
+        trace_collected=trace is not None or None,
     )
 
 
@@ -266,7 +346,7 @@ async def _post_json(
     url: str,
     payload: dict[str, Any],
     token: str,
-) -> dict[str, Any]:
+) -> tuple[int, dict[str, Any]]:
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -280,4 +360,4 @@ async def _post_json(
         raise RuntimeError(f"电气知识库返回 HTTP {response.status_code}：{detail}")
     if not isinstance(body, dict):
         raise RuntimeError("电气知识库返回的不是 JSON 对象")
-    return body
+    return response.status_code, body
