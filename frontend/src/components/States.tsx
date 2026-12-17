@@ -32,11 +32,13 @@ export function QueryState({
   isLoading,
   error,
   empty,
+  emptyText = "没有数据",
   children,
 }: {
   isLoading: boolean;
   error: unknown;
   empty?: boolean;
+  emptyText?: ReactNode;
   children: ReactNode;
 }) {
   if (isLoading) {
@@ -47,7 +49,7 @@ export function QueryState({
     return <Alert type="error" showIcon message={presentation.title} description={presentation.detail} />;
   }
   if (empty) {
-    return <Empty description="没有数据" />;
+    return <Empty description={emptyText} />;
   }
   return children;
 }

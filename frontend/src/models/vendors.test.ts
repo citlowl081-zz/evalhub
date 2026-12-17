@@ -6,6 +6,7 @@ import {
   providerVersionRequest,
   toSecretRef,
   vendorById,
+  withChatTemplateThinking,
 } from "./vendors";
 
 describe("vendor model presets", () => {
@@ -34,10 +35,15 @@ describe("vendor model presets", () => {
       timeoutSeconds: 60,
       temperature: 0,
       maxTokens: 1024,
+      maxConcurrency: 32,
+      extraParams: { chat_template_kwargs: { enable_thinking: false } },
     });
-    expect(body.extraParams).toEqual({});
+    expect(body.extraParams).toEqual({
+      chat_template_kwargs: { enable_thinking: false },
+    });
     expect(body).not.toHaveProperty("contextWindow");
-    expect(body.capabilities).toEqual(["CHAT"]);
+    expect(body.capabilities).toEqual(["CHAT", "STRUCTURED_OUTPUT"]);
+    expect(body.maxConcurrency).toBe(32);
   });
 
   it("keeps every model purpose visible even when some categories are empty", () => {
@@ -59,5 +65,26 @@ describe("vendor model presets", () => {
     });
     const prefixedKey = toSecretRef("env://sk-ant-secret");
     expect("error" in prefixedKey ? prefixedKey.error : "").toContain("无效");
+  });
+
+  it("sets and clears the Qwen thinking flag without dropping other request params", () => {
+    expect(
+      withChatTemplateThinking(
+        { max_response_bytes: 1_000_000, chat_template_kwargs: { preserve_thinking: true } },
+        true,
+      ),
+    ).toEqual({
+      max_response_bytes: 1_000_000,
+      chat_template_kwargs: { preserve_thinking: true, enable_thinking: false },
+    });
+    expect(
+      withChatTemplateThinking(
+        {
+          max_response_bytes: 1_000_000,
+          chat_template_kwargs: { enable_thinking: false },
+        },
+        false,
+      ),
+    ).toEqual({ max_response_bytes: 1_000_000 });
   });
 });

@@ -8,7 +8,7 @@ import { QueryState } from "../components/States";
 import { asRecord, errorPresentation, formatMetric, idempotencyKey, isActiveRun, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import { useFitPageSize } from "../lib/pageSize";
-import { platformLabel, projectPlatform } from "../projects/platform";
+import { platformCreateLabel, platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 import type { EvalModule } from "../flows/runModules";
 import { RunCreateForm } from "./RunCreatePage";
@@ -16,7 +16,7 @@ import { RunCreateForm } from "./RunCreatePage";
 const LANES = [
   { key: "", label: "全部" },
   { key: "AGENT", label: "Agent" },
-  { key: "RAG", label: "RAG" },
+  { key: "RAG", label: "知识库" },
   { key: "LLM", label: "通用 LLM" },
   { key: "OTHER", label: "未分类" },
 ];
@@ -38,6 +38,34 @@ const STAT_GROUPS = [
   { key: "PROBLEM", label: "需要关注", statuses: ["COMPLETED_WITH_ERRORS", "INCOMPLETE", "FAILED"] },
   { key: "CANCELLED", label: "已取消", statuses: ["CANCELLED"] },
 ];
+
+export const RUN_TABLE_COLUMNS = {
+  code: 82,
+  time: 102,
+  summary: 240,
+  category: 66,
+  dataset: 160,
+  progress: 170,
+  status: 88,
+  score: 94,
+  duration: 60,
+  actions: 232,
+} as const;
+
+export function runTableScrollX(hasCategory: boolean): number {
+  return (
+    RUN_TABLE_COLUMNS.code +
+    RUN_TABLE_COLUMNS.time +
+    RUN_TABLE_COLUMNS.summary +
+    RUN_TABLE_COLUMNS.dataset +
+    RUN_TABLE_COLUMNS.progress +
+    RUN_TABLE_COLUMNS.status +
+    RUN_TABLE_COLUMNS.score +
+    RUN_TABLE_COLUMNS.duration +
+    RUN_TABLE_COLUMNS.actions +
+    (hasCategory ? RUN_TABLE_COLUMNS.category : 0)
+  );
+}
 
 export function RunsPage() {
   const { session } = useSession();
@@ -121,7 +149,7 @@ export function RunsPage() {
     <>
       <Input.Search
         allowClear
-        style={{ width: 240 }}
+        className="run-search"
         placeholder="搜索流水号、名称、数据集"
         value={draft}
         onChange={(event) => {
@@ -162,7 +190,7 @@ export function RunsPage() {
           </p>
         </div>
         <Button type="primary" onClick={() => setParams({ create: "1", ...(platform ? { module: platform } : {}) })}>
-          {platform ? `创建${platformLabel(platform)}测评` : "创建测评"}
+          {platformCreateLabel(platform)}
         </Button>
       </div>
       <div className="run-stats">
@@ -188,11 +216,7 @@ export function RunsPage() {
           );
         })}
       </div>
-      {platform ? (
-        <div className="page-actions" style={{ marginBottom: 12 }}>
-          {runToolbar}
-        </div>
-      ) : (
+      {platform ? null : (
         <Tabs
           activeKey={lane}
           onChange={(key) => {
@@ -203,20 +227,18 @@ export function RunsPage() {
             key: item.key,
             label: `${item.label} ${item.key ? (laneCounts[item.key] ?? 0) : (laneCounts.ALL ?? 0)}`,
           }))}
-          tabBarExtraContent={<div className="page-actions">{runToolbar}</div>}
         />
       )}
+      <div className="page-actions run-toolbar">{runToolbar}</div>
       <QueryState isLoading={board.isLoading} error={board.error} empty={false}>
         <Table
           rowKey={(row) => text(row.id)}
+          size="small"
+          tableLayout="fixed"
+          scroll={{ x: runTableScrollX(!platform) }}
           dataSource={board.data?.data ?? []}
-          locale={{ emptyText: query || status || lane ? "没有符合条件的测评" : `还没有测评，点右上角「${platform ? `创建${platformLabel(platform)}测评` : "创建测评"}」开始` }}
-          onRow={(row) => ({
-            onClick: () => {
-              const runId = text(row.id);
-              navigate(isActiveRun(row.status) ? `/runs/${runId}` : `/reports/${runId}?tab=overview`);
-            },
-          })}
+          locale={{ emptyText: query || status || lane ? "没有符合条件的测评" : `还没有测评，点右上角「${platformCreateLabel(platform)}」开始` }}
+          onRow={(row) => ({ onClick: () => navigate(`/runs/${text(row.id)}`) })}
           pagination={{
             current: page,
             pageSize,
@@ -228,24 +250,40 @@ export function RunsPage() {
           columns={[
             {
               title: "流水号",
-              width: 110,
+              width: RUN_TABLE_COLUMNS.code,
               render: (_value, row) => <span className="pipeline-code">{text(row.pipelineCode) || "—"}</span>,
             },
             {
               title: "创建时间",
-              width: 150,
+              width: RUN_TABLE_COLUMNS.time,
               render: (_value, row) => <TimeCell value={text(row.createdAt)} />,
             },
             {
-              title: "名称",
-              render: (_value, row) => text(row.name) || "未命名",
+              title: "测评",
+              width: RUN_TABLE_COLUMNS.summary,
+              render: (_value, row) => {
+                const title =
+                  text(row.canonicalName) || text(row.displayName) || text(row.name) || "未命名";
+                const target =
+                  text(row.targetDisplayName) || text(row.targetName) || "未记录";
+                return (
+                  <div className="run-table-summary">
+                    <Tooltip title={title}>
+                      <strong className="run-table-ellipsis">{title}</strong>
+                    </Tooltip>
+                    <Tooltip title={`被测系统：${target}`}>
+                      <span className="muted run-table-ellipsis">{`被测系统：${target}`}</span>
+                    </Tooltip>
+                  </div>
+                );
+              },
             },
             ...(platform
               ? []
               : [
                   {
                     title: "类别",
-                    width: 90,
+                    width: RUN_TABLE_COLUMNS.category,
                     render: (_value: unknown, row: JsonRecord) => (
                       <Tag>{LANES.find((item) => item.key === (text(row.lane) || "OTHER"))?.label}</Tag>
                     ),
@@ -253,19 +291,26 @@ export function RunsPage() {
                 ]),
             {
               title: "数据集",
-              ellipsis: true,
-              render: (_value, row) =>
-                text(row.datasetName) ? `${text(row.datasetName)}${row.datasetVersion ? ` · v${text(row.datasetVersion)}` : ""}` : "未记录",
+              width: RUN_TABLE_COLUMNS.dataset,
+              render: (_value, row) => {
+                const value = text(row.datasetName)
+                  ? `${text(row.datasetName)}${row.datasetVersion ? ` · v${text(row.datasetVersion)}` : ""}`
+                  : "未记录";
+                return (
+                  <Tooltip title={value}>
+                    <span className="run-table-ellipsis">{value}</span>
+                  </Tooltip>
+                );
+              },
             },
-            { title: "被测系统", ellipsis: true, render: (_value, row) => text(row.targetName) || "未记录" },
             {
               title: "进度",
-              width: 240,
+              width: RUN_TABLE_COLUMNS.progress,
               render: (_value, row) => <ProgressCell row={row} />,
             },
             {
               title: "状态",
-              width: 110,
+              width: RUN_TABLE_COLUMNS.status,
               render: (_value, row) => {
                 const item = STATUS_LABEL[text(row.status)];
                 return <Tag color={item?.color}>{item?.label ?? text(row.status)}</Tag>;
@@ -273,17 +318,17 @@ export function RunsPage() {
             },
             {
               title: "打分",
-              width: 120,
+              width: RUN_TABLE_COLUMNS.score,
               render: (_value, row) => <ScoreCell row={row} />,
             },
             {
               title: <Tooltip title="从创建到结束，包含排队时间">用时</Tooltip>,
-              width: 80,
+              width: RUN_TABLE_COLUMNS.duration,
               render: (_value, row) => formatDuration(numberOrNull(row.durationSeconds)),
             },
             {
               title: "操作",
-              width: 250,
+              width: RUN_TABLE_COLUMNS.actions,
               render: (_value, row) => (
                 <span className="table-actions" onClick={(event) => event.stopPropagation()}>
                   {isActiveRun(row.status) ? (
@@ -320,7 +365,7 @@ export function RunsPage() {
           ]}
         />
       </QueryState>
-      <Modal title={platform ? `创建${platformLabel(platform)}测评` : "创建测评"} open={creating} width={720} footer={null} destroyOnClose onCancel={() => setParams({})}>
+      <Modal title={platformCreateLabel(platform)} open={creating} width={720} footer={null} destroyOnClose onCancel={() => setParams({})}>
         <RunCreateForm
           initialDatasetId={params.get("datasetId") ?? ""}
           initialModule={platform ?? moduleFromQuery(params.get("module"))}

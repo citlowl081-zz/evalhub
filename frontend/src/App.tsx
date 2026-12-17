@@ -1,24 +1,31 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { AppShell } from "./layout/AppShell";
 import { AccessPage } from "./pages/AccessPage";
 import { BenchmarksPage } from "./pages/BenchmarksPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
+import { ElectricPage } from "./pages/ElectricPage";
 import { EvaluatorsPage } from "./pages/EvaluatorsPage";
 import { ExperimentsPage } from "./pages/ExperimentsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { StandardsPage } from "./pages/StandardsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProjectCatalogPage } from "./pages/ProjectCatalogPage";
-import { ElectricPage } from "./pages/ElectricPage";
 import { RagQuickRunPage } from "./pages/RagQuickRunPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { RunCreateRedirect } from "./pages/RunCreatePage";
-import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
 import { TargetsPage } from "./pages/TargetsPage";
-import { TraceAnalysisPage, TraceRecordPage, TraceRecordsPage } from "./pages/TraceRecordsPage";
 import { projectPlatform } from "./projects/platform";
 import { useSession } from "./session";
+
+const RunDetailPage = lazy(() => import("./pages/RunDetailPage").then(m => ({default: m.RunDetailPage})));
+
+const TraceRecordsPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceRecordsPage})));
+
+const TraceRecordPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceRecordPage})));
+
+const TraceAnalysisPage = lazy(() => import("./pages/TraceRecordsPage").then(m => ({default: m.TraceAnalysisPage})));
 
 function LoginGate() {
   const { session } = useSession();
@@ -81,6 +88,7 @@ function ProjectGate() {
 
 export function App() {
   return (
+    <Suspense fallback={<p role="status">页面加载中…</p>}>
     <Routes>
       <Route path="/electric-review" element={<ElectricPage />} />
       <Route path="/login" element={<LoginGate />} />
@@ -90,8 +98,8 @@ export function App() {
         <Route index element={<OverviewPage />} />
         <Route path="overview" element={<Navigate to="/" replace />} />
         <Route path="datasets" element={<DatasetsPage />} />
-        <Route path="trace-records/analysis" element={<TraceAnalysisGate />} />
         <Route path="trace-records" element={<TraceRecordsPage />} />
+        <Route path="trace-records/analysis" element={<TraceAnalysisGate />} />
         <Route path="trace-records/:traceId" element={<TraceRecordPage />} />
         <Route path="targets" element={<TargetsPage />} />
         <Route path="benchmarks" element={<BenchmarksPage />} />
@@ -109,5 +117,6 @@ export function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }

@@ -4,9 +4,11 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
-import { describeMetric, shownInAgentChoice } from "../evaluators/catalog";
+import { datasetTaskLane } from "../datasets/catalog";
+import { describeMetric, latestMetricVersions, shownInAgentChoice } from "../evaluators/catalog";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { groupByKind } from "../reports/matrix";
 import { useSession } from "../session";
 
@@ -29,6 +31,7 @@ type BenchRun = {
   pipelineCode: string;
   name: string;
   status: string;
+  lane: string;
   targetName: string;
   createdAt: string;
   averageScore: number | null;
@@ -45,8 +48,8 @@ type Bench = {
   runs: BenchRun[];
 };
 
-const TYPE_LABEL: Record<string, string> = { RAG: "RAG", AGENT: "Agent", MIXED: "混合", LLM: "大模型" };
-const RAG_MODE: Record<string, string> = {
+const TYPE_LABEL: Record<string, string> = { RAG: "知识库", AGENT: "Agent", MIXED: "混合", LLM: "通用 LLM" };
+const KB_MODE: Record<string, string> = {
   RETRIEVAL_ONLY: "只评检索",
   GENERATION_ONLY: "只评生成",
   END_TO_END: "端到端",
@@ -56,7 +59,7 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function readBench(row: JsonRecord): Bench {
+function readBench(row: JsonRecord, platform: ReturnType<typeof projectPlatform>): Bench {
   const versions = Array.isArray(row.versions) ? (row.versions as JsonRecord[]) : [];
   const runs = Array.isArray(row.runs) ? (row.runs as JsonRecord[]) : [];
   return {
@@ -80,18 +83,21 @@ function readBench(row: JsonRecord): Bench {
         runCount: Number(item.runCount) || 0,
       }))
       .sort((a, b) => b.version - a.version),
-    runs: runs.map((item) => ({
-      id: text(item.id),
-      pipelineCode: text(item.pipelineCode),
-      name: text(item.name),
-      status: text(item.status),
-      targetName: text(item.targetName),
-      createdAt: text(item.createdAt),
-      averageScore: numberOrNull(item.averageScore),
-      scoredCount: Number(item.scoredCount) || 0,
-      metricCount: Number(item.metricCount) || 0,
-      benchmarkVersion: numberOrNull(item.benchmarkVersion),
-    })),
+    runs: runs
+      .filter((item) => !platform || text(item.lane) === platform)
+      .map((item) => ({
+        id: text(item.id),
+        pipelineCode: text(item.pipelineCode),
+        name: text(item.name),
+        status: text(item.status),
+        lane: text(item.lane),
+        targetName: text(item.targetName),
+        createdAt: text(item.createdAt),
+        averageScore: numberOrNull(item.averageScore),
+        scoredCount: Number(item.scoredCount) || 0,
+        metricCount: Number(item.metricCount) || 0,
+        benchmarkVersion: numberOrNull(item.benchmarkVersion),
+      })),
   };
 }
 
@@ -112,6 +118,8 @@ export function BenchmarksPage() {
   const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
+  const platformName = platformLabel(platform);
   const [scope, setScope] = useState<"used" | "all">("used");
   const [picked, setPicked] = useState("");
   const [creating, setCreating] = useState(false);
@@ -119,7 +127,13 @@ export function BenchmarksPage() {
     queryKey: ["benchmark-overview", projectId],
     queryFn: ({ signal }) => api.benchmarkOverview(token, projectId, signal),
   });
-  const all = useMemo(() => (overview.data ?? []).map(readBench), [overview.data]);
+  const all = useMemo(
+    () =>
+      (overview.data ?? [])
+        .map((row) => readBench(row, platform))
+        .filter((item) => !platform || item.benchmarkType === platform),
+    [overview.data, platform],
+  );
   const used = all.filter((item) => item.runs.length > 0);
   const listed = scope === "used" ? used : all;
   const selected = listed.find((item) => item.id === picked) ?? listed[0];
@@ -128,11 +142,14 @@ export function BenchmarksPage() {
     <div className="page benchmarks">
       <div className="page-heading">
         <div>
-          <h1>Benchmark</h1>
-          <p>Benchmark 冻结一份数据集版本、一组指标和重复次数。同一个 Benchmark 版本下的测评才能直接比较。</p>
+          <h1>评测方案</h1>
+          <p>
+            {platform ? `当前项目只创建和显示${platformName}评测方案。` : ""}
+            评测方案冻结一份数据集版本、一组指标和重复次数。同一个评测方案版本下的测评才能直接比较。
+          </p>
         </div>
         <Button type="primary" onClick={() => setCreating(true)}>
-          新建 Benchmark
+          新建评测方案
         </Button>
       </div>
       <QueryState isLoading={overview.isLoading} error={overview.error}>
@@ -147,7 +164,15 @@ export function BenchmarksPage() {
           />
         </div>
         {listed.length === 0 ? (
-          <Empty description={scope === "used" ? "还没有测评用过 Benchmark" : "还没有 Benchmark"} />
+          <Empty
+            description={
+              scope === "used"
+                ? "还没有测评用过评测方案"
+                : platform
+                  ? `当前项目还没有${platformName}评测方案`
+                  : "还没有评测方案"
+            }
+          />
         ) : (
           <Table
             size="middle"
@@ -183,9 +208,22 @@ export function BenchmarksPage() {
             ]}
           />
         )}
-        {selected ? <Detail key={selected.id} bench={selected} onCompare={(a, b) => navigate(`/experiments?left=${a}&right=${b}`)} /> : null}
+        {selected ? (
+          <Detail
+            key={selected.id}
+            bench={selected}
+            onCompare={(a, b) => navigate(`/experiments?left=${a}&right=${b}`)}
+          />
+        ) : null}
       </QueryState>
-      {creating ? <CreateBenchmark token={token} projectId={projectId} onClose={() => setCreating(false)} /> : null}
+      {creating ? (
+        <CreateBenchmark
+          token={token}
+          projectId={projectId}
+          platform={platform}
+          onClose={() => setCreating(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -226,6 +264,9 @@ function Detail({ bench, onCompare }: { bench: Bench; onCompare: (left: string, 
   const createRun = () => {
     const query = new URLSearchParams({ create: "1" });
     if (version?.datasetId) query.set("datasetId", version.datasetId);
+    if (["RAG", "AGENT", "LLM"].includes(bench.benchmarkType)) {
+      query.set("module", bench.benchmarkType);
+    }
     navigate(`/runs?${query.toString()}`);
   };
 
@@ -267,8 +308,8 @@ function Detail({ bench, onCompare }: { bench: Bench; onCompare: (left: string, 
           </div>
           {version.ragMode ? (
             <div>
-              <span>RAG 模式</span>
-              <b>{RAG_MODE[version.ragMode] ?? version.ragMode}</b>
+              <span>知识库模式</span>
+              <b>{KB_MODE[version.ragMode] ?? version.ragMode}</b>
             </div>
           ) : null}
           <div>
@@ -281,7 +322,7 @@ function Detail({ bench, onCompare }: { bench: Bench; onCompare: (left: string, 
       <div className="bm-metrics">
         <h3>冻结的指标</h3>
         {groups.length === 0 ? (
-          <p className="muted">这个版本没有冻结指标，指标在每次测评里选。所以同一 Benchmark 下的两次测评，指标组也可能不同。</p>
+          <p className="muted">这个版本没有冻结指标，指标在每次测评里选。所以同一评测方案下的两次测评，指标组也可能不同。</p>
         ) : (
           groups.map((group) => (
             <div key={group.kind} className="bm-metric-group">
@@ -314,7 +355,7 @@ function Detail({ bench, onCompare }: { bench: Bench; onCompare: (left: string, 
           rowKey="id"
           dataSource={bench.runs}
           pagination={bench.runs.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
-          locale={{ emptyText: "还没有测评用过这个 Benchmark" }}
+          locale={{ emptyText: "还没有测评用过这个评测方案" }}
           rowSelection={{
             selectedRowKeys: chosen,
             hideSelectAll: true,
@@ -324,7 +365,7 @@ function Detail({ bench, onCompare }: { bench: Bench; onCompare: (left: string, 
             {
               title: "测评",
               render: (_value, row) => (
-                <a onClick={() => navigate(`/reports/${row.id}`)}>
+                <a onClick={() => navigate(`/runs/${row.id}`)}>
                   <b>{row.pipelineCode || row.id.slice(0, 8)}</b> {row.name}
                 </a>
               ),
@@ -391,12 +432,23 @@ type CreateValues = {
   targetVersionId?: string;
 };
 
-function CreateBenchmark({ token, projectId, onClose }: { token: string; projectId: string; onClose: () => void }) {
+function CreateBenchmark({
+  token,
+  projectId,
+  platform,
+  onClose,
+}: {
+  token: string;
+  projectId: string;
+  platform: ReturnType<typeof projectPlatform>;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const [form] = Form.useForm<CreateValues>();
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<JsonRecord | null>(null);
-  const type = Form.useWatch("benchmarkType", form) ?? "AGENT";
+  const watchedType = Form.useWatch("benchmarkType", form);
+  const type = platform ?? watchedType ?? "RAG";
   const datasets = useQuery({
     queryKey: ["datasets", projectId],
     queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
@@ -405,12 +457,61 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
     queryKey: ["evaluators", projectId],
     queryFn: ({ signal }) => api.listEvaluators(token, projectId, signal),
   });
+  const targetVersions = useQuery({
+    queryKey: ["benchmark-target-versions", projectId, type],
+    queryFn: async ({ signal }) => {
+      const targets = await api.listTargets(token, projectId, signal);
+      const groups = await Promise.all(
+        targets
+          .filter(
+            (target) =>
+              type === "MIXED" || projectPlatform(text(target.targetType)) === type,
+          )
+          .map(async (target) => {
+            const versions = await api.listVersions(
+              token,
+              projectId,
+              "targets",
+              text(target.id),
+              signal,
+            );
+            return versions.map((version) => ({
+              value: text(version.id),
+              label: `${text(target.name)} · v${text(version.version)} · ${text(version.status)}`,
+            }));
+          }),
+      );
+      return groups.flat();
+    },
+  });
+  const datasetRows = (datasets.data?.data ?? []).filter((row) => {
+    if (type === "MIXED") {
+      return true;
+    }
+    const lane = datasetTaskLane({
+      kind: text(row.kind),
+      caseType: text(row.caseType),
+      caseTypes: Array.isArray(row.caseTypes) ? row.caseTypes.map(text).filter(Boolean) : undefined,
+    });
+    return lane === type || (Boolean(platform) && lane === null);
+  });
   const choices = useMemo(() => {
-    const rows = (evaluators.data ?? []).filter((row) => {
-      const applies = Array.isArray(row.appliesTo) ? row.appliesTo.map(text) : [];
+    const current = latestMetricVersions(
+      (evaluators.data ?? []).map((row) => ({
+        name: text(row.name),
+        version: row.version,
+        appliesTo: Array.isArray(row.appliesTo) ? row.appliesTo.map(text) : [],
+      })),
+    ).map((item) => item.latest);
+    const rows = current.filter((row) => {
       const name = text(row.name);
       if (type === "AGENT" && !shownInAgentChoice(name)) return false;
-      return type === "MIXED" || applies.length === 0 || applies.includes(type) || applies.includes("ALL");
+      return (
+        type === "MIXED" ||
+        row.appliesTo.length === 0 ||
+        row.appliesTo.includes(type) ||
+        row.appliesTo.includes("ALL")
+      );
     });
     return groupByKind(
       rows.map((row) => ({ name: text(row.name), ...describeMetric(text(row.name)) })),
@@ -420,16 +521,17 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
 
   const freeze = async (publish: boolean): Promise<string> => {
     const values = await form.validateFields();
+    const kind = platform ?? values.benchmarkType;
     const benchmark = await api.createBenchmark(token, projectId, {
       name: publish ? values.name : `${values.name}-兼容性检查`,
-      benchmarkType: values.benchmarkType,
+      benchmarkType: kind,
     });
     const version = await api.createBenchmarkVersion(token, projectId, text(benchmark.id), {
       datasetVersionId: values.datasetVersionId,
       evaluatorNames: values.evaluatorNames,
       trialsPerCase: values.trialsPerCase,
       thresholdPolicy: {},
-      ragMode: values.ragMode || null,
+      ragMode: kind === "RAG" ? values.ragMode || null : null,
       publish,
     });
     return text(version.id);
@@ -439,7 +541,7 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
     <Modal
       open
       width={760}
-      title="新建 Benchmark"
+      title="新建评测方案"
       onCancel={onClose}
       footer={
         <Space>
@@ -448,16 +550,17 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
             onClick={async () => {
               const values = form.getFieldsValue();
               if (!values.targetVersionId) {
-                toast("兼容性检查要先填被测系统版本 ID", "bad");
+                toast("请先选择兼容性检查用的被测版本", "bad");
                 return;
               }
               setBusy(true);
               try {
+                const kind = platform ?? form.getFieldValue("benchmarkType");
                 const versionId = await freeze(false);
-                const result = await api.checkCompatibility(token, projectId, values.ragMode ? "rag" : "agent", {
+                const result = await api.checkCompatibility(token, projectId, kind === "AGENT" ? "agent" : "rag", {
                   benchmarkVersionId: versionId,
                   targetVersionId: values.targetVersionId,
-                  ragMode: values.ragMode || null,
+                  ragMode: kind === "RAG" ? values.ragMode || null : null,
                 });
                 setCheck(result);
               } catch (caught) {
@@ -476,7 +579,7 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
               setBusy(true);
               try {
                 await freeze(true);
-                toast("Benchmark 已发布并冻结");
+                toast("评测方案已发布并冻结");
                 await queryClient.invalidateQueries({ queryKey: ["benchmark-overview", projectId] });
                 onClose();
               } catch (caught) {
@@ -492,7 +595,11 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
         </Space>
       }
     >
-      <Form form={form} layout="vertical" initialValues={{ benchmarkType: "AGENT", trialsPerCase: 1, evaluatorNames: [] }}>
+      <Form
+        form={form}
+        layout="vertical"
+        initialValues={{ benchmarkType: platform ?? "RAG", trialsPerCase: 1, evaluatorNames: [] }}
+      >
         <h3 className="bm-step">1 · 基本信息</h3>
         <Space size="large" align="start">
           <Form.Item name="name" label="名称" rules={[{ required: true, message: "填一个名称" }]}>
@@ -501,14 +608,15 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
           <Form.Item name="benchmarkType" label="类型">
             <Select
               style={{ width: 160 }}
+              disabled={Boolean(platform)}
               onChange={() => form.setFieldValue("evaluatorNames", [])}
-              options={["AGENT", "RAG", "MIXED"].map((value) => ({ value, label: TYPE_LABEL[value] }))}
+              options={["RAG", "AGENT", "LLM", "MIXED"].map((value) => ({ value, label: TYPE_LABEL[value] }))}
             />
           </Form.Item>
         </Space>
 
         <h3 className="bm-step">2 · 冻结的数据集</h3>
-        <DatasetVersionFields datasets={datasets.data?.data ?? []} token={token} projectId={projectId} />
+        <DatasetVersionFields datasets={datasetRows} token={token} projectId={projectId} />
 
         <h3 className="bm-step">3 · 冻结的指标</h3>
         <Form.Item name="evaluatorNames" rules={[{ required: true, type: "array", min: 1, message: "至少选一项指标" }]}>
@@ -533,17 +641,25 @@ function CreateBenchmark({ token, projectId, onClose }: { token: string; project
           <Form.Item name="trialsPerCase" label="每个用例跑几次">
             <InputNumber min={1} max={20} />
           </Form.Item>
-          {type !== "AGENT" ? (
-            <Form.Item name="ragMode" label="RAG 模式">
+          {type === "RAG" ? (
+            <Form.Item name="ragMode" label="知识库模式">
               <Select
                 allowClear
                 style={{ width: 160 }}
-                options={Object.entries(RAG_MODE).map(([value, label]) => ({ value, label }))}
+                options={Object.entries(KB_MODE).map(([value, label]) => ({ value, label }))}
               />
             </Form.Item>
           ) : null}
-          <Form.Item name="targetVersionId" label="兼容性检查用的被测系统版本 ID（可选）">
-            <Input style={{ width: 300 }} />
+          <Form.Item name="targetVersionId" label="兼容性检查用的被测版本（可选）">
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              loading={targetVersions.isLoading}
+              style={{ width: 300 }}
+              placeholder="不检查兼容性"
+              options={targetVersions.data ?? []}
+            />
           </Form.Item>
         </Space>
         {check ? <CheckResult body={check} /> : null}
@@ -578,6 +694,7 @@ function DatasetVersionFields({
   projectId: string;
 }) {
   const [datasetId, setDatasetId] = useState("");
+  const form = Form.useFormInstance();
   const versions = useQuery({
     queryKey: ["dataset-versions", projectId, datasetId],
     enabled: Boolean(datasetId),
@@ -589,7 +706,10 @@ function DatasetVersionFields({
         <Select
           style={{ width: 280 }}
           value={datasetId || undefined}
-          onChange={setDatasetId}
+          onChange={(value) => {
+            setDatasetId(value);
+            form.setFieldValue("datasetVersionId", undefined);
+          }}
           options={datasets.map((item) => ({ value: text(item.id), label: text(item.name) }))}
         />
       </Form.Item>

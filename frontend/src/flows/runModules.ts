@@ -3,7 +3,7 @@ import { shownInAgentChoice } from "../evaluators/catalog";
 export type EvalModule = "RAG" | "LLM" | "AGENT";
 
 export const EVAL_MODULES: { value: EvalModule; label: string; detail: string }[] = [
-  { value: "RAG", label: "RAG", detail: "评检索和生成。需要选择只评检索、只评生成，或检索加生成。" },
+  { value: "RAG", label: "知识库", detail: "评检索和生成。需要选择只评检索、只评生成，或检索加生成。" },
   { value: "LLM", label: "通用 LLM", detail: "只评最终回答。不使用工具调用、轨迹或检索指标。" },
   { value: "AGENT", label: "Agent", detail: "评智能体的回答、工具和轨迹。被测系统没采集到的部分会写明。" },
 ];

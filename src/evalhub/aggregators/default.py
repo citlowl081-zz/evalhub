@@ -17,9 +17,15 @@ from evalhub.domain.models import (
     ScoreValue,
     Trial,
     TrialStatus,
+    Usage,
 )
 
 VALID_METRIC_STATUSES = {MetricStatus.PASSED, MetricStatus.FAILED}
+
+
+def task_success_rate(success_count: int, failure_count: int) -> float | None:
+    total = success_count + failure_count
+    return success_count / total if total else None
 
 
 class DefaultAggregator:
@@ -40,7 +46,6 @@ class DefaultAggregator:
         for result in results:
             results_by_batch[result.evaluation_batch_id].append(result)
 
-        non_cancelled = [trial for trial in trials if trial.status != TrialStatus.CANCELLED]
         target_success_count = 0
         target_failure_count = 0
         task_success_count = 0
@@ -55,13 +60,12 @@ class DefaultAggregator:
         valid_quality_values: list[float] = []
         metric_values: dict[str, list[float]] = defaultdict(list)
         judge_evaluations = 0
-        total_input_tokens = sum(item.usage.input_tokens for item in executions)
-        total_output_tokens = sum(item.usage.output_tokens for item in executions)
+        totals = Usage.combine(
+            [item.observed_usage for item in executions] + [item.usage for item in results]
+        )
         target_latencies = [
-            item.usage.latency_ms for item in executions if item.usage.latency_ms > 0
+            item.usage.latency_ms for item in executions if item.usage.latency_ms is not None
         ]
-        total_input_tokens += sum(item.usage.input_tokens for item in results)
-        total_output_tokens += sum(item.usage.output_tokens for item in results)
 
         metrics: dict[str, MetricSummary] = {}
         for trial in trials:
@@ -156,7 +160,6 @@ class DefaultAggregator:
             if values:
                 metrics[metric_key].value = sum(values) / len(values)
 
-        e2e_denominator = max(1, len(non_cancelled))
         execution_denominator = max(1, target_success_count + target_failure_count)
         sorted_latencies = sorted(target_latencies)
         main_batches = [batch for batch in batches if batch.kind.value == "MAIN"]
@@ -189,14 +192,17 @@ class DefaultAggregator:
                 else None
             ),
             execution_success_rate=target_success_count / execution_denominator,
-            end_to_end_task_success_rate=task_success_count / e2e_denominator,
+            end_to_end_task_success_rate=task_success_rate(
+                task_success_count,
+                task_failure_count,
+            ),
             evaluation_coverage=(
                 covered_evaluations / expected_evaluations if expected_evaluations else None
             ),
             infrastructure_error_rate=infrastructure_error_count / max(1, len(trials)),
             judge_error_rate=judge_error_count / judge_evaluations if judge_evaluations else None,
-            total_input_tokens=total_input_tokens,
-            total_output_tokens=total_output_tokens,
+            total_input_tokens=totals.input_tokens,
+            total_output_tokens=totals.output_tokens,
             average_target_latency_ms=(
                 sum(target_latencies) / len(target_latencies) if target_latencies else None
             ),

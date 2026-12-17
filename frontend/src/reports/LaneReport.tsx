@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "antd";
 import { useMemo, useState } from "react";
 import { api, ApiError, type JsonRecord } from "../api/client";
+import { KnowledgeReview, type Review } from "../components/KnowledgeReview";
 import { scoreColor } from "../charts/theme";
 import { QueryState } from "../components/States";
 import { asRecord, formatMetric, numberOrNull, text } from "../lib/display";
@@ -110,6 +111,12 @@ export function LaneReport({
   const failed = samples.filter((row) => FAILED_TRIALS.has(text(row.status))).length;
   const conclusion = conclusionText(caseCount, summary);
   const assistant = asRecord(report.data?.assistant);
+  const knowledgeReview = asRecord(report.data?.knowledgeReview);
+  const review =
+    knowledgeReview && Array.isArray(knowledgeReview.rows)
+      ? (knowledgeReview as unknown as Review)
+      : null;
+  const reviewMetrics = asRecord(report.data?.metrics) ?? {};
   const notReady = report.error instanceof ApiError && report.error.status === 404;
 
   if (notReady) {
@@ -139,6 +146,10 @@ export function LaneReport({
         <Fact label="打分出错" value={formatMetric(report.data?.judgeErrorRate)} />
         <Fact label="基础设施错误" value={formatMetric(report.data?.infrastructureErrorRate)} />
       </div>
+
+      {review ? (
+        <KnowledgeReview metrics={reviewMetrics} review={review} runId={runId} />
+      ) : null}
 
       {cards.length > 0 ? (
         <div className="kpi-grid">

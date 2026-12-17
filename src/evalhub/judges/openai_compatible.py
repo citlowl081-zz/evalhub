@@ -92,9 +92,17 @@ class OpenAICompatibleJudgeProvider:
             **request.generation_params,
         }
         timeout = float(generation_params.get("timeout_seconds", 60))
+        prompt = request.prompt
+        if request.response_schema:
+            prompt = (
+                f"{prompt.rstrip()}\n\n"
+                "Return exactly one JSON object and no Markdown. "
+                "It must validate against this JSON Schema:\n"
+                f"{json.dumps(request.response_schema, ensure_ascii=False, separators=(',', ':'))}"
+            )
         body: dict[str, Any] = {
             "model": request.model,
-            "messages": [{"role": "user", "content": request.prompt}],
+            "messages": [{"role": "user", "content": prompt}],
             "temperature": generation_params.get("temperature", 0),
             "max_tokens": generation_params.get("max_tokens", 1024),
         }
@@ -227,10 +235,10 @@ class OpenAICompatibleJudgeProvider:
 
 
 def _extract_usage(payload: dict[str, Any]) -> Usage:
-    usage = payload.get("usage", {})
+    usage = payload.get("usage") or {}
     return Usage(
-        input_tokens=int(usage.get("prompt_tokens", 0) or 0),
-        output_tokens=int(usage.get("completion_tokens", 0) or 0),
+        input_tokens=usage.get("prompt_tokens"),
+        output_tokens=usage.get("completion_tokens"),
     )
 
 

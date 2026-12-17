@@ -159,12 +159,13 @@ def _trial_sample(
     batch: EvaluationBatch | None,
     results_by_batch: dict[str, list[EvaluationResult]],
 ) -> StabilitySample:
+    usage = execution.observed_usage if execution else None
     base = {
         "trial_index": trial.trial_index,
-        "tool_call_count": len(execution.tool_calls) if execution else None,
-        "input_tokens": execution.usage.input_tokens if execution else None,
-        "output_tokens": execution.usage.output_tokens if execution else None,
-        "latency_ms": execution.usage.latency_ms if execution else None,
+        "tool_call_count": execution.tool_call_count if execution else None,
+        "input_tokens": usage.input_tokens if usage else None,
+        "output_tokens": usage.output_tokens if usage else None,
+        "latency_ms": usage.latency_ms if usage else None,
     }
     if trial.status == TrialStatus.CANCELLED:
         return StabilitySample(

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Button, Empty, Segmented, Select, Table, Tag, type SelectProps } from "antd";
-import { useMemo, useState } from "react";
+import { Button, Empty, Segmented, Select, Space, Table, Tag, type SelectProps } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type JsonRecord } from "../api/client";
 import { QueryState } from "../components/States";
@@ -16,8 +16,8 @@ import {
   type CaseVerdict,
   type MetricDelta,
 } from "../experiments/compare";
-import { text } from "../lib/display";
-import { platformLabel, projectPlatform } from "../projects/platform";
+import { asRecord, text } from "../lib/display";
+import { platformCreateLabel, projectPlatform } from "../projects/platform";
 import { judgeInputs, metricInputs, useRunReport } from "../reports/LaneReport";
 import { buildMatrix, groupByKind, summarize, type Cell } from "../reports/matrix";
 import { STATUS_WORD } from "../reports/ReportFigures";
@@ -25,11 +25,96 @@ import type { ReportLane } from "../reports/sections";
 import { useSession } from "../session";
 
 const FINISHED = new Set(["COMPLETED", "COMPLETED_WITH_ERRORS", "INCOMPLETE", "FAILED"]);
+const EMPTY_ROWS: JsonRecord[] = [];
+const RUN_STATUS: Record<string, string> = {
+  QUEUED: "排队中",
+  RUNNING: "运行中",
+  COMPLETED: "已完成",
+  COMPLETED_WITH_ERRORS: "评测不完整",
+  INCOMPLETE: "未完成",
+  FAILED: "失败",
+  CANCELLED: "已取消",
+};
 const VERDICT: Record<CaseVerdict, { label: string; color: string }> = {
   better: { label: "变好", color: "green" },
   same: { label: "持平", color: "default" },
   worse: { label: "变差", color: "red" },
 };
+
+function newestFirst(rows: JsonRecord[]): JsonRecord[] {
+  return [...rows].sort((left, right) => {
+    const leftTime = Date.parse(text(left.createdAt));
+    const rightTime = Date.parse(text(right.createdAt));
+    return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
+  });
+}
+
+function sortedIds(value: unknown): string {
+  return Array.isArray(value) ? value.map(text).filter(Boolean).sort().join(",") : "";
+}
+
+function runConfigurationKey(run: JsonRecord): string {
+  const spec = (run.spec && typeof run.spec === "object" ? run.spec : {}) as JsonRecord;
+  const manifest = (spec.manifest && typeof spec.manifest === "object" ? spec.manifest : {}) as JsonRecord;
+  return [
+    text(run.lane),
+    text(spec.datasetVersionId),
+    text(spec.benchmarkVersionId),
+    sortedIds(spec.evaluatorVersionIds),
+    sortedIds(spec.judgeConfigVersionIds),
+    text(spec.ragMode),
+    text(manifest.execution_conditions_hash),
+  ].join("|");
+}
+
+export function chooseDefaultRunPair(
+  rows: JsonRecord[],
+  platform: string | null,
+): [string, string] {
+  const withId = rows.filter((run) => Boolean(text(run.id)));
+  if (withId.length === 0) {
+    return ["", ""];
+  }
+  const finished = withId.filter((run) => FINISHED.has(text(run.status)));
+  if (finished.length === 0) {
+    return ["", ""];
+  }
+  const pool = newestFirst(finished);
+  const newestLane = text(pool[0]?.lane);
+  const laneRows = pool.filter((run) => text(run.lane) === (platform ?? newestLane));
+  const source = platform ? laneRows : laneRows.length >= 2 ? laneRows : pool;
+  if (source.length === 0) {
+    return ["", ""];
+  }
+  const groups = new Map<string, JsonRecord[]>();
+  for (const run of source) {
+    const key = runConfigurationKey(run);
+    groups.set(key, [...(groups.get(key) ?? []), run]);
+  }
+  for (const group of groups.values()) {
+    if (group.length >= 2) {
+      return [text(group[1]?.id), text(group[0]?.id)];
+    }
+  }
+  if (source.length === 1) {
+    return [text(source[0]?.id), ""];
+  }
+  return [text(source[1]?.id), text(source[0]?.id)];
+}
+
+export function runOptionDisplay(row: JsonRecord): { label: string; title: string } {
+  const fullName =
+    text(row.canonicalName) ||
+    text(row.displayName) ||
+    [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") ||
+    "未命名运行";
+  const status = RUN_STATUS[text(row.status)] ?? text(row.status) ?? "未知";
+  const compact = fullName.length > 28 ? `${fullName.slice(0, 27)}…` : fullName;
+  return {
+    label: `${compact} · ${status}`,
+    title: `${fullName} · ${status}`,
+  };
+}
 
 export function ExperimentsPage() {
   const { session } = useSession();
@@ -38,10 +123,12 @@ export function ExperimentsPage() {
   const projectId = session?.projectId ?? "";
   const platform = projectPlatform(session?.category);
   const [params, setParams] = useSearchParams();
-  const leftId = params.get("left") ?? "";
-  const rightId = params.get("right") ?? "";
+  const leftId = params.get("left") ?? params.get("leftRunId") ?? "";
+  const rightId = params.get("right") ?? params.get("rightRunId") ?? "";
   const choose = (side: "left" | "right", value: string) => {
     const next = new URLSearchParams(params);
+    next.delete("leftRunId");
+    next.delete("rightRunId");
     if (value) next.set(side, value);
     else next.delete(side);
     setParams(next, { replace: true });
@@ -52,19 +139,41 @@ export function ExperimentsPage() {
     queryFn: ({ signal }) =>
       api.runBoard(token, projectId, { page: 1, pageSize: 100, order: "desc", lane: platform ?? undefined }, signal),
   });
-  const runs = (board.data?.data ?? []).filter((row) => FINISHED.has(text(row.status)));
+  const runRows = board.data?.data ?? EMPTY_ROWS;
+  const runs = useMemo(
+    () => runRows.filter((row) => FINISHED.has(text(row.status))),
+    [runRows],
+  );
+  const autoPairApplied = useRef(Boolean(leftId && rightId));
+  useEffect(() => {
+    if (autoPairApplied.current || !board.isSuccess || runs.length === 0) {
+      return;
+    }
+    const [left, right] = chooseDefaultRunPair(runs, platform);
+    if (!left && !right) {
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.delete("leftRunId");
+    next.delete("rightRunId");
+    if (left) next.set("left", left);
+    else next.delete("left");
+    if (right) next.set("right", right);
+    else next.delete("right");
+    setParams(next, { replace: true });
+    autoPairApplied.current = true;
+  }, [board.isSuccess, params, platform, runs, setParams]);
   const left = runs.find((row) => text(row.id) === leftId);
   const right = runs.find((row) => text(row.id) === rightId);
   const benchmarkOf = (row: JsonRecord | undefined) => text((row?.spec as JsonRecord | undefined)?.benchmarkVersionId);
-  const label = (row: JsonRecord) => [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") || text(row.id);
   const rightOptions = useMemo((): SelectProps["options"] => {
     const others = runs.filter((row) => text(row.id) !== leftId);
     const same = others.filter((row) => left && benchmarkOf(row) === benchmarkOf(left));
     const rest = others.filter((row) => !same.includes(row));
-    const toOption = (row: JsonRecord) => ({ value: text(row.id), label: label(row) });
+    const toOption = (row: JsonRecord) => ({ value: text(row.id), ...runOptionDisplay(row) });
     return same.length
       ? [
-          { label: "同一个 Benchmark", options: same.map(toOption) },
+          { label: "同一个评测方案", options: same.map(toOption) },
           { label: "其他测评", options: rest.map(toOption) },
         ]
       : rest.map(toOption);
@@ -88,7 +197,7 @@ export function ExperimentsPage() {
         {runs.length === 0 ? (
           <Empty description="当前项目还没有评测任务">
             <Button type="primary" onClick={() => navigate(platform ? `/runs?create=1&module=${platform}` : "/runs?create=1")}>
-              {platform ? `创建${platformLabel(platform)}测评` : "创建评测"}
+              {platformCreateLabel(platform)}
             </Button>
           </Empty>
         ) : (
@@ -102,7 +211,9 @@ export function ExperimentsPage() {
                   placeholder="选择基线测评"
                   value={leftId || undefined}
                   onChange={(value) => choose("left", value)}
-                  options={runs.filter((row) => text(row.id) !== rightId).map((row) => ({ value: text(row.id), label: label(row) }))}
+                  options={runs
+                    .filter((row) => text(row.id) !== rightId)
+                    .map((row) => ({ value: text(row.id), ...runOptionDisplay(row) }))}
                 />
               </div>
               <span className="ex-arrow">→</span>
@@ -129,7 +240,10 @@ export function ExperimentsPage() {
                     right={right}
                     projectId={projectId}
                     token={token}
-                    onTrace={(runId) => navigate(`/reports/${runId}?tab=trace`)}
+                    onTrace={(runId) => navigate(`/runs/${runId}?tab=trace`)}
+                    onDiagnose={(runId, baselineRunId) =>
+                      navigate(`/runs/${runId}?tab=diagnose&baselineRunId=${baselineRunId}`)
+                    }
                   />
                 ) : null}
               </QueryState>
@@ -148,6 +262,7 @@ function Comparison({
   projectId,
   token,
   onTrace,
+  onDiagnose,
 }: {
   body: JsonRecord;
   left: JsonRecord;
@@ -155,8 +270,10 @@ function Comparison({
   projectId: string;
   token: string;
   onTrace: (runId: string) => void;
+  onDiagnose: (runId: string, baselineRunId: string) => void;
 }) {
   const comparable = body.comparable === true;
+  const verdict = asRecord(body.verdict) ?? {};
   const factors = factorRows(body);
   const lane = (text(right.lane) || text(left.lane) || "AGENT") as ReportLane;
   const shown = (name: string) => lane !== "AGENT" || shownInAgentChoice(name);
@@ -170,11 +287,12 @@ function Comparison({
     <>
       <section className={comparable ? "ex-card ok" : "ex-card bad"}>
         <header>
-          <h2>{comparable ? "可以比" : "不能比"}</h2>
+          <h2>{text(verdict.label) || (comparable ? "可以比" : "不能比")}</h2>
           <span className="muted">
-            {comparable
-              ? "两次测评只在允许的变量上不同，下面的变化可以归到这个变量上。"
-              : `${blockers.map((row) => row.label).join("、")}不一致，差异说不清来自哪里。`}
+            {text(verdict.summary) ||
+              (comparable
+                ? "两次测评只在允许的变量上不同，下面的变化可以归到这个变量上。"
+                : `${blockers.map((row) => row.label).join("、")}不一致，差异说不清来自哪里。`)}
           </span>
         </header>
         <table className="ex-factors">
@@ -222,7 +340,15 @@ function Comparison({
         ) : null}
       </section>
       {comparable ? (
-        <Result left={left} right={right} lane={lane} projectId={projectId} token={token} onTrace={onTrace} />
+        <Result
+          left={left}
+          right={right}
+          lane={lane}
+          projectId={projectId}
+          token={token}
+          onTrace={onTrace}
+          onDiagnose={onDiagnose}
+        />
       ) : null}
     </>
   );
@@ -235,6 +361,7 @@ function Result({
   projectId,
   token,
   onTrace,
+  onDiagnose,
 }: {
   left: JsonRecord;
   right: JsonRecord;
@@ -242,6 +369,7 @@ function Result({
   projectId: string;
   token: string;
   onTrace: (runId: string) => void;
+  onDiagnose: (runId: string, baselineRunId: string) => void;
 }) {
   const leftId = text(left.id);
   const rightId = text(right.id);
@@ -276,9 +404,14 @@ function Result({
       <section className="ex-card">
         <header>
           <h2>结论</h2>
-          <Button size="small" onClick={() => onTrace(rightId)}>
-            看实验的 Trace
-          </Button>
+          <Space>
+            <Button size="small" onClick={() => onDiagnose(rightId, leftId)}>
+              查看完整诊断
+            </Button>
+            <Button size="small" onClick={() => onTrace(rightId)}>
+              看实验的 Trace
+            </Button>
+          </Space>
         </header>
         <div className="ex-headline">
           {headline ? (

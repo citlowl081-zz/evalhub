@@ -9,10 +9,10 @@ export type MetricCopy = {
 };
 
 export const METRIC_FAMILIES: { id: MetricFamilyId; label: string; detail: string }[] = [
-  { id: "RAG", label: "RAG", detail: "评检索结果，以及根据检索内容生成的回答。" },
+  { id: "RAG", label: "知识库", detail: "评检索结果，以及根据检索内容生成的回答。" },
   { id: "AGENT", label: "Agent", detail: "评终态、规则、工具和步骤，不只看最后一段文字。" },
   { id: "LLM", label: "通用 LLM", detail: "只评最终回答。" },
-  { id: "SHARED", label: "通用", detail: "RAG、Agent 和通用 LLM 都能用。" },
+  { id: "SHARED", label: "通用", detail: "知识库、Agent 和通用 LLM 都能用。" },
   { id: "UNCLASSIFIED", label: "未分类", detail: "没有标明适用对象。" },
 ];
 
@@ -235,13 +235,47 @@ export function metricNeeds(config: {
 
 export function groupMetrics<T extends { name: string; appliesTo: readonly string[] }>(
   rows: T[],
+  platform: "RAG" | "AGENT" | "LLM" | null = null,
 ): { id: MetricFamilyId; label: string; detail: string; rows: T[] }[] {
+  if (platform) {
+    const family = METRIC_FAMILIES.find((item) => item.id === platform);
+    const matched = rows
+      .filter((row) => row.appliesTo.includes(platform))
+      .sort((left, right) => metricOrder(left.name) - metricOrder(right.name) || left.name.localeCompare(right.name));
+    return matched.length
+      ? [{ id: platform, label: family?.label ?? platform, detail: family?.detail ?? "", rows: matched }]
+      : [];
+  }
   return METRIC_FAMILIES.flatMap((family) => {
     const matched = rows
       .filter((row) => metricFamily(row.appliesTo) === family.id)
       .sort((left, right) => metricOrder(left.name) - metricOrder(right.name) || left.name.localeCompare(right.name));
     return matched.length ? [{ ...family, rows: matched }] : [];
   });
+}
+
+export function latestMetricVersions<T extends { name: string; version?: unknown }>(
+  rows: T[],
+): { latest: T; history: T[] }[] {
+  const byName = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!row.name) {
+      continue;
+    }
+    byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  }
+  return [...byName.values()]
+    .map((items) => {
+      const sorted = [...items].sort((left, right) => versionNumber(right.version) - versionNumber(left.version));
+      const [latest, ...history] = sorted;
+      return latest ? { latest, history } : null;
+    })
+    .filter((item): item is { latest: T; history: T[] } => item !== null);
+}
+
+function versionNumber(value: unknown): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : 0;
 }
 
 const HIDDEN_FROM_AGENT = new Set(["exact_match", "json_schema"]);

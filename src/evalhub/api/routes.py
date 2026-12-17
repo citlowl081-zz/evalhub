@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import (
     APIRouter,
+    Body,
     Depends,
     File,
     Form,
@@ -430,9 +431,9 @@ def create_target(
 
 @router.get("/projects/{project_id}/targets")
 def list_targets(
-    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
-    return repository.list_targets()
+    return service.list_targets()
 
 
 @router.delete("/projects/{project_id}/targets/{target_id}", status_code=204)
@@ -527,6 +528,7 @@ def list_model_providers(
     for row in rows:
         if row.get("secretRef"):
             row["secretRef"] = public_secret_ref(str(row["secretRef"]))
+        row["extraParams"] = sanitize_value(row.get("extraParams") or {})
     return rows
 
 
@@ -573,7 +575,6 @@ def get_model_provider_version(
     except RepositoryError as exc:
         raise HTTPException(status_code=404, detail="model provider version not found") from exc
     payload["secretRef"] = public_secret_ref(str(payload["secretRef"]))
-    payload["extraParams"] = None
     return sanitize_value(payload)
 
 
@@ -626,7 +627,7 @@ def get_target_version(
         raise HTTPException(status_code=404, detail="target version not found") from exc
     adapter_name = str(payload["adapterName"])
     payload["adapterConfig"] = sanitize_value(payload["adapterConfig"])
-    payload["executionClass"] = execution_class_for_adapter(adapter_name)
+    payload["executionClass"] = execution_class_for_adapter(adapter_name, payload["adapterConfig"])
     payload["workerExecutable"] = worker_can_execute(adapter_name)
     return payload
 
@@ -651,6 +652,30 @@ def publish_target_version(
     del target_id
     repository.publish_version("target", version_id)
     return PublishResponse(versionId=version_id)
+
+
+@router.post("/projects/{project_id}/electric-knowledge")
+async def electric_knowledge(
+    kb: Annotated[str | None, Body(max_length=36)] = None,
+    query: Annotated[str | None, Body(max_length=2000)] = None,
+    save: Annotated[bool, Body()] = False,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    from evalhub.services.electric import connect
+
+    return sanitize_value(await connect(service, kb, query, save))
+
+
+@router.post("/projects/{project_id}/target-versions/{version_id}/retrieval-preview")
+async def retrieval_preview(
+    version_id: str,
+    query: Annotated[str, Body(embed=True, min_length=1, max_length=2000)],
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(await service.preview_kb(version_id, query))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/targets/{target_id}/versions/{version_id}/connection-tests")
@@ -1112,6 +1137,7 @@ def list_trace_records(
     query: str | None = Query(default=None, alias="q", max_length=200),
     group_by: str | None = Query(default=None, alias="groupBy", pattern="^run$"),
     hide_legacy: bool = Query(default=False, alias="hideLegacy"),
+    lane: str | None = Query(default=None, pattern="^(RAG|AGENT|LLM|OTHER)$"),
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return service.list_trace_records(
@@ -1120,6 +1146,7 @@ def list_trace_records(
         query=query,
         group_by=group_by,
         hide_legacy=hide_legacy,
+        lane=lane,
     )
 
 
@@ -1259,6 +1286,20 @@ def get_report(
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return sanitize_value(_not_found(service.run_report, run_id, "summary"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/diagnosis")
+def get_diagnosis(
+    run_id: str,
+    baseline_run_id: str | None = Query(default=None, alias="baselineRunId"),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(
+            service.run_diagnosis(run_id, baseline_run_id=baseline_run_id)
+        )
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/agent-stability")

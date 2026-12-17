@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Button, Drawer, Segmented, Select, Table, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { QueryState } from "../components/States";
 import { text } from "../lib/display";
@@ -25,6 +26,7 @@ const FINISHED = new Set(["COMPLETED", "COMPLETED_WITH_ERRORS", "INCOMPLETE", "F
 
 export function TracePage() {
   const { session } = useSession();
+  const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
   const platform = projectPlatform(session?.category);
@@ -45,7 +47,12 @@ export function TracePage() {
   }, [runId, runs]);
   const runLabel = (id: string) => {
     const row = runs.find((item) => text(item.id) === id);
-    return row ? [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") || id : id;
+    return row
+      ? text(row.displayName) ||
+          text(row.canonicalName) ||
+          [text(row.pipelineCode), text(row.name)].filter(Boolean).join(" · ") ||
+          id
+      : id;
   };
 
   const analysis = useQuery({
@@ -83,9 +90,10 @@ export function TracePage() {
     <div className="trace-analysis">
       <div className="page-heading">
         <div>
-          <h1>Trace 分析</h1>
+          <h1>Trace 整批分析</h1>
           <p>整批用例的阶段耗时和问题，读自已保存的执行，不会重新调用被测系统。点阶段筛选用例，点用例看完整轨迹。</p>
         </div>
+        <Button onClick={() => navigate("/trace-records")}>返回记录</Button>
       </div>
 
       <div className="ta-toolbar">

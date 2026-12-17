@@ -239,6 +239,12 @@ def run_quality_gate(
 
     if level in {"task", "phase", "release"}:
         started = time.monotonic()
+        if include_tests:
+            for script in ("typecheck", "lint", "test", "build"):
+                checks.append(_command_check(
+                    f"frontend_{script}", ["npm", "--prefix", "frontend", "run", script], root=root
+                ))
+        started = time.monotonic()
         handoff = evaluate_handoff(root)
         checks.append(
             _result(

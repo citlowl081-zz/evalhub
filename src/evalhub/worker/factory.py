@@ -9,6 +9,7 @@ from evalhub.adapters.http import (
     EndpointPolicy,
     effective_allowed_hosts,
 )
+from evalhub.adapters.offline import RETRIEVAL_REPLAY, retrieval_replay
 from evalhub.config import Settings, settings
 from evalhub.demos.advanced_rag import (
     AdvancedRagConfig,
@@ -49,6 +50,7 @@ from evalhub.evaluators.common import ExactMatchEvaluator, JSONSchemaEvaluator
 from evalhub.evaluators.deepeval_adapter import DeepEvalEvaluatorAdapter
 from evalhub.evaluators.judge_backed import RubricJudgeEvaluator
 from evalhub.evaluators.rag import (
+    KB_TOP_K,
     CitationAccuracyEvaluator,
     MRREvaluator,
     NDCGAtKEvaluator,
@@ -82,7 +84,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "precision_at_k",
@@ -91,7 +93,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.2},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.2},
         ),
         (
             "mrr",
@@ -100,7 +102,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "ndcg_at_k",
@@ -109,7 +111,7 @@ def builtin_evaluators(project_id: str) -> list[EvaluatorVersion]:
                 "execution.retrieval.items",
                 "case.evaluationContext.expected.evidence",
             },
-            {"top_k": 3, "level": "chunk", "threshold": 0.5},
+            {"top_k": KB_TOP_K, "level": "chunk", "threshold": 0.5},
         ),
         (
             "citation_accuracy",
@@ -551,7 +553,10 @@ def create_worker_runner(
         app_settings,
     )
     environment_factory = None
-    if target_version.adapter_name == "deterministic-bm25-rag":
+    if target_version.adapter_name == RETRIEVAL_REPLAY:
+        adapter = retrieval_replay(target_version.adapter_config)
+        evaluator_instances = []
+    elif target_version.adapter_name == "deterministic-bm25-rag":
         adapter = create_rag_target_adapter()
         evaluator_instances = rag_evaluator_instances()
     elif target_version.adapter_name == "scripted-agent":
@@ -769,15 +774,19 @@ def _create_ragas_runtime(
         embedding_provider = repository.get_model_provider_version(embedding_id)
         if embedding_provider.purpose != ModelProviderPurpose.EMBEDDING:
             raise ValueError("embedding provider purpose must be EMBEDDING")
-    return build_ragas_runtime(
-        judge_provider=platform_judge,
-        judge_model=judge_config.model,
-        judge_timeout_seconds=judge_provider.timeout_seconds,
-        embedding_provider=embedding_provider,
-        secret_resolver=secret_resolver,
-        global_allowed_hosts=app_settings.allowed_model_hosts,
-        allow_private_networks=app_settings.allow_private_targets,
-    )
+    try:
+        return build_ragas_runtime(
+            judge_provider=platform_judge,
+            judge_model=judge_config.model,
+            judge_timeout_seconds=judge_provider.timeout_seconds,
+            embedding_provider=embedding_provider,
+            secret_resolver=secret_resolver,
+            global_allowed_hosts=app_settings.allowed_model_hosts,
+            allow_private_networks=app_settings.allow_private_targets,
+        )
+    except ImportError:
+        # Only Ragas evaluators should report an unavailable optional runtime.
+        return None
 
 
 def _create_judge_provider(

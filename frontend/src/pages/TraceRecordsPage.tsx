@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Input, Segmented, Switch, Table } from "antd";
+import { Button, Input, Segmented, Switch, Table, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -9,11 +9,44 @@ import { QueryState } from "../components/States";
 import { errorPresentation, numberOrNull, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import { useFitPageSize } from "../lib/pageSize";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { TracePage } from "./TracePage";
 import { TraceRecordView } from "../traces/TraceRecordView";
 import { OBSERVATION_LABEL, formatDuration, observationKind } from "../traces/observations";
-import { projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
+
+export const TRACE_RUN_COLUMNS = {
+  code: 100,
+  time: 160,
+  runName: 360,
+  session: 96,
+  observations: 250,
+  latency: 90,
+  status: 90,
+  actions: 100,
+} as const;
+
+export const TRACE_RUN_TABLE_SCROLL_X = Object.values(TRACE_RUN_COLUMNS).reduce(
+  (sum, width) => sum + width,
+  0,
+);
+
+const TRACE_FLAT_COLUMNS = {
+  code: 100,
+  time: 160,
+  name: 180,
+  input: 170,
+  output: 170,
+  observations: 230,
+  latency: 90,
+  status: 80,
+  actions: 100,
+} as const;
+
+const TRACE_FLAT_TABLE_SCROLL_X = Object.values(TRACE_FLAT_COLUMNS).reduce(
+  (sum, width) => sum + width,
+  0,
+);
 
 export function TraceRecordsPage() {
   return (
@@ -59,6 +92,7 @@ function TraceRecordList() {
   const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
+  const platform = projectPlatform(session?.category);
   const [page, setPage] = useState(1);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -66,7 +100,7 @@ function TraceRecordList() {
   const [hideLegacy, setHideLegacy] = useState(true);
   const pageSize = useFitPageSize(400);
   const records = useQuery({
-    queryKey: ["trace-records", projectId, page, pageSize, query, grouped, hideLegacy],
+    queryKey: ["trace-records", projectId, platform, page, pageSize, query, grouped, hideLegacy],
     queryFn: ({ signal }) =>
       api.listTraceRecords(
         token,
@@ -77,6 +111,7 @@ function TraceRecordList() {
           q: query || undefined,
           groupBy: grouped ? "run" : undefined,
           hideLegacy: hideLegacy || undefined,
+          lane: platform ?? undefined,
         },
         signal,
       ),
@@ -117,7 +152,15 @@ function TraceRecordList() {
       <div className="page-heading lf-heading">
         <div>
           <h1>Trace 记录</h1>
-          <p>这里列出当前项目已经保存的执行轨迹。输入、输出、耗时和观测都来自后端，未采集的 Token 不会显示成 0。</p>
+          <p>
+            {platform
+              ? `这里只列出当前项目已保存的${platformLabel(platform)}执行轨迹。`
+              : "这里列出当前项目已经保存的执行轨迹。"}
+            输入、输出、耗时和观测都来自后端，未采集的 Token 不会显示成 0。
+          </p>
+          <Button style={{ marginTop: 10 }} onClick={() => navigate("/trace-records/analysis")}>
+            整批分析
+          </Button>
         </div>
         <Input.Search
           allowClear
@@ -172,6 +215,8 @@ function TraceRecordList() {
           <Table
             className="lf-table trace-run-table"
             rowKey={(row) => text(row.runId)}
+            tableLayout="fixed"
+            scroll={{ x: TRACE_RUN_TABLE_SCROLL_X }}
             dataSource={records.data?.data ?? []}
             pagination={pagination}
             onRow={(row) => ({ onClick: () => openGroup(row) })}
@@ -181,6 +226,8 @@ function TraceRecordList() {
           <Table
             className="lf-table"
             rowKey={(row) => text(row.id)}
+            tableLayout="fixed"
+            scroll={{ x: TRACE_FLAT_TABLE_SCROLL_X }}
             dataSource={records.data?.data ?? []}
             pagination={pagination}
             onRow={(row) => ({ onClick: () => openTrace(row) })}
@@ -230,8 +277,14 @@ const RUN_STATUS: Record<string, { label: string; tone: string }> = {
   CANCELLED: { label: "已取消", tone: "" },
 };
 
-function timestamp(row: JsonRecord) {
-  return text(row.timestamp).replace("T", " ").replace("+00:00", "Z");
+export function formatTraceTime(value: unknown): string {
+  const raw = text(value);
+  const date = new Date(raw);
+  if (!raw || Number.isNaN(date.getTime())) {
+    return "未记录";
+  }
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function viewColumn(
@@ -240,7 +293,7 @@ function viewColumn(
 ): ColumnsType<JsonRecord>[number] {
   return {
     title: "操作",
-    width: 120,
+    width: TRACE_RUN_COLUMNS.actions,
     render: (_value, row) => {
       const runId = text(row.runId);
       const label = text(row.pipelineCode) || text(row.runName) || text(row.name) || "这条记录";
@@ -264,7 +317,7 @@ function viewColumn(
 
 const codeColumn: ColumnsType<JsonRecord>[number] = {
   title: "流水号",
-  width: 110,
+  width: TRACE_RUN_COLUMNS.code,
   render: (_value, row) => <span className="pipeline-code">{text(row.pipelineCode) || "—"}</span>,
 };
 
@@ -274,19 +327,19 @@ function traceColumns(
 ): ColumnsType<JsonRecord> {
   return [
   codeColumn,
-  { title: "时间", width: 180, render: (_value, row) => timestamp(row) },
-  { title: "名称", dataIndex: "name", ellipsis: true },
-  { title: "输入", ellipsis: true, render: (_value, row) => text(row.inputPreview) || "未采集" },
-  { title: "输出", ellipsis: true, render: (_value, row) => text(row.outputPreview) || "未采集" },
+  { title: "时间", width: TRACE_FLAT_COLUMNS.time, render: (_value, row) => formatTraceTime(row.timestamp) },
+  { title: "名称", dataIndex: "name", width: TRACE_FLAT_COLUMNS.name, ellipsis: true },
+  { title: "输入", width: TRACE_FLAT_COLUMNS.input, ellipsis: true, render: (_value, row) => text(row.inputPreview) || "未采集" },
+  { title: "输出", width: TRACE_FLAT_COLUMNS.output, ellipsis: true, render: (_value, row) => text(row.outputPreview) || "未采集" },
   {
     title: "观测",
-    width: 260,
+    width: TRACE_FLAT_COLUMNS.observations,
     render: (_value, row) => <ObservationCounts counts={row.observationCounts} total={row.observationCount} />,
   },
-  { title: "延迟", width: 100, render: (_value, row) => formatDuration(numberOrNull(row.latencyMs)) },
+  { title: "延迟", width: TRACE_FLAT_COLUMNS.latency, render: (_value, row) => formatDuration(numberOrNull(row.latencyMs)) },
   {
     title: "状态",
-    width: 90,
+    width: TRACE_FLAT_COLUMNS.status,
     render: (_value, row) => (
       <span className={text(row.status) === "ERROR" ? "trace-status bad" : "trace-status"}>
         {text(row.status) === "ERROR" ? "失败" : text(row.status) === "CANCELLED" ? "已取消" : "完成"}
@@ -303,21 +356,27 @@ function runColumns(
 ): ColumnsType<JsonRecord> {
   return [
   codeColumn,
-  { title: "最近时间", width: 180, render: (_value, row) => timestamp(row) },
+  { title: "最近时间", width: TRACE_RUN_COLUMNS.time, render: (_value, row) => formatTraceTime(row.timestamp) },
   {
     title: "评测运行",
-    ellipsis: true,
-    render: (_value, row) => (
-      <span className="trace-run-name">
-        <strong>{text(row.runName) || "未命名运行"}</strong>
-        <code>{text(row.runId).slice(0, 8)}</code>
-        {row.legacy ? <span className="level-tag">旧版</span> : null}
-      </span>
-    ),
+    width: TRACE_RUN_COLUMNS.runName,
+    render: (_value, row) => {
+      const title =
+        text(row.canonicalName) || text(row.displayName) || text(row.runName) || "未命名运行";
+      return (
+        <span className="trace-run-name">
+          <Tooltip title={title}>
+            <strong className="run-table-ellipsis">{title}</strong>
+          </Tooltip>
+          <code>{text(row.runId).slice(0, 8)}</code>
+          {row.legacy ? <span className="level-tag">旧版</span> : null}
+        </span>
+      );
+    },
   },
   {
     title: "会话",
-    width: 110,
+    width: TRACE_RUN_COLUMNS.session,
     render: (_value, row) => (
       <span>
         {text(row.traceCount)} 条
@@ -325,11 +384,11 @@ function runColumns(
       </span>
     ),
   },
-  { title: "观测合计", width: 280, render: (_value, row) => <ObservationCounts counts={row.observationCounts} total="" /> },
-  { title: "平均延迟", width: 100, render: (_value, row) => formatDuration(numberOrNull(row.avgLatencyMs)) },
+  { title: "观测合计", width: TRACE_RUN_COLUMNS.observations, render: (_value, row) => <ObservationCounts counts={row.observationCounts} total="" /> },
+  { title: "平均延迟", width: TRACE_RUN_COLUMNS.latency, render: (_value, row) => formatDuration(numberOrNull(row.avgLatencyMs)) },
   {
     title: "运行状态",
-    width: 110,
+    width: TRACE_RUN_COLUMNS.status,
     render: (_value, row) => {
       const status = RUN_STATUS[text(row.runStatus)];
       return status ? <span className={`trace-status ${status.tone}`}>{status.label}</span> : <span className="muted">未知</span>;

@@ -124,7 +124,7 @@ class DeepEvalEvaluatorAdapter:
                 bridge.usage.model_copy(
                     update={
                         "latency_ms": max(
-                            bridge.usage.latency_ms,
+                            bridge.usage.latency_ms or 0,
                             int((time.monotonic() - started) * 1000),
                         )
                     }
@@ -351,7 +351,9 @@ def _build_llm_test_case(
         },
         input_token_count=execution.usage.input_tokens,
         output_token_count=execution.usage.output_tokens,
-        completion_time=max(0.0, execution.usage.latency_ms / 1000),
+        completion_time=(
+            execution.usage.latency_ms / 1000 if execution.usage.latency_ms is not None else None
+        ),
     )
     if trace is not None:
         test_case._trace_dict = trace
@@ -530,16 +532,7 @@ class DeepEvalJudgeBridge:
             ),
             EvaluationRuntime(timeout_seconds=60),
         )
-        self.usage = Usage(
-            input_tokens=self.usage.input_tokens + response.usage.input_tokens,
-            output_tokens=self.usage.output_tokens + response.usage.output_tokens,
-            cost=(
-                (self.usage.cost or 0.0) + (response.usage.cost or 0.0)
-                if self.usage.cost is not None or response.usage.cost is not None
-                else None
-            ),
-            latency_ms=self.usage.latency_ms + response.usage.latency_ms,
-        )
+        self.usage = Usage.combine((self.usage, response.usage))
         return response
 
 

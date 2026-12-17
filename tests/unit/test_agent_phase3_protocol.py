@@ -140,6 +140,10 @@ def test_execution_hash_remains_compatible_with_phase2_payload() -> None:
     restored = ExecutionResult.model_validate(legacy_payload)
 
     assert restored.content_sha256 == legacy_payload["contentSha256"]
+    assert restored.usage.input_tokens is None
+    assert restored.usage.output_tokens is None
+    assert restored.usage.latency_ms is None
+    assert ExecutionResult.model_validate_json(restored.model_dump_json()) == restored
     assert restored.agent_steps == []
     assert restored.llm_calls == []
     assert restored.finish_reason is None

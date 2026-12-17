@@ -1,4 +1,4 @@
-import { Button, Checkbox, Form, Input, Modal, Radio, Upload } from "antd";
+import { Button, Checkbox, Form, Input, Modal, Radio, Select, Upload } from "antd";
 import { useRef, useState } from "react";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
@@ -7,9 +7,11 @@ import {
   DATASET_LANES,
   PARSEABLE_FORMATS,
   acceptAttribute,
-  datasetLane,
+  datasetTaskLane,
   fileDecision,
   folderShape,
+  normalizedSourceKind,
+  sourceKindOptions,
   type DatasetLane,
   type DatasetListItem,
 } from "./catalog";
@@ -42,7 +44,8 @@ export function DatasetSetupModal({
 
   async function submit(values: {
     name: string;
-    category?: DatasetLane;
+    taskType?: DatasetLane;
+    sourceKind?: string;
     description?: string;
     publish?: boolean;
   }) {
@@ -68,11 +71,12 @@ export function DatasetSetupModal({
       toast("文件超过 10MB", "bad");
       return;
     }
-    const category = lane ?? values.category;
-    if (!category) {
-      toast("请选择类别", "bad");
+    const taskType = lane ?? values.taskType;
+    if (!taskType) {
+      toast("请选择任务类型", "bad");
       return;
     }
+    const sourceKind = normalizedSourceKind(values.sourceKind);
     setBusy(true);
     let datasetId = item?.id ?? "";
     let createdNow = false;
@@ -80,7 +84,7 @@ export function DatasetSetupModal({
       if (mode === "create") {
         const created = await api.createDataset(token, projectId, {
           name: values.name.trim(),
-          kind: category,
+          kind: sourceKind,
           description: values.description?.trim() || null,
         });
         datasetId = text(created.id);
@@ -88,7 +92,7 @@ export function DatasetSetupModal({
       } else if (item) {
         await api.updateDataset(token, projectId, item.id, {
           name: values.name.trim(),
-          kind: category,
+          kind: sourceKind,
           description: values.description?.trim() || "",
         });
       }
@@ -103,7 +107,7 @@ export function DatasetSetupModal({
         } else if (files[0]) {
           form.set("file", files[0]);
         }
-        form.set("caseType", category);
+        form.set("caseType", taskType);
         form.set("publish", String(Boolean(values.publish)));
         const imported = await api.importDataset(token, projectId, datasetId, form);
         versionId = text(imported.id);
@@ -137,14 +141,15 @@ export function DatasetSetupModal({
     >
       <p className="muted">
         {lane
-          ? "文件格式选一个。单个文件必须是所选格式。文件夹会按里面的 JSON、JSONL、CSV 或 case.json 识别数据类型。"
-          : "类别和文件格式都选一个。单个文件必须是所选格式。文件夹会按里面的 JSON、JSONL、CSV 或 case.json 识别数据类型。"}
+          ? "任务类型由当前项目决定，来源类型单独记录。单个文件必须符合所选格式。"
+          : "任务类型看导入样本的 caseType，来源类型单独记录。单个文件必须符合所选格式。"}
       </p>
       <Form
         layout="vertical"
         initialValues={{
           name: item?.name ?? "",
-          category: lane ?? datasetLane(item?.kind ?? "") ?? "LLM",
+          taskType: lane ?? datasetTaskLane(item ?? { kind: "" }) ?? "LLM",
+          sourceKind: normalizedSourceKind(item?.kind),
           description: item?.description ?? "",
           publish: false,
         }}
@@ -154,7 +159,7 @@ export function DatasetSetupModal({
           <Input placeholder="例如 报关问答" />
         </Form.Item>
         {lane ? null : (
-          <Form.Item name="category" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
+          <Form.Item name="taskType" label="任务类型" rules={[{ required: true, message: "请选择任务类型" }]}>
             <Radio.Group>
               {DATASET_LANES.map((item) => (
                 <Radio key={item.kind} value={item.kind}>
@@ -164,6 +169,14 @@ export function DatasetSetupModal({
             </Radio.Group>
           </Form.Item>
         )}
+        <Form.Item
+          name="sourceKind"
+          label="来源类型"
+          rules={[{ required: true, message: "请选择来源类型" }]}
+          extra="黄金集、候选集、自定义和演示集只表示数据来源，不决定任务类型。"
+        >
+          <Select options={sourceKindOptions(item?.kind)} />
+        </Form.Item>
         <Form.Item name="description" label="说明">
           <Input.TextArea rows={2} placeholder="这批数据用来做什么" />
         </Form.Item>

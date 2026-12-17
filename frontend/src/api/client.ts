@@ -240,6 +240,10 @@ export const api = {
       token,
       signal,
     }),
+  electricKnowledge: (token:string,projectId:string,body:JsonRecord) =>
+    apiRequest<JsonRecord>('POST',projectPath(projectId,'/electric-knowledge'),{token,body}),
+  previewKnowledge: (token:string,projectId:string,version:string,query:string) =>
+    apiRequest<JsonRecord>('POST',projectPath(projectId,`/target-versions/${version}/retrieval-preview`),{token,body:{query}}),
   testTarget: (token: string, projectId: string, targetId: string, versionId: string) =>
     apiRequest<JsonRecord>(
       "POST",
@@ -428,6 +432,18 @@ export const api = {
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/trace-analysis`), { token, signal }),
   agentReport: (token: string, projectId: string, runId: string, signal?: AbortSignal) =>
     apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/agent-report`), { token, signal }),
+  runDiagnosis: (
+    token: string,
+    projectId: string,
+    runId: string,
+    baselineRunId?: string,
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<JsonRecord>("GET", projectPath(projectId, `/runs/${runId}/diagnosis`), {
+      token,
+      signal,
+      query: baselineRunId ? { baselineRunId } : undefined,
+    }),
   analyzeRun: (token: string, projectId: string, runId: string) =>
     apiRequest<JsonRecord>("POST", projectPath(projectId, `/runs/${runId}/analysis`), {
       token,

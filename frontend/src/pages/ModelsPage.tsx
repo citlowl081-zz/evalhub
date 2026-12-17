@@ -1,27 +1,28 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tag } from "antd";
+import { Alert, Button, Checkbox, Descriptions, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
 import { SafeJson } from "../components/States";
-import { errorPresentation, text } from "../lib/display";
+import { asRecord, errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
 import {
   SCORING_LANES,
   laneOf,
-  lanesForPlatform,
   latestProviderVersions,
+  scoringLanesForPlatform,
   secretEnvLabel,
   type ScoringLane,
 } from "../models/scoringLanes";
-import { projectPlatform } from "../projects/platform";
 import {
   VENDOR_PRESETS,
   modelsFor,
   providerVersionRequest,
   toSecretRef,
   vendorById,
+  withChatTemplateThinking,
   type VendorId,
 } from "../models/vendors";
+import { platformLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
 type ScoringRow = {
@@ -39,6 +40,8 @@ type ScoringRow = {
   maxTokens: number | null;
   temperature: number | null;
   maxConcurrency: number;
+  capabilities: string[];
+  extraParams: Record<string, unknown>;
 };
 
 function vendorForUrl(url: string): VendorId {
@@ -58,15 +61,17 @@ export function ModelsPage() {
   const queryClient = useQueryClient();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const lanes = lanesForPlatform(projectPlatform(session?.category));
+  const platform = projectPlatform(session?.category);
+  const lanes = scoringLanesForPlatform(platform);
   const [form] = Form.useForm();
   const [vendorId, setVendorId] = useState<VendorId>("custom");
-  const [lane, setLane] = useState<ScoringLane>("AGENT");
+  const [lane, setLane] = useState<ScoringLane>(platform ?? "AGENT");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [viewing, setViewing] = useState<ScoringRow | null>(null);
   const [detail, setDetail] = useState<unknown>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingName, setTestingName] = useState("");
   const vendor = vendorById(vendorId);
   const models = useMemo(() => modelsFor(vendor, "JUDGE"), [vendor]);
 
@@ -79,6 +84,12 @@ export function ModelsPage() {
     const judges = (providers.data ?? []).filter((item) => text(item.purpose) === "JUDGE");
     return latestProviderVersions(judges).map((item) => toRow(item));
   }, [providers.data]);
+
+  useEffect(() => {
+    if (platform) {
+      setLane(platform);
+    }
+  }, [platform]);
 
   useEffect(() => {
     if (!adding) {
@@ -98,7 +109,12 @@ export function ModelsPage() {
     setLane(nextLane);
     setVendorId("custom");
     form.resetFields();
-    form.setFieldsValue({ timeoutSeconds: 120, temperature: 0, maxTokens: 2048 });
+    form.setFieldsValue({
+      timeoutSeconds: 120,
+      temperature: 0,
+      maxTokens: 2048,
+      disableThinking: false,
+    });
     setAdding(true);
   }
 
@@ -116,6 +132,8 @@ export function ModelsPage() {
       timeoutSeconds: row.timeoutSeconds,
       maxTokens: row.maxTokens,
       temperature: row.temperature,
+      disableThinking:
+        asRecord(row.extraParams.chat_template_kwargs)?.enable_thinking === false,
     });
     setAdding(true);
   }
@@ -129,7 +147,11 @@ export function ModelsPage() {
       <div className="page-heading">
         <div>
           <h1>模型配置</h1>
-          <p>只配置当前项目这一类的打分模型。正在使用的模型带标签。提示词在「提示词管理」里，也只显示这一类。</p>
+          <p>
+            {platform
+              ? `当前项目只配置${platformLabel(platform)}打分模型。正在使用的模型带标签，提示词在「提示词管理」里按项目单独管理。`
+              : "只配置打分模型，按知识库、通用 LLM 和 Agent 分开。正在使用的模型带标签。提示词在「提示词管理」里按项目单独管理。运行时自动调用正在使用的模型和该项目对应的提示词。"}
+          </p>
         </div>
       </div>
       {providers.isError ? <Alert type="error" showIcon message={errorPresentation(providers.error).detail} /> : null}
@@ -151,6 +173,7 @@ export function ModelsPage() {
               <Table
                 size="small"
                 pagination={false}
+                scroll={{ x: 760 }}
                 rowKey="key"
                 dataSource={laneRows}
                 locale={{ emptyText: `还没有${item.label}` }}
@@ -198,6 +221,7 @@ export function ModelsPage() {
                           loading={testingId === row.versionId}
                           onClick={async () => {
                             setTestingId(row.versionId);
+                            setTestingName(row.name);
                             try {
                               setDetail(await api.testModelProvider(token, projectId, row.versionId));
                             } catch (caught) {
@@ -256,6 +280,7 @@ export function ModelsPage() {
             timeoutSeconds: number;
             maxTokens?: number | null;
             temperature?: number | null;
+            disableThinking?: boolean;
           }) => {
             const secret = toSecretRef(values.secretEnv);
             if ("error" in secret) {
@@ -268,9 +293,13 @@ export function ModelsPage() {
               toast("接口地址需要以 http:// 或 https:// 开头", "bad");
               return;
             }
-            const nextLane = lanes.length === 1 ? lanes[0].value : (values.caseType ?? lane);
+            const nextLane = platform ?? values.caseType ?? lane;
             try {
               const current = rows.find((item) => item.providerId === editingId);
+              const extraParams = withChatTemplateThinking(
+                current?.extraParams ?? {},
+                Boolean(values.disableThinking),
+              );
               const providerId = editingId
                 ? editingId
                 : text(
@@ -295,7 +324,8 @@ export function ModelsPage() {
                 secretEnvLabel(current.secretRef) !== values.secretEnv.trim() ||
                 current.timeoutSeconds !== values.timeoutSeconds ||
                 current.maxTokens !== (values.maxTokens ?? null) ||
-                current.temperature !== (values.temperature ?? null);
+                current.temperature !== (values.temperature ?? null) ||
+                JSON.stringify(current.extraParams) !== JSON.stringify(extraParams);
               if (!editingId || connectionChanged) {
                 await api.createModelProviderVersion(
                   token,
@@ -309,6 +339,9 @@ export function ModelsPage() {
                     timeoutSeconds: values.timeoutSeconds,
                     temperature: values.temperature ?? null,
                     maxTokens: values.maxTokens ?? null,
+                    maxConcurrency: current?.maxConcurrency,
+                    capabilities: current?.capabilities,
+                    extraParams,
                   }),
                 );
               }
@@ -327,7 +360,10 @@ export function ModelsPage() {
             </Form.Item>
             {editingId && lanes.length > 1 ? (
               <Form.Item name="caseType" label="类别" rules={[{ required: true, message: "请选择类别" }]}>
-                <Select options={lanes.map((item) => ({ value: item.value, label: item.label }))} />
+                <Select
+                  disabled={Boolean(platform)}
+                  options={lanes.map((item) => ({ value: item.value, label: item.label }))}
+                />
               </Form.Item>
             ) : null}
             <Form.Item label="厂商">
@@ -373,6 +409,13 @@ export function ModelsPage() {
             <Form.Item name="timeoutSeconds" label="超时（秒）">
               <InputNumber min={1} max={600} style={{ width: "100%" }} />
             </Form.Item>
+            <Form.Item
+              name="disableThinking"
+              valuePropName="checked"
+              extra="Qwen3 等思考模型需要关闭思考模式后再返回评分 JSON。"
+            >
+              <Checkbox>关闭思考模式</Checkbox>
+            </Form.Item>
           </div>
           <Button type="primary" htmlType="submit">
             保存配置
@@ -395,14 +438,26 @@ export function ModelsPage() {
             <Descriptions.Item label="温度">{viewing.temperature ?? "未设置"}</Descriptions.Item>
             <Descriptions.Item label="最大输出">{viewing.maxTokens ?? "未设置"}</Descriptions.Item>
             <Descriptions.Item label="并发">{viewing.maxConcurrency}</Descriptions.Item>
+            <Descriptions.Item label="扩展参数">
+              {Object.keys(viewing.extraParams).length
+                ? JSON.stringify(viewing.extraParams)
+                : "无"}
+            </Descriptions.Item>
           </Descriptions>
         ) : null}
       </Drawer>
-      {detail ? (
+      <Modal
+        title="连接测试结果"
+        open={detail !== null}
+        footer={null}
+        destroyOnClose
+        onCancel={() => setDetail(null)}
+      >
+        <p className="muted">{testingName ? `打分模型：${testingName}` : "打分模型连接测试"}</p>
         <div className="model-test-result">
           <SafeJson value={detail} />
         </div>
-      ) : null}
+      </Modal>
     </div>
   );
 }
@@ -423,5 +478,9 @@ function toRow(item: JsonRecord): ScoringRow {
     maxTokens: asNumber(item.maxTokens),
     temperature: asNumber(item.temperature),
     maxConcurrency: asNumber(item.maxConcurrency) ?? 1,
+    capabilities: Array.isArray(item.capabilities)
+      ? item.capabilities.map(text).filter(Boolean)
+      : ["CHAT", "STRUCTURED_OUTPUT"],
+    extraParams: asRecord(item.extraParams) ?? {},
   };
 }

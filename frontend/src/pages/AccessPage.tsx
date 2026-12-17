@@ -16,7 +16,7 @@ export function AccessPage() {
       <section className="gate-card">
         <div className="brand-mark">E</div>
         <h1>EvalHub</h1>
-        <p>使用用户名和密码进入。登录后直接打开默认项目，右上角可以切换。</p>
+        <p>使用用户名和密码进入。登录后会打开最近项目；没有记录时先选择项目，右上角可以切换。</p>
         <Form
           layout="vertical"
           onFinish={async (values: { username: string; password: string }) => {

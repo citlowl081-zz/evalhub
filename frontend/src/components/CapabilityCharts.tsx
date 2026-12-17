@@ -29,7 +29,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 const LANE_LABEL: Record<string, string> = {
   AGENT: "Agent",
-  RAG: "RAG",
+  RAG: "知识库",
   LLM: "通用 LLM",
   OTHER: "未分类",
 };

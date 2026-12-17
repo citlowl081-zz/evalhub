@@ -4,8 +4,11 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from evalhub.application.agent_observability import sanitize_value
-from evalhub.domain.models import ExecutionResult, LLMCallRecord, Span, ToolCallRecord, Trace, Usage
+from evalhub.application.agent_observability import (
+    execution_input_payload,
+    sanitize_value,
+)
+from evalhub.domain.models import ExecutionResult, LLMCallRecord, Span, ToolCallRecord, Trace
 
 _PREVIEW_LIMIT = 160
 
@@ -97,8 +100,22 @@ def trace_record_detail(
     ]
     return {
         **summary,
-        "input": _input_payload(execution),
+        "input": execution_input_payload(execution),
         "output": sanitize_value(execution.output) if execution.output is not None else None,
+        "messages": [
+            sanitize_value(message.model_dump(mode="json"))
+            for message in execution.messages
+        ],
+        "retrieval": (
+            sanitize_value(execution.retrieval.model_dump(mode="json"))
+            if execution.retrieval is not None
+            else None
+        ),
+        "error": (
+            sanitize_value(execution.error.model_dump(mode="json"))
+            if execution.error is not None
+            else None
+        ),
         "finalState": (
             sanitize_value(execution.environment_snapshot.state)
             if execution.environment_snapshot is not None
@@ -143,7 +160,7 @@ def _trace_name(trace: Trace, case_key: str) -> str:
 def _latency_ms(execution: ExecutionResult) -> int | None:
     if execution.execution_duration_ms is not None:
         return execution.execution_duration_ms
-    if execution.usage.latency_ms > 0:
+    if execution.usage.latency_ms is not None:
         return execution.usage.latency_ms
     spans = execution.trace.spans if execution.trace is not None else []
     ended = [span.ended_at for span in spans if span.ended_at is not None]
@@ -155,26 +172,12 @@ def _latency_ms(execution: ExecutionResult) -> int | None:
 
 
 def _token_fields(execution: ExecutionResult) -> dict[str, int | float | None]:
-    usage = execution.usage
-    if _usage_present(usage):
-        return {
-            "inputTokens": usage.input_tokens,
-            "outputTokens": usage.output_tokens,
-            "cost": usage.cost,
-        }
-    calls = execution.llm_calls
-    if calls and any(_usage_present(call.usage) for call in calls):
-        costs = [call.usage.cost for call in calls if call.usage.cost is not None]
-        return {
-            "inputTokens": sum(call.usage.input_tokens for call in calls),
-            "outputTokens": sum(call.usage.output_tokens for call in calls),
-            "cost": sum(costs) if costs else None,
-        }
-    return {"inputTokens": None, "outputTokens": None, "cost": None}
-
-
-def _usage_present(usage: Usage) -> bool:
-    return usage.input_tokens > 0 or usage.output_tokens > 0 or usage.cost is not None
+    usage = execution.observed_usage
+    return {
+        "inputTokens": usage.input_tokens,
+        "outputTokens": usage.output_tokens,
+        "cost": usage.cost,
+    }
 
 
 def _input_text(execution: ExecutionResult) -> str | None:
@@ -197,16 +200,6 @@ def _output_text(execution: ExecutionResult) -> str | None:
                 return value
     rendered = json.dumps(sanitize_value(output), ensure_ascii=False, sort_keys=True)
     return rendered
-
-
-def _input_payload(execution: ExecutionResult) -> dict[str, Any] | str | None:
-    if execution.target_input.query:
-        return execution.target_input.query
-    if execution.target_input.messages:
-        return sanitize_value(
-            [message.model_dump(mode="json") for message in execution.target_input.messages]
-        )
-    return None
 
 
 def _preview(value: str | None) -> str | None:

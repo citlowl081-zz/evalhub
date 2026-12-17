@@ -97,13 +97,12 @@ async def test_retrieval_metric_formulas_and_boundaries() -> None:
     )
 
     recall = await RecallAtKEvaluator(top_k=3).evaluate(case, execution, EvaluationRuntime())
-    precision = await PrecisionAtKEvaluator(top_k=3).evaluate(
-        case, execution, EvaluationRuntime()
-    )
+    precision = await PrecisionAtKEvaluator(top_k=3).evaluate(case, execution, EvaluationRuntime())
     mrr = await MRREvaluator(top_k=3).evaluate(case, execution, EvaluationRuntime())
     ndcg = await NDCGAtKEvaluator(top_k=3).evaluate(case, execution, EvaluationRuntime())
 
     assert recall.score.value.numeric == pytest.approx(1.0)
+    assert recall.score.reason and "2" in recall.score.reason
     assert precision.score.value.numeric == pytest.approx(2 / 3)
     assert mrr.score.value.numeric == pytest.approx(1.0)
     assert ndcg.score.value.numeric == pytest.approx(0.9639404333)
@@ -204,13 +203,43 @@ async def test_citation_accuracy_and_refusal_accuracy() -> None:
         },
     )
 
-    citation = await CitationAccuracyEvaluator().evaluate(
-        case, execution, EvaluationRuntime()
-    )
-    refusal = await RefusalAccuracyEvaluator().evaluate(
-        case, execution, EvaluationRuntime()
-    )
+    citation = await CitationAccuracyEvaluator().evaluate(case, execution, EvaluationRuntime())
+    refusal = await RefusalAccuracyEvaluator().evaluate(case, execution, EvaluationRuntime())
 
     assert citation.score.value.numeric == 0.5
     assert citation.status.value == "FAILED"
     assert refusal.score.value.numeric == 1.0
+
+
+def result_item(rank, chunk="chunk-1"):
+    return RetrievalItem(
+        item_id=str(rank), document_id="doc-1", document_version="v1", chunk_id=chunk, rank=rank
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items", [[result_item(5)], [result_item(1, None)]])
+async def test_incomplete_retrieval(items):
+    for metric in (RecallAtKEvaluator, PrecisionAtKEvaluator, MRREvaluator, NDCGAtKEvaluator):
+        out = await metric(top_k=3).evaluate(rag_case(), execution_with(items), EvaluationRuntime())
+        assert out.status.value == "DATA_MISSING"
+
+
+def test_duplicate_rank():
+    with pytest.raises(ValueError, match="rank"):
+        execution_with([result_item(1), result_item(1)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copies", [1, 2])
+async def test_duplicate_evidence(copies):
+    gold = rag_case().evaluation_context.expected.evidence[0]
+    case = rag_case(evidence=[gold] * copies)
+    execution = execution_with([result_item(i) for i in range(1, 4)])
+    for metric, value in [
+        (NDCGAtKEvaluator, 1),
+        (RecallAtKEvaluator, 1),
+        (PrecisionAtKEvaluator, 1 / 3),
+    ]:
+        out = await metric(top_k=3).evaluate(case, execution, EvaluationRuntime())
+        assert out.score.value.numeric == pytest.approx(value)

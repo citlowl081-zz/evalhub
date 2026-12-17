@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { setUnauthorizedHandler } from "./api/client";
 
 const STORAGE_KEY = "evalhub.session.v2";
+export const RECENT_PROJECT_STORAGE_KEY = "evalhub.recent-project.v1";
 
 export type WorkbenchSession = {
   username: string;
@@ -12,10 +13,16 @@ export type WorkbenchSession = {
   category?: string;
 };
 
+export type ProjectSelection = {
+  projectId: string;
+  projectName: string;
+  category: string;
+};
+
 type SessionContextValue = {
   session: WorkbenchSession | null;
   enter: (session: WorkbenchSession) => void;
-  openProject: (project: { projectId: string; projectName: string; category: string }) => void;
+  openProject: (project: ProjectSelection) => void;
   leaveProject: () => void;
   leave: () => void;
 };
@@ -46,6 +53,30 @@ function writeSession(session: WorkbenchSession | null): void {
   sessionStorage.removeItem(STORAGE_KEY);
 }
 
+export function readRecentProject(): ProjectSelection | null {
+  const raw = localStorage.getItem(RECENT_PROJECT_STORAGE_KEY);
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ProjectSelection>;
+    if (!parsed.projectId || !parsed.projectName) {
+      return null;
+    }
+    return {
+      projectId: parsed.projectId,
+      projectName: parsed.projectName,
+      category: parsed.category ?? "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function rememberRecentProject(project: ProjectSelection): void {
+  localStorage.setItem(RECENT_PROJECT_STORAGE_KEY, JSON.stringify(project));
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [session, setSession] = useState<WorkbenchSession | null>(() => readSession());
@@ -63,6 +94,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (!current) {
             return current;
           }
+          rememberRecentProject(project);
           const next = { ...current, ...project };
           writeSession(next);
           queryClient.clear();

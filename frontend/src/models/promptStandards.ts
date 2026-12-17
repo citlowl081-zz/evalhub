@@ -29,7 +29,7 @@ export type PromptAssignment = {
 };
 
 export const PROMPT_SYSTEMS: { value: ScoringLane; label: string }[] = [
-  { value: "RAG", label: "RAG" },
+  { value: "RAG", label: "知识库" },
   { value: "LLM", label: "通用 LLM" },
   { value: "AGENT", label: "Agent" },
 ];
@@ -42,7 +42,8 @@ export function promptAssignments(
   return PROMPT_SYSTEMS.map((system) => {
     const matched = standards
       .filter((item) => laneOf(item.caseType) === system.value)
-      .sort((left, right) => String(left.name ?? "").localeCompare(String(right.name ?? "")));
+      .sort((left, right) => String(left.name ?? "").localeCompare(String(right.name ?? ""), "zh-CN") ||
+        String(left.id ?? "").localeCompare(String(right.id ?? ""), "en"));
     const versions = latestProviderVersions(
       providers.filter(
         (item) => String(item.purpose ?? "JUDGE") === "JUDGE" && laneOf(item.caseType) === system.value,

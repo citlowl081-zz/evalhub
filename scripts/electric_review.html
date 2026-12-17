@@ -1,0 +1,55 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>EvalHub · 电气知识库证据审核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182f43;font:15px/1.6 system-ui;background:#f4f6f8}
+main,header{max-width:1040px;margin:auto;padding:18px}h1{font-size:21px;margin:0}h2{font-size:17px;margin:6px 0}
+header,footer,.fields{display:flex;flex-wrap:wrap;align-items:center;gap:12px}header{justify-content:space-between}
+details,article{background:white;padding:18px;border-bottom:1px solid #dce4eb}summary{cursor:pointer;font-weight:600}
+label{flex:1 1 200px}input,select,button{border:1px solid #a7b9c7;border-radius:5px;background:white;padding:9px;font:inherit;color:inherit;max-width:100%}
+input,select{width:100%}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}
+#send{background:#086653;color:white}footer{position:sticky;bottom:0;background:#edf3f6;padding:12px}
+small{color:#516577;overflow-wrap:anywhere}p{overflow-wrap:anywhere;margin:6px 0}aside{background:#fff4da;color:#814800;padding:8px;margin:8px 0}output{color:#086653;font-weight:bold}section{margin:14px 0}
+</style><header><h1>EvalHub / 电气知识库 · 证据审核</h1><output id="count"></output></header>
+<main><details open><summary>评测范围与发布条件 · 严格来源 Hit@3</summary><div class="fields" id="policy"></div></details>
+<section id="list"></section><footer><button id="draft">保存草稿</button><button id="load">恢复草稿</button><input hidden type="file" id="file" accept=".json"><button id="send" disabled>导出审核单</button><span role="status" id="msg"></span></footer></main>
+<script>
+const {review,evidence}=__PAYLOAD__;
+const el=id=>document.getElementById(id);
+function add(parent,tag,text=''){const x=document.createElement(tag);x.textContent=text;parent.append(x);return x}
+const fields={scope:'业务范围',samplingPlan:'抽样依据',indexVersion:'索引版本',reviewer:'审核人',approvalRef:'审批编号',minimumCases:'最少题数',minimumHitRate:'命中率下限（0 至 1，不含 0）'};
+for(const [key,title] of Object.entries(fields)){
+ const x=add(add(el('policy'),'label',title),'input');x.id=key;x.required=true;
+ if(key.startsWith('minimum')){x.type='number';x.min=key==='minimumCases'?1:0;x.max=key==='minimumCases'?review.cases.length:1;x.step=key==='minimumCases'?1:'any'}
+}
+function origin(name,s){return [name,s.documentId,'版本 '+s.documentVersion,s.chunkId].join(' · ')}
+const controls=review.cases.map((r,i)=>{
+ const a=add(el('list'),'article'),e=evidence[i];add(a,'h2',`${i+1}. ${r.question}`);add(a,'p',e.quote);add(a,'small',origin(e.name,r.source));
+ for(const c of e.copies)add(a,'aside','同文候选 · '+origin(c.name,c.source));
+ const box=add(a,'div');box.className='fields';const cat=add(add(box,'label','业务分类'),'input');
+ const pick=add(add(box,'label','证据判定'),'select');for(const t of ['待审核','仅指定来源有效','存在等价来源或争议','退回改题'])add(pick,'option',t);
+ const note=add(add(box,'label','审核意见（草稿）'),'input');return {cat,pick,note};
+});
+function update(){
+ const done=controls.filter(c=>c.pick.selectedIndex===1&&c.cat.value.trim()).length;
+ el('count').textContent=`已确认 ${done} / ${controls.length}`;
+ el('send').disabled=!done||done!==controls.length||!Object.keys(fields).every(k=>el(k).value.trim()&&el(k).checkValidity())||Number(el('minimumHitRate').value)<=0;
+ el('msg').textContent=el('send').disabled?'审核未完成':'待登记审核指纹';
+}
+document.addEventListener('input',update);document.addEventListener('change',update);update();
+function save(final){
+ update();if(final&&el('send').disabled)return;
+ const values=Object.fromEntries(Object.keys(fields).map(k=>[k,k.startsWith('minimum')?el(k).valueAsNumber:el(k).value.trim()]));
+ const edits=controls.map(c=>({category:c.cat.value.trim(),decision:c.pick.selectedIndex,note:c.note.value}));
+ const data=final?{...review,...values,cases:review.cases.map((r,i)=>({...r,category:edits[i].category,approved:true}))}:{datasetHash:review.datasetHash,values,edits};
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));link.download=final?'review.json':'draft.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+el('draft').onclick=()=>save(false);el('send').onclick=()=>save(true);el('load').onclick=()=>el('file').click();
+el('file').onchange=async()=>{try{
+ const d=JSON.parse(await el('file').files[0].text());
+ if(d.datasetHash!==review.datasetHash||!Array.isArray(d.edits)||d.edits.length!==controls.length||!d.values||!d.edits.every(x=>[0,1,2,3].includes(x.decision)&&typeof x.category==='string'&&typeof x.note==='string'))throw Error();
+ for(const k of Object.keys(fields))el(k).value=d.values[k]??'';
+ controls.forEach((c,i)=>{const x=d.edits[i];c.cat.value=x.category;c.pick.selectedIndex=x.decision;c.note.value=x.note});update();
+ }catch{el('msg').textContent='草稿损坏或题库版本不同'}finally{el('file').value=''}};
+</script></html>

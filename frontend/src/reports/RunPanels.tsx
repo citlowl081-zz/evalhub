@@ -2,10 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, Modal, Table, Tag } from "antd";
 import { useMemo, useState } from "react";
 import { api, type JsonRecord } from "../api/client";
-import { QueryState, SafeJson, SafeText } from "../components/States";
+import { QueryState } from "../components/States";
 import { asRecord, errorPresentation, formatMetric, idempotencyKey, numberOrNull, text } from "../lib/display";
 import { describeMetric } from "../evaluators/catalog";
 import { toast } from "../lib/toast";
+import { PayloadView } from "../traces/PayloadView";
+import { RetrievalView } from "../traces/RetrievalView";
 import { judgeInputs, metricInputs, useRunReport, useRunTrials } from "./LaneReport";
 import { buildMatrix, groupByKind, JUDGE_KEY, reasonText, type Cell } from "./matrix";
 import { STATUS_WORD } from "./ReportFigures";
@@ -156,10 +158,9 @@ function CaseDetail({
   titles: Map<string, string>;
   executionId: string;
 }) {
-  const [showOutput, setShowOutput] = useState(false);
   const execution = useQuery({
     queryKey: ["execution", projectId, executionId],
-    enabled: showOutput && Boolean(executionId),
+    enabled: Boolean(executionId),
     queryFn: ({ signal }) => api.getExecution(token, projectId, executionId, signal),
   });
   const judge = cells.find((cell) => cell.metricKey === JUDGE_KEY);
@@ -209,15 +210,28 @@ function CaseDetail({
         );
       })}
       {executionId ? (
-        <div>
-          <Button size="small" onClick={() => setShowOutput((value) => !value)}>
-            {showOutput ? "收起原始回答" : "查看原始回答"}
-          </Button>
-          {showOutput ? (
-            <QueryState isLoading={execution.isLoading} error={execution.error}>
-              <SafeJson value={{ output: execution.data?.output, error: execution.data?.error }} />
-            </QueryState>
-          ) : null}
+        <div className="case-execution">
+          <QueryState isLoading={execution.isLoading} error={execution.error}>
+            <div className="case-io-grid">
+              <PayloadView title="输入" tone="input" value={execution.data?.targetInput} />
+              <PayloadView title="输出" tone="output" value={execution.data?.output} />
+            </div>
+            {Array.isArray(execution.data?.messages) && execution.data.messages.length > 0 ? (
+              <PayloadView title="消息" tone="meta" value={execution.data.messages} />
+            ) : null}
+            {execution.data?.retrieval ? <RetrievalView retrieval={execution.data.retrieval} /> : null}
+            {execution.data?.toolCallsCollected === true ||
+            (Array.isArray(execution.data?.toolCalls) && execution.data.toolCalls.length > 0) ? (
+              <PayloadView
+                title="工具 / Skill 调用"
+                tone="meta"
+                value={Array.isArray(execution.data?.toolCalls) ? execution.data.toolCalls : []}
+              />
+            ) : null}
+            {execution.data?.error ? (
+              <PayloadView title="执行错误" tone="meta" value={execution.data.error} />
+            ) : null}
+          </QueryState>
         </div>
       ) : (
         <p className="muted">这个用例没有执行结果。</p>
@@ -226,140 +240,7 @@ function CaseDetail({
   );
 }
 
-const CATEGORY: Record<string, string> = {
-  KNOWLEDGE_MISSING: "知识缺失",
-  RETRIEVAL_MISS: "没检索到",
-  RETRIEVAL_RANKING_ERROR: "检索排序错误",
-  CONTEXT_SELECTION_ERROR: "上下文选错",
-  GENERATION_ERROR: "生成错误",
-  UNSUPPORTED_CLAIM: "没有依据的说法",
-  INCORRECT_REFUSAL: "不该拒答",
-  CITATION_ERROR: "引用错误",
-  TARGET_EXECUTION_ERROR: "被测系统执行失败",
-  JUDGE_ERROR: "打分出错",
-  INFRASTRUCTURE_ERROR: "平台基础设施错误",
-  INSUFFICIENT_EVIDENCE: "证据不足",
-  GOAL_NOT_COMPLETED: "目标没完成",
-  TOOL_SELECTION_ERROR: "工具选错",
-  TOOL_ARGUMENT_ERROR: "工具参数错",
-  TOOL_EXECUTION_ERROR: "工具执行失败",
-  TOOL_RESULT_MISINTERPRETATION: "误读工具结果",
-  MISSING_REQUIRED_ACTION: "漏了必要动作",
-  REDUNDANT_ACTION: "多余动作",
-  CONTEXT_INCONSISTENCY: "前后不一致",
-  POLICY_VIOLATION: "违反规则",
-  ENVIRONMENT_STATE_MISMATCH: "终态不对",
-  FALSE_SUCCESS_RESPONSE: "谎报成功",
-  RECOVERY_FAILED: "没能恢复",
-  MAX_STEPS_EXCEEDED: "超过最大步数",
-  TIMEOUT: "超时",
-};
-
-const SEVERITY: Record<string, string> = { INFO: "提示", WARNING: "警告", ERROR: "错误", CRITICAL: "严重" };
-
-export function DiagnosePanel({ projectId, token, runId }: { projectId: string; token: string; runId: string }) {
-  const stability = useQuery({
-    queryKey: ["stability", projectId, runId],
-    queryFn: ({ signal }) => api.stability(token, projectId, runId, signal),
-  });
-  const failures = useQuery({
-    queryKey: ["failures", projectId, runId],
-    queryFn: ({ signal }) => api.failures(token, projectId, runId, signal),
-  });
-  const attributions = useQuery({
-    queryKey: ["attributions", projectId, runId],
-    queryFn: ({ signal }) => api.attributions(token, projectId, runId, signal),
-  });
-  const rows = useMemo(() => {
-    const seen = new Set<string>();
-    return [...(failures.data ?? []), ...(attributions.data ?? [])].filter((row) => {
-      const key = `${text(row.caseKey)}|${text(row.category)}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [failures.data, attributions.data]);
-  const found = rows.filter((row) => text(row.category) !== "INSUFFICIENT_EVIDENCE");
-  const unclear = new Set(
-    rows.filter((row) => text(row.category) === "INSUFFICIENT_EVIDENCE").map((row) => text(row.caseKey)),
-  );
-  const data = stability.data;
-  const breakdown = Object.entries(asRecord(data?.errorBreakdown) ?? {})
-    .map(([key, value]) => `${STATUS_WORD[key] ?? TRIAL_STATUS[key] ?? key} ${text(value)}`)
-    .join("，");
-
-  return (
-    <div className="diagnose">
-      <section className="report-card">
-        <header>
-          <h2>稳定性</h2>
-          <p className="muted">同一个用例跑多次时，看至少一次成功（pass@k）和每次都成功（pass^k）。</p>
-        </header>
-        <QueryState isLoading={stability.isLoading} error={stability.error}>
-          {data?.evidenceSufficient ? (
-            <>
-              <div className="kpi-grid">
-                <div className="kpi-card"><span className="kpi-title">pass@k</span><strong>{formatMetric(data.passAtK)}</strong><span className="kpi-note">k={text(data.k)}</span></div>
-                <div className="kpi-card"><span className="kpi-title">pass^k</span><strong>{formatMetric(data.passHatK)}</strong><span className="kpi-note">有效 {text(data.validTrials)} 次</span></div>
-                <div className="kpi-card"><span className="kpi-title">平均任务完成</span><strong>{formatMetric(data.averageTaskCompletion)}</strong><span className="kpi-note">排除 {text(data.excludedTrials)} 次</span></div>
-              </div>
-              <Table
-                size="small"
-                pagination={false}
-                rowKey={(row) => text(asRecord(row)?.caseKey)}
-                dataSource={Array.isArray(data.cases) ? data.cases : []}
-                columns={[
-                  { title: "用例", render: (_v, row) => text(asRecord(row)?.caseKey) },
-                  { title: "有效/计划", render: (_v, row) => `${text(asRecord(row)?.validTrials)}/${text(asRecord(row)?.totalTrials)}` },
-                  { title: "成功", render: (_v, row) => text(asRecord(row)?.successes) },
-                  { title: "pass@k", render: (_v, row) => formatMetric(asRecord(row)?.passAtK) },
-                  { title: "pass^k", render: (_v, row) => formatMetric(asRecord(row)?.passHatK) },
-                ]}
-              />
-            </>
-          ) : (
-            <p>
-              现在算不了：k={text(data?.k) || "—"}，有效 {text(data?.validTrials) || 0} 次，排除 {text(data?.excludedTrials) || 0} 次
-              {breakdown ? `（${breakdown}）` : ""}。每个用例要有足够的有效试验才会给出 pass@k，不会补成 0。
-            </p>
-          )}
-        </QueryState>
-      </section>
-      <section className="report-card">
-        <header>
-          <h2>失败归因</h2>
-          <p className="muted">按确定性规则找原因，只写有证据的结论。</p>
-        </header>
-        <QueryState isLoading={failures.isLoading || attributions.isLoading} error={failures.error ?? attributions.error}>
-          {found.length === 0 ? (
-            <p>
-              {rows.length === 0
-                ? "没有需要归因的失败。"
-                : `规则没能从现有证据里找出单一原因（${unclear.size} 个用例证据不足）。`}
-            </p>
-          ) : (
-            <>
-              <Table
-                size="small"
-                pagination={false}
-                rowKey={(row) => `${text(row.caseKey)}-${text(row.category)}`}
-                dataSource={found}
-                expandable={{ expandedRowRender: (row) => <SafeJson value={row.evidence} /> }}
-                columns={[
-                  { title: "用例", dataIndex: "caseKey" },
-                  { title: "原因", dataIndex: "category", render: (value) => <Tag color="red">{CATEGORY[text(value)] ?? text(value)}</Tag> },
-                  { title: "严重程度", dataIndex: "severity", render: (value) => SEVERITY[text(value)] ?? (text(value) || "—") },
-                  { title: "说明", dataIndex: "reason", render: (value) => <SafeText value={value} /> },
-                ]}
-              />
-              {unclear.size > 0 ? <p className="muted">另有 {unclear.size} 个用例证据不足，没有下结论。</p> : null}
-            </>
-          )}
-        </QueryState>
-      </section>
-    </div>
-  );
-}
+export { DiagnosePanel } from "./DiagnosisReport";
 
 export function RescoreButton({
   projectId,

@@ -149,7 +149,7 @@ class JudgeConfigRequest(StrictModel):
 
 
 class RunCreateRequest(StrictModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: str | None = Field(default=None, max_length=200)
     experimentName: str | None = None
     experimentAllowedChanges: list[str] | None = None
     datasetVersionId: str | None = None

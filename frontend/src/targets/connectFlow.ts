@@ -8,6 +8,8 @@ export type ConnectDraft = {
   endpoint: string;
   usernameEnv: string;
   passwordEnv: string;
+  kbIds: string;
+  documentVersion: string;
 };
 
 export type TargetRegistration = {
@@ -24,13 +26,47 @@ export type PreparedEndpoint = {
   privateNetwork: boolean;
 };
 
-export function emptyDraft(): ConnectDraft {
+const LEGACY_TARGET_NAMES: Record<string, string> = {
+  "rag-target": "内置示例",
+  "agent-target": "内置示例",
+  "确定性 bm25 rag": "内置 BM25 示例",
+  "advanced-rag-bm25": "内置 BM25 示例",
+  "advanced-rag · bm25": "内置 BM25 示例",
+  "脚本 agent 确定性 demo": "内置示例",
+  "modular rag · 知识库查询": "查询服务",
+  "modular rag · mcp skills": "MCP Skills",
+  "电气知识库 · 质量管理": "质量管理",
+};
+
+export function emptyDraft(kind: SystemKind = "electric"): ConnectDraft {
   return {
-    kind: "electric",
+    kind,
     name: "",
     endpoint: "",
     usernameEnv: "",
     passwordEnv: "",
+    kbIds: "",
+    documentVersion: "1",
+  };
+}
+
+export function draftFromVersion(
+  target: Record<string, unknown>,
+  version: Record<string, unknown>,
+): ConnectDraft {
+  const adapter = plain(version.adapterName);
+  const config = recordOf(version.adapterConfig) ?? {};
+  const kbIds = Array.isArray(config.kb_ids)
+    ? config.kb_ids.map((item) => String(item)).filter(Boolean)
+    : [];
+  return {
+    kind: adapter === "customs-gateway" ? "customs" : "electric",
+    name: canonicalTargetName(target.name, target.targetType),
+    endpoint: plain(config.gateway_url),
+    usernameEnv: secretVariable(config.username_secret_ref),
+    passwordEnv: secretVariable(config.password_secret_ref),
+    kbIds: kbIds.join(", "),
+    documentVersion: plain(config.document_version) || "1",
   };
 }
 
@@ -75,6 +111,14 @@ export function formProblems(draft: ConnectDraft): string[] {
   if (password) {
     problems.push(password);
   }
+  if (draft.kind === "electric") {
+    if (!knowledgeBaseIds(draft.kbIds).length) {
+      problems.push("请填写知识库 ID");
+    }
+    if (!draft.documentVersion.trim()) {
+      problems.push("请填写文档版本");
+    }
+  }
   return problems;
 }
 
@@ -94,9 +138,10 @@ export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
     throw new Error(password.error);
   }
   const electric = draft.kind === "electric";
+  const targetType = electric ? "RAG" : "AGENT";
   return {
-    name: draft.name.trim(),
-    targetType: electric ? "RAG" : "AGENT",
+    name: canonicalTargetName(draft.name, targetType),
+    targetType,
     adapterName: electric ? "electric-kb" : "customs-gateway",
     adapterConfig: {
       gateway_url: url.origin,
@@ -105,9 +150,19 @@ export function registrationFromDraft(draft: ConnectDraft): TargetRegistration {
       allowed_hosts: [url.hostname],
       allow_private_networks: prepared.privateNetwork,
       agent_execution_mode: "TEST",
+      ...(electric
+        ? {
+            kb_ids: knowledgeBaseIds(draft.kbIds),
+            document_version: draft.documentVersion.trim(),
+          }
+        : {}),
     },
     capabilities: electric ? ["RETRIEVAL", "TRACE"] : ["TOOLS", "TRACE"],
   };
+}
+
+function knowledgeBaseIds(value: string): string[] {
+  return [...new Set(value.split(/[\s,，]+/).map((item) => item.trim()).filter(Boolean))];
 }
 
 const ADAPTER_METHOD: Record<string, string> = {
@@ -128,16 +183,47 @@ const SOURCE_LABEL: Record<string, string> = {
 
 export function targetTypeLabel(value: unknown): string {
   const key = plain(value);
+  if (key === "RAG") {
+    return "知识库";
+  }
   if (key === "AGENT") {
     return "Agent";
   }
   if (key === "LLM") {
     return "通用 LLM";
   }
-  if (key === "RAG") {
-    return "RAG";
-  }
   return key || "未记录";
+}
+
+export function canonicalTargetName(rawName: unknown, targetType: unknown): string {
+  const label = targetTypeLabel(targetType);
+  const raw = String(rawName ?? "").trim().replace(/\s+/g, " ");
+  const prefix = `${label} · `;
+  if (raw.startsWith(prefix)) {
+    return raw;
+  }
+  let business = LEGACY_TARGET_NAMES[raw.toLowerCase()];
+  if (business === undefined) {
+    const parts = raw.split(/\s*[·|]\s*/).map((part) => part.trim()).filter(Boolean);
+    const first = (parts[0] ?? "").toLowerCase();
+    business =
+      parts.length > 1 && /rag|知识库|agent|智能体|llm|模型/.test(first)
+        ? parts.slice(1).join(" · ")
+        : raw;
+  }
+  for (const prefixWord of [label, "知识库", "RAG", "Agent", "智能体", "通用 LLM"]) {
+    const folded = business.toLowerCase();
+    const token = prefixWord.toLowerCase();
+    if (folded === token) {
+      business = "";
+      break;
+    }
+    if (folded.startsWith(`${token} · `) || folded.startsWith(`${token} `)) {
+      business = business.slice(prefixWord.length).replace(/^\s*(·)?\s*/, "");
+      break;
+    }
+  }
+  return `${label} · ${business.trim() || "内置示例"}`;
 }
 
 export function targetFace(detail: {
@@ -219,6 +305,17 @@ export function connectionSummary(result: {
 function textOr(value: unknown, fallback: string): string {
   const text = String(value ?? "").trim();
   return text || fallback;
+}
+
+function secretVariable(value: unknown): string {
+  const reference = plain(value);
+  if (reference.startsWith("env://")) {
+    return reference.slice("env://".length);
+  }
+  if (reference.startsWith("secret://")) {
+    return reference.slice("secret://".length);
+  }
+  return reference;
 }
 
 function addressProblems(raw: string): string[] {

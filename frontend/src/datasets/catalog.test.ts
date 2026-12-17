@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { categoryOf, datasetLane, fileDecision, folderShape, groupDatasets, kindForCategory, parseFormatList } from "./catalog";
+import {
+  categoryOf,
+  datasetLane,
+  datasetTaskLane,
+  fileDecision,
+  folderShape,
+  groupDatasets,
+  kindForCategory,
+  normalizedSourceKind,
+  parseFormatList,
+  sourceKindOptions,
+} from "./catalog";
 
 describe("dataset catalog", () => {
   it("groups datasets by category and keeps preset order", () => {
@@ -21,10 +32,25 @@ describe("dataset catalog", () => {
     expect(categoryOf("AGENT").label).toBe("Agent");
   });
 
+  it("uses the latest version case types instead of the source kind", () => {
+    expect(datasetTaskLane({ kind: "GOLDEN", caseTypes: ["RAG"] })).toBe("RAG");
+    expect(datasetTaskLane({ kind: "CUSTOM", caseTypes: ["LLM"] })).toBe("LLM");
+    expect(datasetTaskLane({ kind: "CUSTOM", caseTypes: [] })).toBeNull();
+    expect(datasetTaskLane({ kind: "CUSTOM", caseTypes: ["RAG", "AGENT"] })).toBeNull();
+    expect(datasetTaskLane({ kind: "RAG" })).toBe("RAG");
+  });
+
   it("stores a known category as its kind code", () => {
     expect(kindForCategory(" 回归集 ")).toBe("REGRESSION");
     expect(kindForCategory("附件解析")).toBe("附件解析");
+    expect(normalizedSourceKind("黄金集")).toBe("GOLDEN");
+    expect(normalizedSourceKind("")).toBe("CUSTOM");
+    expect(sourceKindOptions("附件解析")).toContainEqual({
+      value: "附件解析",
+      label: "附件解析",
+    });
     expect(categoryOf("GOLDEN").label).toBe("黄金集");
+    expect(categoryOf("DEMO").label).toBe("演示集");
   });
 
   it("lets the user name formats and rejects ones the platform cannot parse", () => {

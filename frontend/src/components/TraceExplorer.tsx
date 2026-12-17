@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import type { JsonRecord } from "../api/client";
-import { asRecord, text } from "../lib/display";
+import { asRecord, formatOptional, metricStatusLabel, numberOrNull, text } from "../lib/display";
+import { formatDuration } from "../traces/observations";
 import { SafeJson } from "./States";
 import { diffLines, rowsFromTrace, spanWindow, type TraceRow } from "./traceRows";
 
-const SCORE_LABEL: Record<string, string> = {
-  PASSED: "通过",
-  FAILED: "不通过",
-  NOT_APPLICABLE: "不适用",
-  DATA_MISSING: "未采集",
-  EVALUATOR_ERROR: "评分失败",
-  JUDGE_ERROR: "裁判失败",
-  INFRASTRUCTURE_ERROR: "平台失败",
+const EXECUTION_LABEL: Record<string, string> = {
+  SUCCEEDED: "执行成功",
+  PARTIAL: "部分完成",
+  TARGET_FAILED: "目标执行失败",
+  PLATFORM_FAILED: "平台执行失败",
+  TIMED_OUT: "执行超时",
   CANCELLED: "已取消",
 };
 
@@ -32,6 +31,12 @@ export function TraceExplorer({
   const scores = Array.isArray(trace?.scores) ? trace.scores : [];
   const brief = asRecord(trace?.example);
   const elapsed = spanWindow(rows);
+  const usage = asRecord(trace?.usage);
+  const status = text(trace?.status);
+  const toolCount = asRecord(trace?.collection)?.toolCalls === true && Array.isArray(trace?.toolCalls)
+    ? `${trace.toolCalls.length} 次` : "未采集";
+
+  if (!trace) return <p className="muted">请选择一条执行记录。</p>;
 
   return (
     <div className="trace-board">
@@ -41,14 +46,21 @@ export function TraceExplorer({
             <div className="trace-kicker">{example ? "流程示例" : "本次执行"}</div>
             <h2>{text(brief?.title) || "执行轨迹"}</h2>
           </div>
-          {elapsed !== null ? <span className="trace-time">步骤跨度 {formatDuration(elapsed)}</span> : <span className="trace-time">耗时未采集</span>}
+          {elapsed !== null && <span className="trace-time">步骤跨度 {formatDuration(elapsed)}</span>}
         </div>
         {text(brief?.task) ? <p className="trace-task">{text(brief?.task)}</p> : null}
         {text(brief?.successDefinition) ? (
           <p className="trace-success">成功定义：{text(brief?.successDefinition)}</p>
         ) : null}
         {text(brief?.reply) ? <div className="trace-reply">{text(brief?.reply)}</div> : null}
-        <p className="muted">Token 和费用未在这条轨迹里采集，不会显示成 0。</p>
+        <div className="lf-metrics">
+          {status && <span className={status.endsWith("FAILED") || status === "TIMED_OUT" ? "trace-status bad" : "trace-status"}>{EXECUTION_LABEL[status] ?? status}</span>}
+          <span className="trace-time">工具调用 {toolCount}</span>
+          <span className="trace-time">输入 Token {formatOptional(numberOrNull(usage?.inputTokens))}</span>
+          <span className="trace-time">输出 Token {formatOptional(numberOrNull(usage?.outputTokens))}</span>
+          <span className="trace-time">延迟 {formatDuration(numberOrNull(usage?.latencyMs))}</span>
+          <span className="trace-time">费用 {formatOptional(numberOrNull(usage?.cost))}</span>
+        </div>
       </section>
       {rows.length === 0 ? <p className="muted">这条执行没有 Trace。页面不会根据回答补造轨迹。</p> : null}
       <div className="trace-shell">
@@ -113,7 +125,7 @@ export function TraceExplorer({
               return (
                 <li key={`${text(score?.metricKey)}-${index}`}>
                   <span className={status === "FAILED" || status.endsWith("ERROR") ? "trace-status bad" : "trace-status"}>
-                    {SCORE_LABEL[status] || status || "未知"}
+                    {metricStatusLabel(status)}
                   </span>
                   <strong>{text(score?.metricKey) || "未命名指标"}</strong>
                   {text(score?.reason) ? <em>{text(score?.reason)}</em> : null}
@@ -183,13 +195,6 @@ function positionRows(rows: TraceRow[]): (TraceRow & { left: number; width: numb
       width: Math.max(4, (duration / span) * 100),
     };
   });
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) {
-    return `${Math.round(ms)} ms`;
-  }
-  return `${(ms / 1000).toFixed(1)} s`;
 }
 
 function kindMark(kind: TraceRow["kind"]): string {

@@ -305,9 +305,9 @@ class PostgresRepository:
             if existing is not None:
                 if (
                     existing.config_json != evaluator.config
-                    or existing.required_fields != sorted(evaluator.required_fields)
-                    or existing.supported_modes
-                    != sorted(item.value for item in evaluator.supported_modes)
+                    or set(existing.required_fields) != evaluator.required_fields
+                    or set(existing.supported_modes)
+                    != {item.value for item in evaluator.supported_modes}
                 ):
                     raise RepositoryError("evaluator version is immutable")
                 return
@@ -720,6 +720,7 @@ class PostgresRepository:
                     "maxTokens": row.max_tokens,
                     "temperature": row.temperature,
                     "capabilities": row.capabilities,
+                    "extraParams": row.extra_params,
                     "maxConcurrency": row.max_concurrency,
                     "embeddingDimensions": row.embedding_dimensions,
                     "configSha256": row.config_sha256,
@@ -1050,6 +1051,19 @@ class PostgresRepository:
             trial.status = self._trial_status_for_execution(execution.status).value
             trial.updated_at = utc_now()
 
+    def report_executions(self, trials: list[Trial]) -> dict[str, ExecutionResult]:
+        ids = {t.execution_result_id for t in trials if t.execution_result_id}
+        if not ids:
+            return {}
+        with self.session_factory() as session:
+            rows = session.execute(select(ExecutionResultRow.id, ExecutionResultRow.payload).where(
+                ExecutionResultRow.project_id == self.project_id, ExecutionResultRow.id.in_(ids)
+            ))
+            executions = {key: ExecutionResult.model_validate(payload) for key, payload in rows}
+            if len(executions) != len(ids):
+                raise RepositoryError("execution result not found")
+            return executions
+
     def get_execution(self, execution_result_id: str) -> ExecutionResult:
         with self.session_factory() as session:
             row = session.scalar(
@@ -1321,7 +1335,7 @@ class PostgresRepository:
                             if result.error
                             else None
                         ),
-                        usage_json=result.usage.model_dump(mode="json"),
+                        usage_json={**result.usage.model_dump(mode="json"), "telemetryVersion": 2},
                         created_at=result.created_at,
                     )
                 )
@@ -1495,7 +1509,7 @@ class PostgresRepository:
             row = session.get(RunSummaryRow, run_id)
             if row is None or row.project_id != self.project_id:
                 raise RepositoryError("run summary not found")
-            return RunSummary.model_validate(row.payload)
+            return RunSummary.from_storage(row.payload)
 
     def list_batches(self, execution_result_id: str) -> list[EvaluationBatch]:
         with self.session_factory() as session:
@@ -1528,20 +1542,27 @@ class PostgresRepository:
             return self._batch_from_row(row) if row else None
 
     def list_results(self, batch_id: str) -> list[EvaluationResult]:
+        return self.report_results({batch_id}).get(batch_id, [])
+
+    def report_results(self, batch_ids: set[str]) -> dict[str, list[EvaluationResult]]:
+        grouped: dict[str, list[EvaluationResult]] = {}
+        if not batch_ids:
+            return grouped
         with self.session_factory() as session:
             rows = session.execute(
                 select(EvaluationResultRow, ScoreRow)
                 .join(ScoreRow, ScoreRow.evaluation_result_id == EvaluationResultRow.id)
                 .where(
                     EvaluationResultRow.project_id == self.project_id,
-                    EvaluationResultRow.evaluation_batch_id == batch_id,
+                    EvaluationResultRow.evaluation_batch_id.in_(batch_ids),
                 )
                 .order_by(EvaluationResultRow.created_at)
             ).all()
-            return [
-                self._result_from_rows(result_row, score_row)
-                for result_row, score_row in rows
-            ]
+            for result, score in rows:
+                grouped.setdefault(result.evaluation_batch_id, []).append(
+                    self._result_from_rows(result, score)
+                )
+            return grouped
 
     def list_pending_outbox(self, run_id: str) -> list[str]:
         del run_id
@@ -1976,18 +1997,25 @@ class PostgresRepository:
                     )
             version_ids = [item[1] for item in latest_count.values()]
             markers: dict[str, list[str]] = {}
+            case_types: dict[str, set[str]] = {}
             if version_ids:
                 case_rows = session.execute(
-                    select(TestCaseRow.dataset_version_id, TestCaseRow.metadata_json).where(
-                        TestCaseRow.dataset_version_id.in_(version_ids)
-                    )
+                    select(
+                        TestCaseRow.dataset_version_id,
+                        TestCaseRow.case_type,
+                        TestCaseRow.metadata_json,
+                    ).where(TestCaseRow.dataset_version_id.in_(version_ids))
                 ).all()
                 version_to_dataset = {
                     item[1]: dataset_id for dataset_id, item in latest_count.items()
                 }
-                for version_id, metadata in case_rows:
+                for version_id, case_type, metadata in case_rows:
                     dataset_id = version_to_dataset.get(version_id)
-                    if dataset_id is None or not isinstance(metadata, dict):
+                    if dataset_id is None:
+                        continue
+                    if case_type:
+                        case_types.setdefault(dataset_id, set()).add(str(case_type))
+                    if not isinstance(metadata, dict):
                         continue
                     marker = str(metadata.get("sourceFormat") or metadata.get("sourcePath") or "")
                     if marker:
@@ -2002,6 +2030,7 @@ class PostgresRepository:
                         "kind": row.kind,
                         "description": row.description,
                         "caseCount": case_count,
+                        "caseTypes": sorted(case_types.get(row.id, set())),
                         "dataType": (
                             "未导入"
                             if case_count == 0
@@ -2449,6 +2478,7 @@ class PostgresRepository:
                 "embeddingDimensions": row.embedding_dimensions,
                 "allowedHosts": row.allowed_hosts,
                 "capabilities": sorted(row.capabilities),
+                "extraParams": row.extra_params,
                 "configSha256": row.config_sha256,
                 "createdAt": _utc(row.created_at).isoformat(),
             }
@@ -2793,7 +2823,7 @@ class PostgresRepository:
             evaluator_version_id=result_row.evaluator_version_id,
             judge_config_version_id=result_row.judge_config_version_id,
             status=MetricStatus(result_row.status),
-            usage=Usage.model_validate(result_row.usage_json or {}),
+            usage=Usage.from_storage(result_row.usage_json or {}),
             score=Score(
                 metric_key=score_row.metric_key,
                 metric_name=score_row.metric_name,

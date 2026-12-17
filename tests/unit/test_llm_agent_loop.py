@@ -230,7 +230,30 @@ async def test_agent_stops_at_configured_tool_call_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_stops_when_token_budget_is_exhausted() -> None:
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ({}, {}, (None, None)),
+        ({"input_tokens": 0}, {}, (0, None)),
+        ({"output_tokens": 3}, {"input_tokens": 4}, (4, 3)),
+        ({"output_tokens": 3}, {"output_tokens": 2}, (None, 5)),
+    ],
+)
+async def test_agent_sums_only_observed_tokens(first, second, expected) -> None:
+    call = {"id": "call-1", "name": "cancel", "arguments": {"order_id": "1"}}
+    client = ScriptedChatClient([
+        {"content": None, "tool_calls": [call], "usage": first},
+        {"content": "done", "tool_calls": [], "usage": second},
+    ])
+    observation = await _execute(client)
+    assert len(observation.llm_calls) == 2
+    assert observation.usage.latency_ms is not None
+    assert (observation.usage.input_tokens, observation.usage.output_tokens) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tokens", [{"input_tokens": 8, "output_tokens": 5}, {"output_tokens": 10}])
+async def test_agent_stops_when_token_budget_is_exhausted(tokens) -> None:
     client = ScriptedChatClient(
         [
             {
@@ -243,7 +266,7 @@ async def test_agent_stops_when_token_budget_is_exhausted() -> None:
                         "arguments": {"order_id": "1"},
                     }
                 ],
-                "usage": Usage(input_tokens=8, output_tokens=5),
+                "usage": Usage(**tokens),
             }
         ]
     )

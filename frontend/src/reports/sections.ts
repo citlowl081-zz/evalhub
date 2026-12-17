@@ -4,7 +4,7 @@ export type ReportLane = "AGENT" | "RAG" | "LLM";
 
 export const REPORT_LANES: { key: ReportLane; label: string; detail: string }[] = [
   { key: "AGENT", label: "Agent", detail: "工具、步骤、终态，以及提示词分数。" },
-  { key: "RAG", label: "RAG", detail: "检索质量，以及根据检索内容生成的回答。" },
+  { key: "RAG", label: "知识库", detail: "检索质量，以及根据检索内容生成的回答。" },
   { key: "LLM", label: "通用 LLM", detail: "只看最终回答。" },
 ];
 

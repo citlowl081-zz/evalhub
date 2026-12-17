@@ -69,7 +69,15 @@ def case_trace_row(
         return row
     spans = execution.trace.spans if execution.trace is not None else []
     usage = execution.usage
-    tokens = usage.input_tokens + usage.output_tokens
+    token_parts = [
+        value
+        for value in (
+            usage.input_tokens if usage is not None else None,
+            usage.output_tokens if usage is not None else None,
+        )
+        if value is not None
+    ]
+    tokens = sum(token_parts) if token_parts else None
     collected = execution.tool_calls_collected is not False
     row.update(
         executionResultId=execution.id,
@@ -77,7 +85,7 @@ def case_trace_row(
         durationMs=_latency_ms(execution, spans),
         toolCalls=len(execution.tool_calls) if collected else None,
         failedSteps=sum(1 for span in spans if span.status == "ERROR") if spans else None,
-        tokens=tokens if tokens > 0 else None,
+        tokens=tokens if tokens is not None and tokens > 0 else None,
         stages=execution_stages(execution, stage_groups),
     )
     return row

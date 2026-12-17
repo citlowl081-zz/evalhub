@@ -1,10 +1,12 @@
 import { Button, Form, Input, Modal, Select } from "antd";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api/client";
-import { errorPresentation } from "../lib/display";
+import { api, type JsonRecord } from "../api/client";
+import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
+import type { ProjectPlatform } from "../projects/platform";
 import {
   connectionSummary,
+  draftFromVersion,
   emptyDraft,
   formProblems,
   prepareEndpoint,
@@ -12,22 +14,50 @@ import {
   type ConnectDraft,
 } from "./connectFlow";
 
+const SYSTEM_KINDS: { value: ConnectDraft["kind"]; label: string; platform: ProjectPlatform }[] = [
+  { value: "electric", label: "电气知识库", platform: "RAG" },
+  { value: "customs", label: "海关后台", platform: "AGENT" },
+];
+
 export function ConnectWizard({
   open,
   token,
   projectId,
+  platform,
   onClose,
   onCreated,
+  target,
+  version,
 }: {
   open: boolean;
   token: string;
   projectId: string;
+  platform: ProjectPlatform | null;
   onClose: () => void;
   onCreated: (message: string, connected: boolean) => void;
+  target?: JsonRecord | null;
+  version?: JsonRecord | null;
 }) {
-  const [draft, setDraft] = useState<ConnectDraft>(emptyDraft());
+  const allowedKinds = useMemo(
+    () => SYSTEM_KINDS.filter((item) => !platform || item.platform === platform),
+    [platform],
+  );
+  const [draft, setDraft] = useState<ConnectDraft>(() =>
+    emptyDraft(allowedKinds[0]?.value ?? "electric"),
+  );
   const [busy, setBusy] = useState(false);
   const prepared = useMemo(() => prepareEndpoint(draft.endpoint), [draft.endpoint]);
+  const publishingVersion = Boolean(target && version);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setDraft(
+      target && version
+        ? draftFromVersion(target, version)
+        : emptyDraft(allowedKinds[0]?.value ?? "electric"),
+    );
+  }, [allowedKinds, open, target, version]);
   useEffect(() => {
     if (!open || !prepared.note) {
       return;
@@ -40,7 +70,7 @@ export function ConnectWizard({
   }
 
   function close() {
-    setDraft(emptyDraft());
+    setDraft(emptyDraft(allowedKinds[0]?.value ?? "electric"));
     onClose();
   }
 
@@ -53,19 +83,26 @@ export function ConnectWizard({
     setBusy(true);
     try {
       const registration = registrationFromDraft(draft);
-      const target = await api.createTarget(token, projectId, {
-        name: registration.name,
-        targetType: registration.targetType,
-      });
-      const version = await api.createTargetVersion(token, projectId, String(target.id), {
+      let targetId = text(target?.id);
+      if (!publishingVersion) {
+        const created = await api.createTarget(token, projectId, {
+          name: registration.name,
+          targetType: registration.targetType,
+        });
+        targetId = String(created.id);
+      }
+      const createdVersion = await api.createTargetVersion(token, projectId, targetId, {
         adapterName: registration.adapterName,
         adapterConfig: registration.adapterConfig,
         capabilities: registration.capabilities,
         publish: true,
       });
-      const probe = await api.testTarget(token, projectId, String(target.id), String(version.id));
+      const probe = await api.testTarget(token, projectId, targetId, String(createdVersion.id));
       const summary = connectionSummary(probe);
-      onCreated(`${registration.name}：${summary}`, probe.status === "PASSED");
+      const label = publishingVersion
+        ? `${text(target?.displayName) || text(target?.name)} v${text(createdVersion.version)}`
+        : registration.name;
+      onCreated(`${label}：${summary}`, probe.status === "PASSED");
       if (probe.status === "PASSED") {
         close();
       }
@@ -77,7 +114,13 @@ export function ConnectWizard({
   }
 
   return (
-    <Modal title="接入外部系统" open={open} onCancel={close} footer={null} destroyOnClose>
+    <Modal
+      title={publishingVersion ? "发布新版本" : "接入外部系统"}
+      open={open}
+      onCancel={close}
+      footer={null}
+      destroyOnClose
+    >
       <p className="muted">
         填写系统根地址，以及账号和密码的环境变量名。页面只保存变量名。连接测试会登录，不发送用例。
       </p>
@@ -85,20 +128,29 @@ export function ConnectWizard({
         <Form.Item label="系统" required>
           <Select
             value={draft.kind}
-            options={[
-              { value: "electric", label: "电气知识库" },
-              { value: "customs", label: "海关后台" },
-            ]}
+            disabled={publishingVersion || Boolean(platform)}
+            options={allowedKinds.map((item) => ({ value: item.value, label: item.label }))}
             onChange={(kind: ConnectDraft["kind"]) => update({ kind })}
           />
         </Form.Item>
-        <Form.Item label="名称" required>
-          <Input
-            value={draft.name}
-            placeholder={draft.kind === "electric" ? "例如 电气知识库" : "例如 海关后台"}
-            onChange={(event) => update({ name: event.target.value })}
-          />
-        </Form.Item>
+        {publishingVersion ? (
+          <p>
+            <strong>{text(target?.displayName) || text(target?.name)}</strong>
+            <span className="muted"> 将发布 v{Number(version?.version ?? 0) + 1}，旧版本和已有运行不变。</span>
+          </p>
+        ) : (
+          <Form.Item
+            label="业务名称"
+            required
+            extra={`系统会自动加上「${draft.kind === "electric" ? "知识库" : "Agent"} ·」前缀。`}
+          >
+            <Input
+              value={draft.name}
+              placeholder={draft.kind === "electric" ? "例如 质量管理" : "例如 海关智能体"}
+              onChange={(event) => update({ name: event.target.value })}
+            />
+          </Form.Item>
+        )}
         <Form.Item
           label="系统地址"
           required
@@ -114,6 +166,32 @@ export function ConnectWizard({
             onChange={(event) => update({ endpoint: event.target.value })}
           />
         </Form.Item>
+        {draft.kind === "electric" ? (
+          <>
+            <Form.Item
+              label="知识库 ID"
+              required
+              extra="多个知识库用逗号分隔。连接测试只验证登录，运行时会把会话绑定到这些知识库。"
+            >
+              <Input
+                value={draft.kbIds}
+                placeholder="多个知识库 ID 用逗号分隔"
+                onChange={(event) => update({ kbIds: event.target.value })}
+              />
+            </Form.Item>
+            <Form.Item
+              label="文档版本"
+              required
+              extra="知识库返回未携带文档版本时，用这个版本对齐标准证据。"
+            >
+              <Input
+                value={draft.documentVersion}
+                placeholder="1"
+                onChange={(event) => update({ documentVersion: event.target.value })}
+              />
+            </Form.Item>
+          </>
+        ) : null}
         <Form.Item label="账号环境变量" required extra="页面只保存 env://变量名。">
           <Input
             value={draft.usernameEnv}
@@ -129,7 +207,7 @@ export function ConnectWizard({
           />
         </Form.Item>
         <Button type="primary" loading={busy} onClick={() => void connect()}>
-          连接
+          {publishingVersion ? "发布并测试" : "连接"}
         </Button>
       </Form>
     </Modal>

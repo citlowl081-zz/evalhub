@@ -5,7 +5,7 @@ import { formatOverall, isFullScore, JUDGE_KEY, type Cell, type Matrix, type Met
 
 export const FACTOR_LABEL: Record<string, string> = {
   dataset_version_id: "数据集版本",
-  benchmark_version_id: "Benchmark 版本",
+  benchmark_version_id: "评测方案版本",
   target_version_id: "被测系统版本",
   evaluator_set_hash: "指标组",
   judge_set_hash: "评分模型配置",

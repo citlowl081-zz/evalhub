@@ -1,10 +1,30 @@
 # EvalHub Development Handoff
 
+2026-12-17 `ljc`：先把本地未提交改动备份到分支 `backup/ljc-local-20261217` 和 stash，再提交为 `6a8a5f7`，然后合并 `origin/ljc` 的 41 个提交（到 `1c971f7`）。12 个冲突文件逐个处理。Agent 评测相关文件本地没有改动，按远端原样合入，解决冲突时没有改动。前端保留本地按项目类型分流：Agent 项目保留「评测报告」导航、`/reports` 和 Trace「记录 / 分析」切换，RAG 项目跳到测评流水线；远端删除的 `ReportsPage.tsx` 已从本地恢复。同时保留远端的页面懒加载、移动端导航抽屉、项目搜索和「知识库」叫法。评分车道函数统一用远端的 `scoringLanesForPlatform`。后端保留本地的打分修复（执行失败不评分、提示词大括号校验）。电气适配器以远端为准（`kb_ids` 绑定、独占会话确认、`local_doc_id` 和 `document_version` 对齐证据），并把本地的分步 Trace 移进去：登录、新建会话、绑定知识库、知识问答各自计时，失败时保留已走步骤和 ERROR。本地 `tests/unit/test_electric_kb.py` 随远端删除，相关断言并入 `tests/unit/test_electric_adapter.py`。TEST_VERIFIED：前端 typecheck、lint、build 通过（包体警告），vitest 175 项中 173 项通过；另 2 项是 `session.test.tsx`，Node 26 自带 `localStorage` 遮住了 jsdom，用 `--no-experimental-webstorage` 单独运行通过，和合并无关。离线 pytest（排除 postgres、e2e）343 项通过（需 `PYTHONUTF8=1`，basetemp 放在仓库外），ruff 通过。worker 内用合并后代码真实问「出差住宿标准是多少？」：现有 dianqi 被测系统 `1400a7e2` 缺 `kb_ids`，报 ELECTRIC_CONFIG；临时补上三个本地库 ID 后，四步 Trace 都有记录，但知识问答报 ELECTRIC_RETRIEVAL_SHAPE（片段没有文档版本）。dianqi 被测系统要发布新版本，补 `kb_ids` 和 `document_version` 才能继续跑。还没有重启 api/worker，也没有重新构建 58080 前端，没有推送。没有运行 PostgreSQL、E2E 或 `scripts/quality_gate.py`。
+
+2026-12-16 `codex/rag-evaluation`：合并 `origin/ljc` 最新提交 `c39b6de`（Benchmark 总览、用例网格、Trace 整批分析、Run 进度和实验对比通用化），冲突已解决并保留我们的项目分类、按钮反馈、知识库检索报告和完整诊断能力；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史数据。
+
+2026-12-16 `codex/rag-evaluation`：完成当前项目类型全页统一作用域：知识库项目只显示 RAG/知识库数据与配置，Agent 项目只显示 Agent 数据与配置，通用 LLM 同理；Trace 分页接口增加 `lane` 过滤，历史 `Agent Demo` 归一为 `AGENT`；修复取消运行、模型连接测试、候选集/兼容性结果等按钮无可见反馈的问题；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史数据。
+
+2026-12-16 `codex/rag-evaluation`：修复 `PL-0009` 66 题复检概览漏显示指标的问题；通用 Run 报告补回逐题 `metricResults`，页面恢复 KPI、热力图、各指标总体/状态、综合分析和分析助手；状态 `READY_FOR_REVIEW`。未新增迁移、依赖或数据库表，未改写历史评分数据。
+
+2026-12-16 `codex/rag-evaluation`：完成被测系统规范命名与同一系统多版本发布、类型化版本对比、自动完整诊断报告和可复用诊断 Skill；状态 `READY_FOR_REVIEW`。实现提交 `c3b6ade`、`2fa586f`、`4e01813`、`6c0d125`；主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或数据库表。
+
+2026-12-16 `codex/rag-evaluation`：恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名与旧“评测报告 / Trace 分析”重定向，并重构“实验对比”的 A/B 自动配对、固定条件摘要、中文不可比原因、指标差异和逐题对比；状态 `READY_FOR_REVIEW`。实现提交 `2bd2b5f`，主库迁移 `c8e1a4b72d09`，无新增迁移、依赖或后端变更。
+
+2026-12-16 `codex/rag-evaluation`：完成工作台导航收敛、全局项目顶栏、移动端导航抽屉和评测方案双栏布局，删除重复的“评测报告 / 评测指标 / Trace 分析”页面并保留旧 URL 重定向；状态 `READY_FOR_REVIEW`。实现提交 `415074e`，主库迁移 `c8e1a4b72d09`，无新增迁移。
+
+2026-12-16 `codex/rag-evaluation`：完成 Modular RAG 本地桥接、三个 MCP Skill 与原生阶段 Trace 接入，修复通用评测 Trace/用例输入输出和检索证据展示，以及历史 EvaluatorVersion 集合顺序兼容。状态 `READY_FOR_REVIEW`。实现提交 `194940f`、`d42e416`、`328cd9e`；主库迁移 `c8e1a4b72d09`，无新增迁移。
+
+2026-12-16 `codex/rag-evaluation`：完成 Qwen3.6-27B 三类打分模型配置、电气知识库 `electric-kb` 真实接入、共享知识库报告展示，以及截图项目的历史 Phase 4 数据兼容修复；状态 `READY_FOR_REVIEW`。代码提交 `0ffecf6`、`47bed8c`、`70002a0`，主库迁移 `c8e1a4b72d09`，无新增迁移。
+
+2026-12-15 合并 origin/ljc（dfb6fa0）至 codex/rag-minimal-loop：冲突按远端，保留数据集驱动创建、打分标签与独立 RAG 路由。TEST_VERIFIED：前端 typecheck、lint、build（体积警告）、中文 locale 下 83 项测试通过；Task Gate 236 passed / 36 deselected。NOT_VERIFIED：未执行数据库迁移、PostgreSQL 或 E2E；提示词排序测试依赖 locale。
+
 <!-- harness-meta
-git_head: c39b6de9dbd8d04a41396ecb034a4e4cbe306a69
-worktree_fingerprint: c71de3e4ce461f2ca7cd938f149514c2af1f66a939179ebc5d73465dae422dc0
+git_head: 6a8a5f74d6cd2f6db63a3633538501195629a5e1
+worktree_fingerprint: 9d5cfeb73d4d7f1fde300e208b28c9b74fa7c404940740682f4e9dd688fe93d3
 db_head: c8e1a4b72d09
-last_verified_at: 2026-12-17T03:13:31.323836+00:00
+last_verified_at: 2026-12-17T03:37:17.521563+00:00
 -->
 
 ## 1. 项目目标
@@ -18,11 +38,220 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - Phase 2：`IMPLEMENTED_PENDING_REAL_MODEL_VALIDATION`
 - Phase 3：`COMPLETED_WITH_LIMITATIONS`
 - Phase 4：`NEEDS FIX`
-- P4-FIX-01 / KI-018：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-BE：`APPROVED`（技术负责人复核通过）
+- P4-GOLDEN-PATH-01-FE：`READY_FOR_REVIEW`
+- P4-GOLDEN-PATH-01-FIX-01：`READY_FOR_REVIEW`
+- P4-F02：`NEEDS FIX`（原独立复核结论，补修待独立复核）
+- P4-F02-FIX-01：`READY_FOR_REVIEW`
+- 2026-12-16 模型配置与电气知识库 RAG 接入：`READY_FOR_REVIEW`
+- 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示：`READY_FOR_REVIEW`
+- 2026-12-16 工作台界面收敛与交互优化：`READY_FOR_REVIEW`
+- 2026-12-16 评测指标恢复与实验对比重构：`READY_FOR_REVIEW`
+- 2026-12-16 系统版本对比与完整诊断报告：`READY_FOR_REVIEW`
+- 2026-12-16 项目类型统一作用域与按钮交互修复：`READY_FOR_REVIEW`
 
 ## 3. 当前任务与验收标准
 
-当前任务：Phase 4 评测工作台。Phase 3 已做接管复查，并修正 pass@k 分母。
+### 2026-12-16 合并 ljc 最新提交 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`：先在提交 `5ff7a54` 保存我们的最新代码，再合并 `origin/ljc` 的 `c39b6de`；未推送、未创建 PR，未新增数据库迁移、依赖或表。
+- `SOURCE_VERIFIED` 冲突处理：合并冲突集中在 `HANDOFF.md`、`App.tsx`、`evaluators/catalog.ts`、`BenchmarksPage.tsx`、`ExperimentsPage.tsx/test`、`OverviewPage.tsx`、`RunDetailPage.tsx`、`RunsPage.tsx`、`LaneReport.tsx`、`styles.css` 和 `evalhub.py`；删除的旧 `ReportsPage/TracePage` 冲突按新路由决策处理，保留我们的 `ReportsPage` 删除，并将 `ljc` 的新 Trace 整批分析保留在 `/trace-records/analysis`。
+- `SOURCE_VERIFIED` 新能力接入：`BenchmarksPage` 使用新的 Benchmark 总览/版本/成绩单/创建弹窗，并重新套用当前项目类型过滤、评测方案中文命名、指标版本去重、共享指标和已发布被测版本选择；`ExperimentsPage` 使用 `ljc` 的因素表、指标名单和逐用例对比，同时保留自动配对、规范标题、旧 URL 参数兼容、Trace 和完整诊断入口；`LaneReport/RunDetailPage` 接入 `CaseGrid` 与 `RunProgress` 同时保留我们的 `KnowledgeReview`。
+- `SOURCE_VERIFIED` 后端合并：保留类型化 `compare_runs`、诊断报告、逐题 `metricResults`、最新评分和 Run 详情，并补入 `ljc` 的 `benchmark_overview`、`comparison_factors`、`leftMetrics/rightMetrics`、`run_trace_analysis`、`GET /benchmarks/overview`、`GET /runs/{id}/trace-analysis` 和海关阶段表。
+- `SOURCE_VERIFIED` 路由兼容：`/reports` 仍重定向 `/runs`，`/reports/:runId` 复用现有 Run 详情，`/traces` 重定向 `/trace-records`，Trace 记录页提供 `/trace-records/analysis` 的“整批分析”入口；旧 `/runs/new/rag` 的非知识库项目保护保持不变。
+- `SOURCE_VERIFIED` 集成修复：`trace_analysis.py` 在 Usage 可空时不再加总 `None`；实验对比自动配对只使用已完成运行，排除 `CANCELLED`；Benchmark 创建页按当前项目锁定类型并只列适用的数据集、指标和被测版本；所有合入页面继续只展示当前项目类型。
+- `TEST_VERIFIED`：`npm run typecheck`、`npm run lint`、`npm test -- --run`（54 个测试文件 / 170 项）、`npm run build` 通过（保留既有大包体积警告）；`uv run pytest -q -m 'not postgres and not e2e'` 通过 `335 passed / 38 deselected`；`uv run pytest -q -m postgres` 通过 `34 passed / 339 deselected`；`uv run ruff check .` 通过。
+- `SOURCE_VERIFIED` 真实 API/浏览器：`benchmarks/overview` 返回 6 个方案，`runs/{id}/trace-analysis` 返回 66 个用例结果，`compare-runs` 同时返回完整判定与 `factors/leftMetrics/rightMetrics`；评测方案、实验对比、Trace 整批分析、Run 报告和 `/reports/:runId` 兼容路径均已在知识库项目浏览器核对，Agent 项目的评测方案/实验对比/Trace 整批分析也保持 Agent-only。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化，未推送远端；无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 项目类型统一作用域与按钮交互修复 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；未新增迁移、依赖或数据库表，未改写历史 Dataset、Run、Trace 或评分数据；未推送、未创建 PR。
+- `SOURCE_VERIFIED`：统一以 `projectPlatform(session.category)` 为唯一项目作用域，归一为 `RAG`、`AGENT`、`LLM`；修正 `Agent Demo` 历史分类返回 `AGENT DEMO` 导致接口 `query.lane` 校验失败的问题。未分类项目保留跨类型入口，已分类项目在总览、流水线、数据集、被测系统、评测方案、评测指标、模型配置、提示词管理、Trace 记录、实验对比和创建表单中只显示当前类型。
+- `SOURCE_VERIFIED`：数据集、目标、方案、指标、模型、提示词与创建表单按当前类型过滤；共享指标仍纳入当前类型；评测方案、被测系统接入向导、内置示例和评估器创建只允许当前类型；旧 `/runs/new/rag` 在非知识库项目下重定向到流水线。
+- `SOURCE_VERIFIED`：`GET /projects/{projectId}/traces` 增加可选 `lane=RAG|AGENT|LLM|OTHER`，服务端先按项目内 Run 的实际数据集类型过滤，再分组与分页；不会因先分页再过滤造成总数错误。真实知识库项目返回 9 个 RAG Trace 分组、0 个 Agent 分组。
+- `SOURCE_VERIFIED` 按钮反馈：Run 详情“取消未完成任务”增加 loading、成功 toast 和查询刷新；模型配置“连接测试”成功改用弹窗、失败显示通知；创建测评的候选集/兼容性结果改用“操作结果”弹窗；流水线确认按钮、数据集行/新建、被测系统接入/发布/连接测试、评测方案校验/重置、模型添加/查看、提示词添加、Trace 开关/查看/返回、实验对比交换、Run 页签与重新打分弹窗均在真实浏览器逐项点验。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 通过 `320 passed / 38 deselected`；`uv run pytest -q -m postgres` 通过 `34 passed / 324 deselected`；`uv run ruff check .` 通过。前端 `npm run typecheck`、`npm run lint`、`npm test -- --run`（52 个测试文件 / 161 项）和 `npm run build` 通过（保留既有大包体积警告）。
+- `SOURCE_VERIFIED` 浏览器核对：知识库项目 10 个工作台页面均无 Agent/通用 LLM 内容；Agent 项目 10 个工作台页面均无知识库/通用 LLM 内容，Agent 创建表单与接入向导只展示 Agent 选项；知识库项目中创建测评、流水线确认、数据集抽屉/新建、被测系统接入/发布/连接测试、方案校验/重置、模型添加/查看/连接测试反馈、提示词添加、Trace 开关/查看/返回、实验对比交换与 Run 页签/重新打分均有响应。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化；无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 PL-0009 概览指标区恢复 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；未新增迁移、依赖或数据库表，未重打分、未改写历史 `EvaluationBatch`、`Score`、`Trial` 或数据库数据；未推送、未创建 PR。
+- `SOURCE_VERIFIED`：根因是 `EvalHubService.run_report()` 只返回 `metrics` 汇总，漏掉前端共享 `LaneReport` 所需的逐题 `metricResults`；`run_agent_report()` 已有该字段。修复后通用报告直接复用现有 `_latest_metric_results(run_id)`，不改变评分语义。
+- `SOURCE_VERIFIED` 真实 API 核对：项目 `电气知识库检索评测` 的 `PL-0009`（`6f8977df-dc6e-474b-8351-580b0531d33e`）报告返回 264 条 `metricResults`，其中 Recall@3、Precision@3、MRR、NDCG@3 各 66 条；汇总值保持 Recall@3 0.682（45/66）、Precision@3 0.227、MRR 0.614、NDCG@3 0.631。
+- `SOURCE_VERIFIED` 浏览器核对：在 `http://127.0.0.1:5175` 打开 `PL-0009`，页面显示 66 个用例的 KPI 卡、用例 × 指标热力图、各指标总体/状态、综合分析和可用的分析助手；默认桌面宽度及 768px、390px 检查无页面横向溢出，指标区标题不再竖排，浏览器控制台无错误。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 通过 `320 passed / 38 deselected`；`uv run ruff check .` 通过；前端 `npm run typecheck`、`npm run lint`、`npm test -- --run`（50 个测试文件 / 152 项）、`npm run build` 均通过（保留既有大包体积警告）。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器 / axe 自动化；无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 系统版本对比与完整诊断报告 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `6c0d125`（Skill 和文档提交位于其后）。提交 `c3b6ade`（规范命名与版本发布）、`2fa586f`（类型化版本对比）、`4e01813`（完整诊断报告）、`6c0d125`（真实 Trace/不适用口径修复）。未新增迁移、依赖或数据库表；未修改技术负责人维护的 ADR、任务书、审查结论和门禁脚本；未推送、未创建 PR、未进入 Phase 5。
+- `SOURCE_VERIFIED`：用户可见系统类型统一为“知识库 / Agent / 通用 LLM”，新系统名称按“类型 · 业务名”生成，旧名称通过只读归一化兼容。被测系统列表增加“发布新版本”，在同一个 Target 下创建新 TargetVersion；电气知识库和海关后台带入当前配置，其它适配器克隆配置并确认，旧版本和历史运行不变。运行列表和详情采用规范标题。
+- `SOURCE_VERIFIED`：`compare-runs` 升级为类型化读模型，输出比较模式、固定条件检查、指标方向/单位、A/B 数值、样本级改善/回归/缺失统计和确定性结论。实验对比页增加结论横幅、固定条件标签、关键指标标识、全部/改善/回归筛选；选择写入 URL，可比时可打开带 `baselineRunId` 的 B 运行完整诊断。样本级回归优先于总体平均分，评分/执行缺失不会被当成通过。
+- `SOURCE_VERIFIED`：新增 `GET /runs/{id}/diagnosis`，只读汇总完整性、指标状态、基础发现、失败归因与证据、稳定性、延迟/Token、建议和限制，并返回 Markdown。诊断页重做后支持 JSON 和 Markdown 导出。真实 `PL-0003` 返回 5/5 完成、5/5 Trace、32 个 Span，明确写出召回率因缺少金标而 5/5 不适用，不再显示空白诊断页。
+- `SOURCE_VERIFIED`：修复读取不适用任务时把 `endToEndTaskSuccessRate` 显示为 0 的问题；任务成功和失败计数均为 0 时，新聚合和历史读取都返回 null。真实 `PL-0003` 的报告接口已返回 `endToEndTaskSuccessRate=null`。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e'` 317 passed / 37 deselected / 8 accepted deprecation warnings；`uv run pytest -q -m postgres --tb=short` 33 passed / 321 deselected；`uv run ruff check .` 通过。前端 `npm test -- --run` 43 文件 / 124 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。
+- `TEST_VERIFIED`：`uv run python scripts/quality_gate.py --level task` 为 PASS（10/10），包含 Python 语法、Ruff、安全检查、架构检查、非 PostgreSQL 测试、前端 typecheck/lint/test/build 和 handoff 检查。
+- `TEST_VERIFIED`：新增 `tests/unit/test_target_naming.py`、`tests/unit/test_run_comparison.py`、`tests/unit/test_run_diagnosis.py`、`tests/unit/test_summary_rates.py`、`frontend/src/reports/DiagnosisReport.test.tsx`，并扩展 PostgreSQL API 测试覆盖规范命名、同名 v2、版本对比和诊断接口。
+- `SOURCE_VERIFIED` 浏览器核对：1462×836 下被测系统显示“知识库 · MCP Skills / 查询服务 / 质量管理”和“Agent · 内置示例”，均带 `v1` 与“发布新版本”；电气知识库的版本弹窗预填当前地址、知识库 ID、文档版本和 SecretRef 变量名。实验对比显示 A/B 摘要、中文固定条件差异和不可比结论。诊断页明确显示“质量指标不足”、5/5 Trace、32 Span、不适用原因、稳定性限制和建议；Markdown 导出文件已生成。665px 下实验对比与诊断页文档宽度均等于视口，无横向溢出。
+- `SOURCE_VERIFIED`：新增 `skills/evalhub-run-diagnosis/SKILL.md`，用 skill-creator 校验器验证通过。Skill 只读使用诊断接口和已保存证据，约束可比性、指标方向、样本级回归、证据充分性和输出结构，不调用 Target/Judge，不写历史结果。
+- `NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 自动化，也未在真实触屏设备上测试；第一版不持久化项目级批准基线，选择保存在 URL。无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 评测指标恢复与实验对比重构 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `2bd2b5f`（文档提交位于其后）。本任务只修改 `frontend/` 与工作台实现文档，不改后端、数据库、依赖、设计规格、任务书、ADR、审查结论和门禁脚本；不推送、不创建 PR、不进入 Phase 5。
+- `SOURCE_VERIFIED`：保留“评测方案”命名，恢复“评测指标”独立页面和导航项，`/evaluators` 不再重定向。导航为 10 项，仍按“工作台 / 评测配置 / 评测分析”分组；旧“评测报告”和“Trace 分析”页面保持移除，`/reports` → `/runs`、`/traces` → `/trace-records` 重定向不变。
+- `SOURCE_VERIFIED`：实验对比改为读取流水线看板数据。页面自动优先选择同一类别、同一配置的已完成运行对，并排列为 A 旧、B 新；提供 A/B 选择、交换和打开运行，两侧摘要卡展示流水号、名称、状态、类别、数据集版本、被测系统、执行进度、打分数量和创建时间。
+- `SOURCE_VERIFIED`：不可比原因改为中文标签，包括数据集版本、评测方案、被测系统版本、指标集合、评分模型或提示词、执行条件、RAG 模式和任务流程。不可比时不显示分数差值或“提升/下降”结论；可比时并行读取两侧报告，显示指标中文名、metricKey、A/B 值、`B - A`、有效数和不适用数，并支持两侧评分批次的逐题对比，不再直接展示原始比较 JSON。
+- `TEST_VERIFIED`：`cd frontend && npm test -- --run` 42 文件 / 121 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。`ExperimentsPage.test.tsx` 4 项覆盖空状态、自动配对、不可比中文原因、指标差值和同配置优先；`AppShell.test.tsx` 覆盖评测指标恢复。另将 `RagQuickRunPage.test.tsx` 的按钮查询改为等待加载态结束，消除全量并发运行时的时序抖动。
+- `TEST_VERIFIED`：`uv run python scripts/quality_gate.py --level task` 为 PASS（10/10），包含 Python 语法、Ruff、安全检查、架构检查、后端 `301 passed / 37 deselected`、前端 typecheck/lint/test/build 和 handoff 检查。
+- `SOURCE_VERIFIED` 浏览器核对：桌面 1462×836 的 `/experiments` 自动选中 `PL-0002`（A）与 `PL-0003`（B），显示两侧运行摘要和不可比原因标签，交换 A/B 可用且页面无横向溢出；`/evaluators` 标题为“评测指标”，显示 3 个指标分组和“召回率”。665px 视口下实验对比改为单列，文档与壳层均无横向溢出。
+- `MOCK_VERIFIED`：组件测试使用确定性 API 夹具验证自动配对与指标差值；浏览器核对连接当前本地 API。`NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 扫描，也未在真实触屏设备上测试。无交付阻塞，等待技术负责人独立复核。
+
+### 2026-12-16 工作台界面收敛与交互优化 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `415074e`（文档提交位于其后）。本任务只修改 `frontend/` 与工作台实现文档，不改后端、数据库、设计规格、任务书、ADR、审查结论和门禁脚本；不推送、不创建 PR、不进入 Phase 5。
+- `SOURCE_VERIFIED`：删除重复页面 `ReportsPage`、`TracePage`、`EvaluatorsPage` 和仅供旧 Trace 分析使用的 `ElectricTrace`；旧 URL 保留重定向：`/reports` → `/runs`、`/traces` → `/trace-records`、`/evaluators` → `/benchmarks`。导航收敛为 9 项，并按“工作台 / 评测配置 / 评测分析”分组。
+- `SOURCE_VERIFIED`：项目切换器、项目类型和“创建项目”提升为所有项目页面共用的顶栏，不再只在总览显示；窄屏隐藏侧栏并改用抽屉导航，路由切换时内容区回到顶部。长表格在窄屏启用横向滚动，桌面端不产生页面横向溢出。
+- `SOURCE_VERIFIED`：评测方案页移除 720px 固定宽度，改为左侧创建表单、右侧“当前配置 + 已有评测方案”双栏。指标选项按评测类型过滤且只保留最新版本；数据集与版本联动，切换评测类型会清空不适用选择并禁用 Agent 的 RAG 模式；兼容性检查改为选择被测版本，不再手填 TargetVersion ID。用户可见文案统一为“评测方案”。
+- `TEST_VERIFIED`：`cd frontend && npm test -- --run` 42 文件 / 118 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。新增 `AppShell.test.tsx` 与 `BenchmarksPage.test.tsx`，覆盖导航收敛、项目顶栏、双栏结构和指标去重。
+- `SOURCE_VERIFIED` 浏览器核对：桌面 1462×836 下评测方案表单约 768px、右侧栏约 372px，无横向溢出；665px 宽度下改为单列且无横向溢出，抽屉导航可用。实际点选数据集、版本和指标后右侧摘要即时更新，重置和 Agent 类型联动正常；`/traces` 已跳转到显示 RAG 运行分组的 `/trace-records`，不再显示旧的“附件解析对比”演示轨迹。
+- `MOCK_VERIFIED`：单元测试使用确定性 API 夹具验证导航和表单结构；`NOT_VERIFIED`：未执行独立屏幕阅读器与 axe 扫描，也未在真实触屏设备上测试。无交付阻塞。
+
+### 2026-12-16 Modular RAG Skill Trace 与通用评测证据展示 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`；实现 HEAD `328cd9e`（文档提交位于其后）；提交 `194940f`（Trace/用例证据展示）、`d42e416`（Modular RAG 桥接）、`328cd9e`（历史 EvaluatorVersion 集合顺序兼容）。不推送、不创建 PR；未修改技术负责人维护的设计规格、任务书、ADR、审查结论和门禁脚本；未进入 Phase 5。
+- `SOURCE_VERIFIED`：新增 `scripts/modular_rag_bridge.py`，用 Modular RAG 仓库自己的 `.venv` 执行真实 MCP 注册表 `query_knowledge_hub`、`list_collections`、`get_document_summary`，捕获 RAG 原生 `TraceContext` 阶段并转换为 EvalHub `Trace`、`RetrievalObservation`、`ToolCallRecord`。桥接只绑定 loopback，不读取或返回 RAG `settings.yaml` 凭据，不修改 RAG 仓库；RAG 请求日志已压到 WARNING，请求日志不带查询正文。调用命令：
+
+  ```bash
+  /Users/citlowl/Desktop/RAG/.venv/bin/python scripts/modular_rag_bridge.py \
+    --rag-root /Users/citlowl/Desktop/RAG --host 127.0.0.1 --port 59091
+  ```
+
+- `SOURCE_VERIFIED`：通用 Trace 读模型新增 `input/output/messages/retrieval/error`；Run 详情的 Trace 页统一读取已保存的 TraceRecord，默认展示本次执行的输入、输出、检索证据和时间轴；用例展开直接展示目标输入、输出、消息、错误、检索证据以及工具/Skill 调用。`TraceRecordView` 与 `CasesPanel` 复用同一个 `RetrievalView` 和 `PayloadView`。
+- `REAL_MODEL_VERIFIED`：截图项目 `d59a8560-ed94-4600-9757-3280e817505b` 登记 `Modular RAG · 知识库查询`（version `1281a1cb-18b4-4b0e-b171-2750be31809a`）和 `Modular RAG · MCP Skills`（version `8b304004-0971-4d18-adf0-a80dbbf49ce9`），两者连接测试均 `PASSED`。真实运行使用本地 `BAAI/bge-small-zh-v1.5`、`cross-encoder/ms-marco-MiniLM-L-6-v2` 和已配置的 `Qwen3.6-27B` Judge，未使用 Mock 结果。
+- 真实联调 Run `95104ed1-5948-44bd-8881-399fdc6d5370`（PL-0003，5 题检索 Trace）：`COMPLETED`，5/5 Trial、5 个 Trace、0 失败；每条都保存 `query_knowledge_hub` 根 Span、初始化/查询处理/关键词检索/向量检索/RRF 融合/重排序阶段（部分查询因真实无关键词或融合跳过而少一个阶段），所有观测均有显式输入输出。保存的检索延迟为 `[178, 37, 34, 50, 34] ms`（中位数 37 ms），Span 数 `[7, 6, 7, 6, 6]`；首次冷加载模型的桥接查询耗时约 12.3 秒。该题集没有金标切片/来源，故 `recall_at_k` 5 条均如实为 `NOT_APPLICABLE`，不显示 0 分；见 KI-027。
+- 真实联调 Run `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（PL-0002，三技能 Trace）：`COMPLETED`，3/3 Trial、3 个 Trace；`list_collections`、`get_document_summary` 各 1 个 Tool Span，`query_knowledge_hub` 含 7 个原生阶段，均有输入输出；Qwen `rubric_judge` 3/3 为 1.000。延迟 `[13, 11, 79] ms`，Span 数 `[1, 1, 7]`。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short` 301 passed / 37 deselected / 8 accepted deprecation warnings；`uv run pytest -q -m postgres --tb=short` 33 passed / 305 deselected；`uv run ruff check .` 通过；`uv lock --check`、`uv build`、`architecture_check.py`、`security_check.py` 通过；`uv run alembic current && uv run alembic heads` 均为 `c8e1a4b72d09 (head)`；容器 E2E `tests/e2e/test_phase1b_e2e.py tests/e2e/test_phase2_rag.py` 2 passed。
+- `TEST_VERIFIED` 前端：`npm test -- --run` 40 文件 / 114 passed；`npm run typecheck`、`npm run lint`、`npm run build` 通过（保留既有大包警告）。浏览器核对：截图项目 `/runs` 显示 `RAG 2`、`需要关注 0`；检索 Run 展开可见输入、输出、`检索结果`（初检/融合/重排/最终上下文）和 `工具 / Skill 调用`；Trace 页显示 `本次执行`、输入输出、检索证据及 7 个阶段；三技能运行三条用例均可见输入、输出和 Skill 调用。665px 视口无横向溢出；控制台仅有既有 antd v5 / React 19 兼容性告警。
+- `SOURCE_VERIFIED`：本轮发现并修复两个真实问题：桥接 Span ID 曾超过 PostgreSQL `spans.id varchar(36)` 导致 HTTP 200 后持久化失败（LL-038）；截图项目历史 EvaluatorVersion 将集合字段按旧顺序存储，导致 `/evaluators` 500 和 BenchmarkVersion 422，现已按集合语义只读兼容（LL-039）。
+- `NOT_VERIFIED`：RAG 仓库 `tests/fixtures/golden_test_set.json` 仍没有 `expected_chunk_ids` / `expected_sources` 金标，不能计算正式 retrieval 指标；`query_knowledge_hub` 只返回检索片段，不生成最终回答，已写入 KI-027。正式成绩需人工补金标后再发布；这不是本轮接入阻塞。
+- 本轮无交付阻塞；真实模型与 PostgreSQL 环境均可用。等待技术负责人独立复核。
+
+### 2026-12-16 当前项目 RAG 连接与历史数据兼容 · READY_FOR_REVIEW
+
+- 用户截图所在项目 `phase1b-e2e-1796901975`（`d59a8560-ed94-4600-9757-3280e817505b`）原先只有内置 `rag-target` 和脚本 Agent，没有电气知识库目标。现已登记 `电气知识库 · 质量管理`（target `7a3c2b25-c91e-473a-aada-e9021e6e5d58`，version `52c60f3e-a6a4-40c1-9730-19309f8444bf`，`adapterName=electric-kb`），真实连接测试 `PASSED`，界面显示“账号已登录，HTTP 200”。
+- 截图中 `PL-0001` 的内部错误根因是：此前 Phase 4 分支写入了 16 个带 `implementation_version=evalhub-v1` 哈希的 TargetVersion 和 195 条带 `evidenceCoverage/evidenceProvenance` 的 schema v4 ExecutionResult；切回 `main/ljc` 后旧哈希与 `extra=forbid` 导致 500。没有改写数据库历史行。
+- 修复提交 `70002a0`：TargetVersion 同时接受当前哈希和 Phase 4 的 `evalhub-v1` 精确历史变体；ExecutionResult 增加可选只读证据字段并按原 Phase 4 哈希规则验证，v1/v2/v3 旧哈希规则保持不变。当前库只读校验 172/172 TargetVersion、195/195 schema v4 ExecutionResult 全部通过。
+- `TEST_VERIFIED`：`uv run ruff check .` 通过；`uv run pytest -q -m 'not postgres and not e2e' --tb=short` 295 passed / 36 deselected；PostgreSQL `32 passed / 299 deselected`；架构检查、安全检查、`uv lock --check` 通过。修复后 `/agent-report`、`/report`、`/agent-stability` 均返回 200；浏览器打开 `PL-0001?tab=trace` 无内部错误并显示 `scripted-agent` 及工具时间轴。
+- `SOURCE_VERIFIED`：当前项目原先生效的是截图项目而不是“电气知识库检索评测”；两个项目现在都登记了电气目标。完整 50 题真实 RAG Run 仍在项目 `94f813f7-aa37-470c-8713-9dcd443a3226`，Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` 保持 `COMPLETED`。
+- 本轮无交付阻塞。50 题数据集仍为未审诊断集，不作正式业务验收成绩。
+
+### 2026-12-16 模型配置与电气知识库 RAG 接入 · READY_FOR_REVIEW
+
+- 分支 `codex/rag-evaluation`，基线 `c3a73c86f8e3e89847827c40437c00ad068a91d8`（包含 `ljc` 最新提交）；实现提交 `0ffecf6`、`47bed8c`。不推送、不创建 PR。
+- 在项目“phase1b-e2e-1796901975”和“电气知识库检索评测”分别配置并激活 RAG、LLM、Agent 三类 `Qwen3.6-27B` 评分模型；均使用 `env://EVALHUB_QWEN_API_KEY`、`allowedHosts=["113.128.201.101"]`、`capabilities=["CHAT","STRUCTURED_OUTPUT","USAGE"]`、`maxConcurrency=8`、`extraParams={"chat_template_kwargs":{"enable_thinking":false},"max_response_bytes":2000000}`。两个项目均建立三类“综合符合度”提示词标准。`REAL_MODEL_VERIFIED`：6 个 Provider 真实连接测试和真实 Judge 结构化输出测试均为 `PASSED`。
+- 电气知识库接入已改为真实 HTTP API：登录、新建会话、绑定知识库、验证独占会话、知识问答。目标 `电气知识库 · 质量管理` 的版本 `8ab4160a-1586-4df7-a674-fe9991c4ca41` 连接测试 `PASSED`。配置只引用 `env://ELECTRIC_KB_USERNAME`、`env://ELECTRIC_KB_PASSWORD`。`SOURCE_VERIFIED`：电气后端会复用默认标题空会话，适配器通过唯一标题和搜索确认取得独占会话，最多重试 3 次，冲突时失败关闭，记录见 LL-036。
+- 检索字段按真实响应映射：优先 `local_doc_id`、切片 `id`、`similarity`、`document_name`、`local_kb_id`、`positions`；空 `chunks=[]` 保留为已采集空检索，缺版本/坏结构失败关闭。`knowledgeReview` 已接入 `LaneReport`，电气检索与既有知识库展示共用同一组件。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short` 293 passed / 36 deselected；`uv run pytest -q -m postgres --tb=short`（清空本地环境变量后）32 passed / 297 deselected；`uv run ruff check .`、架构检查、安全检查、`uv lock --check`、`uv build` 通过。前端 `npm test` 40 文件 / 111 项通过，`npm run lint`、`npm run build` 通过（保留既有大包警告）。
+- `TEST_VERIFIED` 真实 RAG 联调：质量管理 50 题未审诊断集，Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71` `COMPLETED`；50/50 Trial、50 ExecutionResult、50 Trace、50 个不同 conversation id。Recall@3=0.740、Precision@3=0.247、MRR=0.673、NDCG@3=0.690；`knowledgeReview` 37 命中 / 13 未命中，50 条均有 Trace。运行墙钟 6 分 15.16 秒（并发 2），50 条 Worker Trial 用时均值 14.961 秒、P95 21.918 秒、最大 25.398 秒。
+- 浏览器实测：`/models` 显示三类 Qwen 模型、使用中标签、`extraParams.enable_thinking=false`，编辑表单“关闭思考模式”已勾选；`/targets` 显示新目标；`/runs/{runId}?tab=overview` 显示共享知识库检索报告、37/50 命中与 13 未命中、四项冻结指标；`/traces?runId=...` 和 Trace 详情可打开。
+- `NOT_VERIFIED`：50 题仍是 `UNREVIEWED` 诊断集，数值只证明真实链路可用，不是业务正式验收成绩；没有进行 32 并发的压力测试。无交付阻塞。
+
+### 2026-12-15 RAG-REAL-01 电气知识库接入 · IN_PROGRESS
+
+- 入口 /electric-review，frontend/src/App.tsx、pages/{RagQuickRunPage,ElectricPage}.tsx、lib/electricScore{,.test}.ts。TEST_VERIFIED：npm run typecheck、lint、build（体积警告）、npm test 64 通过；浏览器核对入口及规则折叠，Node 复算本机 14 题主链观测 0/14，缺失不出分。MOCK_VERIFIED：证据组、Top K 和错版本。NOT_VERIFIED：未通过浏览器导入，未取得授权主链精排/送模或审批金标，代理匿名 401，不写库。
+
+- 本机业务审核页 scripts/electric_review.html：`uv run python -m scripts.electric_review <题集> <新HTML路径> --page`。同文争议和退回题只可保存草稿；导出后仍须以原题集校验审核 JSON 和独立登记指纹。NOT_VERIFIED：代理匿名 401，缺少授权评测身份，无公司成绩。
+
+- 正式检索成绩准备：scripts/electric_review.py 生成逐题审核单，electric_trace --live --review --review-hash 校验冻结版本并输出待独立复核的 assessment.json；tests/contract/test_electric_review.py。当前候选未审核，身份、实际索引版本及样本代表性未验证，不能发布。仅本地文件，不写库。
+
+- 最新增量：scripts/electric_trace.py --live 对比、scripts/electric_kb.py 可选 K 与摘录、tests/contract/test_electric_trace.py；电气后端 app/eval_retrieval.py 和 tests/test_eval_retrieval.py 支持按需截取 500 字。MOCK_VERIFIED：5 项在线对比夹具、7 项代理测试通过。NOT_VERIFIED：58120 旧进程匿名 401，当前缺少普通评测身份，需批准摘录范围与只读性后启动新版代理。未调用真实检索、未写库，未验证浏览器。复跑见 docs/23-electric-kb-retrieval.md。
+
+- TEST_VERIFIED：uv run python scripts/quality_gate.py --level task --task-id RAG-REAL-01 PASS（210 passed / 35 deselected / 8 warnings，Ragas ID 接口弃用）。git diff --check 通过。浏览器工具不允许 file URL，未实测展开。
+- 最新 TEST_VERIFIED：scripts/electric_trace.py 与 scripts/electric_kb.py 共用内存诊断，命令见 docs/23-electric-kb-retrieval.md。真实摘录 6 条（3 段不同文本），候选题 14 条；本机 Run 9123f200-f100-468d-af3d-6cd0e0f8a437，14 个 Trace，Recall@3 1、Precision@3 1/3、MRR@3 0.75、NDCG@3 0.8155。Ragas ID Recall 1、Precision 1/3。所有首条含原文，7 条为同分副本。HTML 与 JSON 重渲染一致。未经业务审核，非线上成绩。
+- TEST_VERIFIED：uv run pytest -q tests/contract/test_electric_trace.py tests/contract/test_electric_kb.py tests/contract/test_http_retrieval_observation.py 27 通过（先复现模块缺失、空白证据误判）；Ruff、architecture_check 通过。NOT_VERIFIED：浏览器交互、线上 RAGFlow、语义 Judge；本轮零写库，不运行 PostgreSQL、E2E、replay。下方为此前记录。
+
+- 补充：确认 Chrome 所用 7001 为本机 electric-kb-frontend（szm@dc69537）。新增 eval-export.html、src/evalExport.ts、src/utils/evalExport.ts、scripts/evalExport.test.mjs，未改聊天页。TEST_VERIFIED：node --test scripts/evalExport.test.mjs 2 通过；tsc --noEmit 通过；隐藏浏览器核对表单。MOCK_VERIFIED：导出夹具经 EvalHub build_cases 生成未审核候选。NOT_VERIFIED：Chrome 未连接后台浏览器工具，未导出真实文档，未发起真实检索。
+
+- TEST_VERIFIED：uv run python scripts/quality_gate.py --level task --task-id RAG-REAL-01 通过（201 passed / 35 deselected / 1 warning）；Ruff、架构与 git diff --check 通过。
+- 追加 09:48：scripts/electric_kb.py 支持授权切片制题、去文件名和重复切片、提交快照；adapters/offline.py、application/provenance.py、services/evalhub.py、worker/factory.py 复用 OfflineResultAdapter；工作台 display / RunDetailPage 标注离线来源、文档版本、相似度和仅检索语义。电气后端 app/eval_retrieval.py 新增实测 Span、普通用户限制，58120 已重启，匿名 401。参见 docs/23-electric-kb-retrieval.md、KI-025。
+- TEST_VERIFIED：uv run pytest -q tests/contract/test_electric_kb.py tests/integration/test_api.py::test_electric_replay_report 10 通过（隔离 PostgreSQL，含同快照两轮回放、报告及 Trace API）；电气后端 .venv/bin/python -m unittest discover -s tests -p test_eval_retrieval.py 6 通过。frontend npm run typecheck、npm test（59 通过）、npm run lint、npm run build 通过，构建包体警告。先复现缺 Trace、重复资产名、展示及权限错误后修复。
+- MOCK_VERIFIED：独立临时 Compose（本地镜像只读挂载源码、临时 PostgreSQL/Redis、API、Dispatcher、Celery Worker）使用两条 HTTP 夹具，Run ac8540f2-c180-48f8-a878-76e46e1ddfcc COMPLETED，4 指标各 2 有效，隔离环境已移除。隐藏浏览器夹具检查文档版本、相似度 0、仅检索说明及 Trace 链接。不是业务实测。
+- NOT_VERIFIED：常驻 58000 栈仍为旧镜像，未重启；尚无获准业务采集身份和可导入资料，未产生电气业务分数，未进行真实问答。未部署或提交。
+
+
+- 追加：见 [本地检索诊断](docs/23-electric-kb-retrieval.md)。电气后端 szm@c18bd73 新增 app/eval_retrieval.py、tests/test_eval_retrieval.py；原 app/config.py 工作区改动未编辑。EvalHub 新增 scripts/electric_kb.py、tests/contract/test_electric_kb.py。未修改公司部署。
+- TEST_VERIFIED：公司树接口仍为 502；数据库 SELECT 1 通过；本机 127.0.0.1:58120/catalog 无身份 401。MOCK_VERIFIED：电气后端 unittest 5 通过；EvalHub 13 项定向测试通过，含 HTTP 到 Runner 的版本不匹配测试。NOT_VERIFIED：缺业务身份，未取真实资料，未执行生产问答、正式 PostgreSQL 任务或工作台验收。仅本地候选诊断。
+
+- SOURCE_VERIFIED：本地电气后端的 retrieval/search、retrieval/exact 仅返回占位消息。独立检索不等于正式问答上下文。完整后端启动时会清理百科、图谱构建任务，未对共享环境执行该操作。
+- TEST_VERIFIED：EvalHub HTTP Adapter 配置了检索列表路径时，缺字段、null、空对象或字符串按映射错误处理；明确空数组保留为真实空检索。tests/contract/test_http_retrieval_observation.py 修复前 8 失败 1 通过，修复后 9 通过。
+- NOT_VERIFIED：尚需确认获准的业务库和普通只读访问方式；未回放业务问题、未采集原文、未产生电气评测分数。原型报告仅为内置示例。
+
+### 2026-12-15 RAG 客户原型 · READY_FOR_REVIEW
+
+- 2026-12-14 本机验收。入口为 Vite `127.0.0.1:5173` →「客户演示 / RAG 客户演示 · 知识库问答」→「RAG 快速评测」。API `127.0.0.1:58000`、Worker、Dispatcher、Recovery、Redis 与 PostgreSQL 使用现有 Compose 容器和数据卷。Compose Web 本轮由本机 Vite 提供页面。
+- 浏览器首轮 `2722d207-4d02-4930-bbd2-6e5a500e33a2` 为 `COMPLETED`（8 完成），但刚切到样本时曾看到旧 `PENDING` 行，无法下钻。先加入 `RunDetailPage.test.tsx` 回归并复现缺少「查看 Trace」，再令 `RunDetailPage.tsx` 按 Run 状态重新读取样本，并从最新样本列表按选中 ID 取记录。`RagQuickRunPage.tsx` 标明内置示例语料、BM25 召回 5 条候选、Top 3 评分与上下文、抽取式回答。
+- `TEST_VERIFIED` 本机 Chromium 连接真实 API、Worker 和 PostgreSQL，从默认 RAG 基线发起新 Run `83b9cf28-3108-4235-b41f-c03b3184bec1`，报告自动更新为 `COMPLETED`，8 个 Trial 均保存执行结果。Recall@3 / Precision@3 / MRR / NDCG@3 分别为 0.875 / 0.292 / 0.875 / 0.875。32 项有效、28 项达标、4 项未达标。`refund-1` 的 `refund#1` 第一。`account-2` 的 `privacy#2`、`payment#1`、`service#2` 均未命中，四个 0 分都来自这一条样本。打开 Trace `f03b18d0-3209-4bd8-a880-1199478b1881` 并选中 `context_selection`，时间轴包含 `bm25`。自动化从准备资产到 Trace 约 4.3 秒。
+- `TEST_VERIFIED` [演示手册](docs/handoffs/2026-12-15-rag-demo/演示手册.md)附启动命令、三分钟讲稿与备用路径。[离线 HTML](docs/handoffs/2026-12-15-rag-demo/EvalHub-RAG-客户演示.html)对应原始 Run `ddda7096-cf52-40a4-8af7-025b911a3cc6`。用 Chromium 离线模式通过本地文件打开，核对 Run 编号、四项指标、两条样本与 API 的真实数据一致，零 HTTP 请求。
+- `TEST_VERIFIED` 前端 `npm run typecheck`、`npm test`（18 文件、58 项通过）、`npm run lint`、`npm run build` 通过。构建保留既有 chunk 体积警告。F-02 补修原独立复核结论与范围仍按下节记录。 `uv run python scripts/quality_gate.py --level task --task-id P4-RAG-CUSTOMER-DEMO` 6 项通过，含后端 183 passed / 34 deselected。`handoff_check` 与 `git diff --check` 通过。
+
+### 2026-12-14 P4-F02-FIX-01 · READY_FOR_REVIEW
+
+针对独立审查记录中的两项缺陷做最小修复：Runner 保留 Adapter 显式 `tool_calls_collected=false`；旧 `configurable-http` 且 `result_schema_version < 3` 的空工具记录，在 Agent 稳定性与 Trace 读取时按未知处理，不写回或篡改历史 ExecutionResult。兼容范围由运行所用 Adapter 类型限定；其他来源及非空旧 HTTP 工具证据保持原语义。未修改迁移、历史哈希、EvaluationBatch、Result 或 Score，也未改变 pass@k/pass^k。
+
+- `TEST_VERIFIED`：先有失败复现。Runner 回归 `test_agent_repeated_trials_report_observed_stability` 验证显式 false 不被非空列表覆盖；PostgreSQL 回归 `test_legacy_http_empty_mapping_is_unknown_and_immutable` 验证 v2 HTTP 记录经过保存/读取后稳定性与 Trace 均为未知，哈希和账本行不变。
+- `TEST_VERIFIED`：`uv run pytest -q -m postgres --tb=short`：30 passed，187 deselected。
+- `TEST_VERIFIED`：`uv run pytest -q -m 'not postgres and not e2e' --tb=short`：183 passed，34 deselected；1 条既有 Ragas/langchain-community 弃用警告。Task Gate 再次执行相同非 PG/E2E 范围并通过。
+- `TEST_VERIFIED`：`uv run ruff check .`、`uv run python scripts/architecture_check.py`、`git diff --check` 均通过。`uv run python scripts/quality_gate.py --level task` 首次因过期 HANDOFF 指纹失败；修正文档并刷新元数据后须再运行。
+- `TEST_VERIFIED`：前端 `npm run typecheck`、`npm test`（18 files / 57 tests）、`npm run lint`、`npm run build` 均通过；build 保留既有大 chunk 警告。临时 lint 产物 `frontend/test-artifacts/p4-f02/check.cjs` 已删除，截图保留在被忽略目录。
+- `MOCK_VERIFIED`：本地 Chromium 确定性 API 夹具检查正常值、实测零、缺失/错误、报告与分布；截图在 `frontend/test-artifacts/p4-f02/`。该检查不等价于 Compose 全链路。
+- `NOT_VERIFIED`：未运行 Compose Web（当前 compose ps 无 web 服务）、API 路由与 Worker 全链路 E2E；未调用真实收费模型。PostgreSQL 集成测试使用正式配置的 PostgreSQL 测试库。
+- 变更包含旧兼容读取与 Runner 标志修复、回归测试、工作台兼容文档、KI-019、LL-036、审查交接记录。未提交、推送、合并、部署或创建 PR。工作区快照以本文件 harness-meta 与最终 Git 指纹为准。
+
+
+### 2026-12-14 P4-F02 · READY_FOR_REVIEW
+
+TEST_VERIFIED：`uv run python scripts/quality_gate.py --level task` PASS，包含 `uv run pytest -q -m 'not postgres and not e2e'` 182 passed / 33 deselected（第三方弃用警告 1 条）；`uv run python scripts/handoff_check.py` PASS。旧聚合器仅对正延迟计算平均与 P95，无观测为 null；不反推历史零延迟。Trace 和稳定性共用 `observed_usage`，仅用逐次调用补充缺失的 Token/费用。
+
+REPORTED：用户确认已审查 `codex/rag-minimal-loop@1976df55dc67af5e1ca53b6d97e0878c8798d120`，起始工作区干净，本轮按用户明确任务书实施。`CURRENT_TASK.md` 仍是上一轮 Agent 契约，未改写负责人审查记录。当前未提交快照见顶部 harness-meta；Phase 4 仍 NEEDS FIX。
+
+SOURCE_VERIFIED：工具仅明确采集计数；Usage 逐字段保留 null 与 0，Token 总量指标要求输入输出齐备。历史零值保守处理，旧哈希校验及不可变账本保留，规则见 `docs/22-frontend-workspace.md`。无迁移、依赖、Demo 或 Registry；Runner 仅对实测评分耗时取 max 时兼容空值，未改 Trial/评分流程或 pass 规则。
+
+- 后端 `src/evalhub/`：`domain/models.py`、`adapters/http.py`、`models/gateway.py`、`judges/openai_compatible.py`、`demos/{llm_agent,advanced_rag}.py`、`application/{agent_stability,agent_observability,trace_records}.py`、`aggregators/default.py`、`evaluators/{common,deepeval_adapter,ragas_adapter}.py`、`runner/engine.py`、`persistence/postgres.py`、`repositories/memory.py`。
+- 测试 `tests/`：`contract/test_agent_external_adapters.py`、`integration/test_{postgres_repository,runner}.py`、`unit/test_{agent_observability,agent_phase3_protocol,llm_agent_loop,model_gateway_tools,trace_records}.py`。
+- 前端 `frontend/src/`：`components/{TraceExplorer,AgentTelemetry.test}.tsx`（新增测试未跟踪，请纳入审查）、`pages/{RunDetailPage,RunDetailPage.test,TraceRecordsPage}.tsx`、`traces/TraceRecordView.tsx`。文档：本文件、工作台、KI-019、LL-036。
+- TEST_VERIFIED：TDD 先复现缺失工具生成 `{"0":2}`、实测 0 消失、历史零误判；真实 PostgreSQL 首轮 3 失败 1 通过。`uv run pytest -q -m postgres` 最终 29 passed / 186 deselected，含独立 Repository 回读及 Agent 报告、Trace 服务输出。`uv run ruff check .`、`uv run python scripts/architecture_check.py`、`git diff --check` 通过。
+- TEST_VERIFIED：`cd frontend` 下 `npm run typecheck`、`npm test`（18 文件 57 通过）、`npm run lint`、`npm run build` 通过，保留已有分包体积警告。
+- MOCK_VERIFIED：本地 Chromium 使用确定性接口夹具，正常、零、缺失与错误、报告和分布五组检查；截图位于本地 `frontend/test-artifacts/p4-f02/{normal,zero,missing,report,stability}.png`，不纳入源码快照。
+- NOT_VERIFIED：未跑真实浏览器至 Compose 全链路、未调用付费模型；旧版无证据零不可恢复。待技术负责人独立复核，无提交、推送、部署或 PR。
+
+### 历史交接（以下非本轮状态）
+
+当前任务：2026-12-14 用户批准的 RAG 最小闭环，分支 `codex/rag-minimal-loop`，基线 `main/c5e5c06`。仅本任务 CONDITIONAL PASS，待技术负责人独立审查；不更新 Phase 4 审查结论。`CURRENT_TASK.md` 仍记录上轮 Agent 任务。
+
+SOURCE_VERIFIED：`rag_demo` 冻结 8 条匹配语料、无外部 Provider 的 advanced-rag、四项基线及七项扩展两个 BenchmarkVersion。共用 Runner，未改历史数据或迁移。数据库 Head `d4f8a1c63b20`。Docker Compose 直接构建遇到中文路径 gRPC header 错误，使用临时 ASCII 路径复制 Dockerfile 所需构建输入并执行 docker build；API/Worker 使用新镜像，Vite 5173 代理 58000。
+
+TEST_VERIFIED：Playwright 新建项目、准备资产、提交、等待报告、打开通过和失败样本与 Trace。下列计数按 PostgreSQL scores 行统计，FAILED 为有效数值；每次 8 Trial、8 Trace，Target 执行失败、NOT_APPLICABLE、DATA_MISSING、EVALUATOR_ERROR 均为 0。
+
+| Run ID | 类型及状态 | 有效 | PASSED | FAILED | JUDGE_ERROR |
+|---|---|---:|---:|---:|---:|
+| `d25c5d06-02dc-483e-a82d-3c69eeb4b33f` | 确定性 COMPLETED | 32 | 28 | 4 | 0 |
+| `bc4359d8-1529-4a77-9120-2ec8a239539a` | MOCK_VERIFIED COMPLETED | 56 | 52 | 4 | 0 |
+| `51af17ac-f7e9-4e4c-b1a4-344f620ce956` | MOCK_VERIFIED 非法 JSON，COMPLETED_WITH_ERRORS，8 Trial INCOMPLETE | 48 | 44 | 4 | 8 |
+
+基线 DatasetVersion `28360e4a-14f2-4b91-943b-47b3de58f7ca`、TargetVersion `a2c1a9a1-f7a4-4cc1-b96a-1c8436a5fe8e`、BenchmarkVersion `a22b5185-63c9-4ff7-b571-24c37729aa96`。Recall@3/MRR/NDCG@3 均 0.875，Precision@3 约 0.292。refund-1 命中 refund#1；account-2 未命中，4 个真实零分。示例 Trace `105a7419-c15f-4bf8-8356-c18587e45f7a`。
+
+MOCK_VERIFIED：3 个原生 Ragas 经平台 JudgeProvider 执行，正常 24 个有效结果。非法 JSON 仅影响 Context Precision，8 个 numeric_value 均 NULL，基线 32 个有效结果保留。临时私网与 Mock 环境仅供测试，结束后恢复。真实模型 BLOCKED，未调用收费模型。旧候选集限制见 KI-024。
+
+TEST_VERIFIED：`npm run typecheck`、`npm test`（47）、`npm run lint`、`npm run build` 通过，Vite 大包警告。`uv run pytest -q -m 'not postgres and not e2e'` 161 通过、`-m postgres` 25 通过、`-m ragas tests/unit/test_ragas_native.py` 9 通过、`-m deepeval tests/unit/test_deepeval_adapter.py` 2 通过。单独运行 E2E Phase 1B、Phase 2、Worker Judge 共 3 通过；可选组计数不累加。`uv run ruff check .`、architecture_check、security_check、`uv lock --check`、`uv build` 通过。任务门禁命令 `uv run python scripts/quality_gate.py --level task`，结果见本地 quality-gate 报告。
+
+以下为上一轮交接：`P4-GOLDEN-PATH-01-FE`，在空项目总览提供确定性 Agent Golden Path 前端入口。
+
+本轮 follow-up：`P4-GOLDEN-PATH-01-FIX-01`，修正运行中报告请求时序、Agent
+报告入口参数和项目切换竞态。只修改前端与相关文档，不修改后端协议、Runner、
+Domain、Repository 或 API Route。
 
 验收标准：
 
@@ -62,11 +291,26 @@ Phase 1A、1B、1C、Phase 2、Phase 3 和 Phase 4 工作台软件实现已完�
 - 电气知识库单独接入，适配器 `electric-kb`。登录走 `/application/knowledge/api/v1/auth/login`，令牌在 `data.token.access_token`。账号只保存 `env://` 变量名。
 - 用例预览展开输入字段、附件和评测字段名。字段名来自已保存的预期结果，数值仍只在评测查看侧。导入继续用固定规则，不交给模型改写。
 - 转让定价测试集可以按文件夹或 ZIP 导入。manifest 指向的 case.json 和审计报告 PDF 会收成用例；预期结果不进入 Target 输入。
+- `agent_demo` Workspace Bootstrap 使用 `create_agent_cases()` 的 6 条匹配脚本 Agent 用例，每 Case 1 Trial，复用 DatasetVersion、TargetVersion、BenchmarkVersion、Run、Worker、Outbox、Report 和 Trace。重复 Bootstrap 复用同名父资产并生成新冻结版本，不覆盖旧版本。
+- 空项目总览新增“运行确定性 Agent 示例”入口。前端调用 `agent_demo` Bootstrap，使用返回的冻结版本 ID 和幂等键创建 Run，成功后跳转 Run 详情；按钮加载期间锁定，失败显示 Bootstrap、Run 或超时错误。
 
 ## 5. 正在进行
 
-P4-FIX-01（F-01 / KI-018）实现完成，状态 `READY_FOR_REVIEW`。尚未经过 Codex 复核。
-F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
+2026-12-16 当前项目 RAG 连接与历史 Phase 4 数据兼容修复已完成，状态 `READY_FOR_REVIEW`；截图中 `PL-0001` 的 500 已消除，当前项目 `/targets` 已显示电气知识库连接测试通过。
+
+2026-12-16 `codex/rag-evaluation` 已完成模型配置、`electric-kb` 真实接入、共享知识库报告与真实 50 题联调，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 Modular RAG 本地桥接、三技能 Trace、通用 Trace/用例输入输出与检索证据展示已完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 工作台导航收敛、全局项目栏、移动端导航抽屉和评测方案双栏布局已完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+P4-GOLDEN-PATH-01-FE 实现完成，状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+P4-GOLDEN-PATH-01-FIX-01 实现完成，状态 `READY_FOR_REVIEW`。Run 详情只在
+`COMPLETED` / `COMPLETED_WITH_ERRORS` 后请求报告，`QUEUED` / `RUNNING` 显示
+“报告将在运行完成后生成”；Golden Path 通过通用 `?tab=agent` 参数首次打开 Agent
+报告。Overview 的 Bootstrap 和 Run 创建返回后都会检查组件与项目是否仍有效，避免
+旧流程导航。F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 2026-12-14 模型配置页改成厂商预设。调用仍是现有 OpenAI-compatible Gateway，没有新增协议，也没有把 API Key 写入数据库或浏览器。
 
@@ -80,12 +324,14 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 6. 下一步
 
-1. 等待 Codex 复核 F-01。通过前不得把 KI-018 写成已通过审查。
-2. 复核通过后再处理 F-02 至 F-05。
-3. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
-4. 2026-12-14 已在本机重建 Compose 镜像并启动服务。容器 E2E 尚未运行。
-5. 不要自动进入 Phase 5。
-6. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
+1. 等待技术负责人复核工作台界面收敛与交互优化交付。
+2. 等待技术负责人复核 Modular RAG Skill Trace 与通用评测证据展示交付。
+3. 人工补齐 Modular RAG 题集的 `expected_chunk_ids` / `expected_sources` 后，再发布正式 retrieval 成绩。
+4. 等待技术负责人复核 `P4-GOLDEN-PATH-01-FE` 和 `P4-GOLDEN-PATH-01-FIX-01`。
+5. 复核通过后再处理 F-02 至 F-05。
+6. 提供公司 Chat、Judge、Embedding 和可选 Reranker 配置。
+7. 不要自动进入 Phase 5。
+8. EvalHub 自己的 Trace 记录已经接到已保存的 ExecutionResult。`langfusehub` 的用例接入、轨迹导入和失败回流仍未批准。不要把那边的 Runner、布尔分或 Langfuse 上游并进来。
 
 ## 7. 重要架构约束
 
@@ -102,11 +348,22 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 
 ## 8. 环境与服务状态
 
+2026-12-16 当前运行状态：
+
+- API `127.0.0.1:58000` `/api/v1/health` 返回 `{"status":"ok"}`；Worker、Dispatcher、Recovery 均为 healthy；PostgreSQL `127.0.0.1:55432`、Redis `127.0.0.1:56379` healthy。
+- 工作台由宿主机 Vite `http://127.0.0.1:58080/` 提供当前源码；Compose `web` 容器因 58080 被该 Vite 占用保持 Created，不影响页面验证。
+- 本机电气知识库后端运行在 `127.0.0.1:9000`（Worker 通过 `host.docker.internal:9000` 访问）。Qwen 兼容接口为 `http://113.128.201.101:8000/v1`，模型 `Qwen3.6-27B`；API 与 Worker 均已加载当前源码镜像。
+- 本地运行配置保存在仓库外 `~/.config/evalhub/local.env`，只包含变量名与本地占位/默认值；不得提交到仓库。Compose 需使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
+- 当前数据库主库 Alembic `c8e1a4b72d09`，与当前分支 head 一致。
+- 2026-12-16 追加：API/Worker 已重建并加载 `70002a0` 兼容修复；`d59a...` 项目目标 `电气知识库 · 质量管理` 连接测试通过；主库未修改历史账本。
+- 2026-12-16 追加：API、Worker、Dispatcher、Recovery 已用 `COMPOSE_BAKE=false docker build` 重建并重启，加载 `194940f`、`d42e416`、`328cd9e`；本地 Modular RAG 桥接监听 `127.0.0.1:59091`，Worker 可通过 `host.docker.internal:59091` 访问；截图项目当前流水线为 ALL 3 / Agent 1 / RAG 2。
+- 2026-12-16 界面优化由宿主机 Vite `127.0.0.1:58080` 直接加载 `415074e` 的 `frontend/` 源码与 `frontend/dist`，未重建 Python 镜像；`/reports`、`/traces`、`/evaluators` 已由应用内重定向接管。
+
 2026-12-14 本机环境已拉起。本地 `main` 已跟踪 `origin/main`。工作台提交是 `7ea1f4f`。下面的运行状态仍不是 Quality Gate 结果。
 
 - Python：`uv sync --group ragas --group deepeval` 已完成，虚拟环境在 `.venv`。`uv run evalhub --help` 可执行。
 - 前端：`frontend` 下 `npm ci` 已完成。
-- API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`。
+- API：`http://127.0.0.1:58000`，`/api/v1/health` 返回 `{"status":"ok"}`；2026-12-14 已用当前源码重建 API/Worker/Dispatcher/Recovery 镜像。
 - OpenAPI：`http://127.0.0.1:58000/docs`
 - 工作台：`http://127.0.0.1:58080/` 返回 HTTP 200。页面来自宿主机 `frontend/dist`，当前包是 `index-BFiAGAck.js`。创建测评可以勾选指标。打分页打开是指标表。报告上方是折线和柱状图，末尾是综合分析。项目下拉和创建项目只在项目总览。
 - Compose：api、worker、dispatcher、recovery、postgres、redis 为 healthy；web 在运行。
@@ -114,7 +371,7 @@ F-02 至 F-05 未开始。Phase 4 总体仍是 `NEEDS FIX`。
 - Redis：容器内 `6379`。宿主机端口是 `127.0.0.1:56521`。Windows 保留 TCP `56321–56420`，默认宿主机端口 `56379` 无法绑定。本地未纳入版本库的 `compose.override.yaml` 改宿主机端口，并把 `frontend/dist` 只读挂进 web 容器。
 - 本机另有 `python3.cmd`，供 Windows 上的项目 Hook 调用 `python3`。它不是产品代码。
 - 未开启私网放行，未设置 Mock Judge Secret，未启动本地 Mock OpenAI。
-- 本轮没有运行 Quality Gate、容器 E2E 或真实模型验收。Hook 不能代替手工 Quality Gate。
+- 本轮 `P4-GOLDEN-PATH-01-FIX-01` Task Gate 为 PASS，6 PASS / 0 FAIL / 0 SKIP / 0 BLOCKED。容器 E2E 与真实模型验收没有重跑。
 
 ## 9. 数据库迁移版本
 
@@ -123,6 +380,10 @@ c8e1a4b72d09
 ```
 
 `c8e1a4b72d09` 给评分模型增加类别和正在使用标记，并增加项目级评测标准表。`d4f8a1c63b20` 为项目增加分类和本地登录会话。Phase 3 的评测负载仍使用既有 JSONB。
+
+2026-12-16 未新增迁移；`uv run alembic current` 与 `uv run alembic heads` 均为 `c8e1a4b72d09`。
+
+2026-12-16 Modular RAG 本轮同样未新增迁移；Alembic current/head 均为 `c8e1a4b72d09`。
 
 ## 10. 启动命令
 
@@ -175,6 +436,113 @@ EVALHUB_PROVIDER_MOCK_URL=http://host.docker.internal:59090 \
 ```
 
 ## 12. 最近验证结果
+
+2026-12-16 `codex/rag-evaluation` 工作台界面收敛实际执行：
+
+```text
+cd frontend && npm test -- --run                    42 files / 118 passed
+cd frontend && npm run typecheck                    passed
+cd frontend && npm run lint                         passed
+cd frontend && npm run build                        passed (existing chunk warning)
+git diff --check                                    passed
+uv run python scripts/quality_gate.py --level task  PASS 10/10
+```
+
+```text
+浏览器桌面 1462×836：评测方案页双栏 768px + 372px，无横向溢出；
+  实际点选数据集、v1 版本、精确率指标后右侧摘要更新，重置恢复初始值；
+  Agent 类型切换后 RAG 模式禁用且摘要显示不适用。
+浏览器移动 665px：侧栏隐藏，顶栏“打开导航”可打开抽屉；评测方案单列；
+  shell 和 document 均无横向溢出。
+旧路由：/reports -> /runs（测评流水线）
+        /traces -> /trace-records（Trace 记录，显示 RAG 分组）
+        /evaluators -> /benchmarks（评测方案）
+```
+
+2026-12-16 `codex/rag-evaluation` Modular RAG 本轮实际执行：
+
+```text
+/Users/citlowl/Desktop/RAG/.venv/bin/python scripts/modular_rag_bridge.py \
+  --rag-root /Users/citlowl/Desktop/RAG --host 127.0.0.1 --port 59091
+curl http://127.0.0.1:59091/health
+curl http://127.0.0.1:59091/skills
+docker compose --env-file ~/.config/evalhub/local.env exec -T worker \
+  python -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:59091/health', timeout=10).status)"
+COMPOSE_BAKE=false docker build --progress=plain -t evalhub-phase3-test .
+docker tag evalhub-phase3-test evalhub-{api,worker,dispatcher,recovery}:latest
+COMPOSE_BAKE=false docker compose --env-file ~/.config/evalhub/local.env \
+  up -d --wait --no-build --force-recreate api worker dispatcher recovery
+uv run pytest -q -m 'not postgres and not e2e' --tb=short  301 passed / 37 deselected
+uv run pytest -q -m postgres --tb=short                    33 passed / 305 deselected
+uv run ruff check .                                        All checks passed
+cd frontend && npm test -- --run                           40 files / 114 passed
+cd frontend && npm run typecheck                           passed
+cd frontend && npm run lint                                passed
+cd frontend && npm run build                               passed (existing chunk warning)
+EVALHUB_E2E_BASE_URL=http://127.0.0.1:58000 \
+  uv run pytest -q -m e2e tests/e2e/test_phase1b_e2e.py tests/e2e/test_phase2_rag.py
+                                                            2 passed
+uv run alembic current && uv run alembic heads             c8e1a4b72d09 (head)
+uv lock --check                                            resolved 163 packages
+uv build                                                   wheel + sdist built
+uv run python scripts/architecture_check.py                PASS
+uv run python scripts/security_check.py                    PASS
+uv run python scripts/quality_gate.py --level task         PASS 10/10
+```
+
+2026-12-16 `codex/rag-evaluation` 本轮实际执行：
+
+```text
+uv run ruff check .                                      All checks passed
+uv run pytest -q -m 'not postgres and not e2e' --tb=short
+  293 passed, 36 deselected, 8 warnings
+EVALHUB_ALLOWED_TARGET_HOSTS= EVALHUB_ALLOWED_MODEL_HOSTS= \
+EVALHUB_ALLOW_PRIVATE_TARGETS=false EVALHUB_QWEN_API_KEY= \
+ELECTRIC_KB_USERNAME= ELECTRIC_KB_PASSWORD= \
+  uv run pytest -q -m postgres --tb=short
+  32 passed, 297 deselected
+uv run python scripts/architecture_check.py              PASS
+uv run python scripts/security_check.py                  PASS
+uv lock --check                                          resolved 163 packages
+uv build                                                 wheel + sdist built
+uv run alembic current && uv run alembic heads            c8e1a4b72d09 (head)
+cd frontend && npm test                                  40 files, 111 passed
+cd frontend && npm run lint                              passed
+cd frontend && npm run build                             passed (existing chunk warning)
+uv run python scripts/quality_gate.py --level task       PASS 10/10 (0 FAIL/SKIP/BLOCKED)
+```
+
+真实联调：
+
+```text
+Qwen3.6-27B Provider/RAG、LLM、AGENT 两类项目连接测试      6/6 PASSED
+Qwen3.6-27B JudgeConfig 真实结构化输出测试                 PASSED (675ms)
+electric-kb /conversations 3 路并发验证                     3/3 SUCCEEDED, 3 unique conversation ids
+Run 52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71                   COMPLETED, 50/50 trials
+  Recall@3=0.740  Precision@3=0.247  MRR=0.673  NDCG@3=0.690（均 50 valid）
+  knowledgeReview: 37 hit / 13 miss, 50 traces
+  wall time: 00:06:15.159; trial mean=14.961s, p95=21.918s, max=25.398s
+```
+
+浏览器核对：`/models` 显示三类 Qwen 模型与使用中标签、扩展参数 `enable_thinking=false`、编辑表单关闭思考模式已勾选；`/targets` 显示“电气知识库 · 质量管理”；`/runs/52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71?tab=overview` 显示共享知识库报告；`/traces?runId=...` 和 Trace 详情显示登录/新建会话/绑定知识库/知识问答。50 题仍是未审诊断集，未作为正式业务成绩发布。
+
+2026-12-16 截图项目修复复验：
+
+```text
+uv run pytest -q -m 'not postgres and not e2e' --tb=short   295 passed / 36 deselected
+uv run pytest -q -m postgres --tb=short                      32 passed / 299 deselected
+uv run ruff check .                                          All checks passed
+uv run python scripts/architecture_check.py                  PASS
+uv run python scripts/security_check.py                      PASS
+uv lock --check                                              resolved 163 packages
+POST /projects/d59a.../targets/.../connection-tests           PASSED (账号已登录, HTTP 200)
+GET  /projects/d59a.../runs/5d2bec.../agent-report             200
+GET  /projects/d59a.../runs/5d2bec.../report                   200
+GET  /projects/d59a.../runs/5d2bec.../agent-stability          200
+浏览器 /targets: 电气知识库 · 质量管理                        账号已登录，HTTP 200
+浏览器 /runs/5d2bec...?tab=trace                              无 Internal Server Error，显示 scripted-agent 与工具时间轴
+uv run python scripts/quality_gate.py --level task            PASS 10/10
+```
 
 2026-12-11 工作区冻结轮次，只记录本轮实际执行的命令：
 
@@ -723,11 +1091,24 @@ EvalHub 本仓库修了三处：
 - DeepEval Judge 指标未完成真实模型稳定性/成本验证。
 - 40 条 Agent 用例是合成候选，不是公司业务黄金集。
 - 真实 RAG 黄金集仍待业务专家审核。
+- Modular RAG 本地题集缺少检索金标切片/来源，`query_knowledge_hub` 只返回片段而非最终回答；正式 retrieval 指标已如实标为不适用，见 KI-027。
 - DNS pinning、SSO/RBAC/RLS、对象存储和正式前端未实现。
 
 详见 `docs/engineering/KNOWN_ISSUES.md`。
 
 ## 14. 阻塞项
+
+2026-12-16 系统版本对比与完整诊断报告无交付阻塞；项目级永久批准基线和屏幕阅读器/axe 自动化不在此次范围，记录为后续增强项。
+
+2026-12-16 评测指标恢复与实验对比重构无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
+
+2026-12-16 工作台界面收敛与交互优化无交付阻塞；仅未执行独立屏幕阅读器 / axe 自动化和真实触屏设备测试，记录为验证范围限制。
+
+2026-12-16 Modular RAG Skill Trace 与通用评测证据展示无交付阻塞；API、Worker、PostgreSQL、Redis、Qwen Judge 和本地桥接均可用。RAG 金标缺失只阻塞正式检索成绩，不阻塞本次 Trace 与证据展示交付。
+
+2026-12-16 当前项目 RAG 连接与历史数据兼容无阻塞；查询性兼容修复不修改历史账本。
+
+2026-12-16 本轮无交付阻塞。50 题质量数据集未业务审核，正式验收结论仍需人工审核后才能发布；这与本轮接入交付分开记录。
 
 真实模型验收 BLOCKED。当前缺少：
 
@@ -744,14 +1125,71 @@ Embedding 和 Reranker 配置是可选项，缺失只跳过对应能力，不阻
 
 ## 15. 最近 Git 基线
 
-本地 `main` 跟踪 `origin/main`：
+2026-12-16 当前分支 `codex/rag-evaluation`，基线 `c3a73c86f8e3e89847827c40437c00ad068a91d8`；代码提交：
 
 ```text
-7ea1f4f
-feat: publish the phase 4 evaluation workbench
+0ffecf6 fix: harden electric knowledge base RAG integration
+47bed8c feat(web): unify RAG knowledge review and model settings
+84061f6 docs: record electric RAG verification handoff
+70002a0 fix: keep phase 4 records readable across baselines
 ```
 
-远程：`https://github.com/citlowl081-zz/evalhub`。2026-12-14 已把登录、数据集导入、轨迹记录和模型配置提交到本地 `main`，比 `origin/main` 超前。推送被项目 Hook 拦住，还没有到 GitHub。`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有提交。没有运行 `scripts/quality_gate.py`，也没有进入 Phase 5。
+2026-12-16 Modular RAG 本轮实现 HEAD `328cd9e`，提交：
+
+```text
+194940f feat: expose inputs and retrieval evidence in traces
+d42e416 feat: bridge Modular RAG skills with native traces
+328cd9e fix: accept legacy evaluator set ordering
+```
+
+2026-12-16 工作台界面收敛实现 HEAD `415074e`，提交：
+
+```text
+415074e feat(web): streamline workspace navigation and evaluation plans
+```
+
+2026-12-16 评测指标恢复与实验对比重构实现 HEAD `2bd2b5f`，提交：
+
+```text
+2bd2b5f feat(web): restore metric catalog and rework experiment comparison
+```
+
+2026-12-16 系统版本对比与完整诊断报告实现 HEAD `6c0d125`，提交：
+
+```text
+c3b6ade feat: standardize target names and version publishing
+2fa586f feat: add typed version comparison model
+4e01813 feat: generate deterministic run diagnosis reports
+6c0d125 fix: keep diagnosis aligned with frozen evidence
+```
+
+`HANDOFF.md` 文档提交位于上述代码 HEAD 之后；未推送远程、未创建 PR、未进入 Phase 5。主库迁移 `c8e1a4b72d09`。
+
+当前开发分支为 `wz`，Golden Path 前端实现提交：
+
+```text
+1348e12
+feat(web): add deterministic agent golden-path entry
+```
+
+`P4-GOLDEN-PATH-01-FIX-01` 前端修复提交：
+
+```text
+657d7dd
+fix(web): gate reports until run completion
+```
+
+合并前复审修复提交：
+
+```text
+54a7271
+fix(web): prevent stale golden-path bootstrap reuse
+```
+
+`wz` 从本地 `main` 的 `44187b4` 创建；第一个任务契约提交为 `6b560ac`。本地
+`main` 仍停留在 `44187b4`，比 `origin/main` 多 6 个提交。`wz` 未推送远程。
+`compose.override.yaml`、`python3.cmd` 和 `qwen27-chat.json` 只留在本机，没有
+提交。没有进入 Phase 5。
 
 ## 16. 重要变更文件
 
@@ -767,6 +1205,7 @@ feat: publish the phase 4 evaluation workbench
 - `src/evalhub/application/agent_observability.py`
 - `src/evalhub/adapters/http.py`
 - `src/evalhub/adapters/electric.py`
+- `src/evalhub/domain/models.py`
 - `src/evalhub/adapters/offline.py`
 - `src/evalhub/api/routes.py`
 - `src/evalhub/services/evalhub.py`
@@ -777,6 +1216,52 @@ feat: publish the phase 4 evaluation workbench
 - `docs/20-agent-evaluation-implementation.md`
 - `docs/21-agent-experiment-and-validation.md`
 - `docs/adr/ADR-008-agent-observability-and-evidence-first-failure-attribution.md`
+- `src/evalhub/adapters/electric.py`
+- `src/evalhub/judges/openai_compatible.py`
+- `src/evalhub/api/routes.py`
+- `src/evalhub/persistence/postgres.py`
+- `src/evalhub/services/evalhub.py`
+- `frontend/src/reports/LaneReport.tsx`
+- `frontend/src/pages/ModelsPage.tsx`
+- `frontend/src/targets/ConnectWizard.tsx`
+- `frontend/src/targets/connectFlow.ts`
+- `tests/unit/test_electric_adapter.py`
+- `tests/unit/test_models.py`
+- `tests/unit/test_judge_errors.py`
+- `tests/unit/test_kb_review.py`
+- `tests/integration/test_api.py`
+- `docs/22-frontend-workspace.md`
+- `docs/23-electric-kb-retrieval.md`
+- `docs/engineering/LESSONS_LEARNED.md`
+- `scripts/modular_rag_bridge.py`
+- `frontend/src/traces/RetrievalView.tsx`
+- `frontend/src/traces/TraceRecordView.tsx`
+- `frontend/src/pages/RunDetailPage.tsx`
+- `frontend/src/reports/RunPanels.tsx`
+- `tests/contract/test_modular_rag_bridge.py`
+- `tests/integration/test_postgres_repository.py`
+- `frontend/src/App.tsx`
+- `frontend/src/layout/AppShell.tsx`
+- `frontend/src/pages/BenchmarksPage.tsx`
+- `frontend/src/pages/EvaluatorsPage.tsx`
+- `frontend/src/pages/ExperimentsPage.tsx`
+- `frontend/src/pages/ExperimentsPage.test.tsx`
+- `frontend/src/pages/RagQuickRunPage.test.tsx`
+- `frontend/src/reports/DiagnosisReport.tsx`
+- `frontend/src/reports/DiagnosisReport.test.tsx`
+- `frontend/src/pages/RunsPage.tsx`
+- `frontend/src/styles.css`
+- `frontend/src/layout/AppShell.test.tsx`
+- `frontend/src/pages/BenchmarksPage.test.tsx`
+- `src/evalhub/application/target_naming.py`
+- `src/evalhub/application/metric_semantics.py`
+- `src/evalhub/application/run_comparison.py`
+- `src/evalhub/application/run_diagnosis.py`
+- `skills/evalhub-run-diagnosis/SKILL.md`
+- `tests/unit/test_target_naming.py`
+- `tests/unit/test_run_comparison.py`
+- `tests/unit/test_run_diagnosis.py`
+- `tests/unit/test_summary_rates.py`
 
 ## 17. 下一会话恢复说明
 
@@ -804,3 +1289,19 @@ Phase 4 工作台已经实现。不要自动进入 Phase 5。
 手工 Quality Gate 仍需单独运行；Stop Hook 不能代替它。
 `langfusehub` 的上游导入仍未开始。EvalHub 自己的 Trace 记录目录已经可以浏览已保存轨迹。当前审查任务仍是等待 F-01 复核。
 电气知识库适配器是 `electric-kb`。项目「dianqi」里的「电气知识库」登录连接测试已通过。问答执行还没有跑。不要把这次登录写成评测通过。
+
+2026-12-16 更新：`electric-kb` 已完成真实问答和 50 题诊断 Run（`52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`），当前状态 `READY_FOR_REVIEW`；正式业务成绩仍待 50 题审核。运行 Compose 时使用 `docker compose --env-file ~/.config/evalhub/local.env ...`。
+
+2026-12-16 追加：当前截图项目 `phase1b-e2e-1796901975` 已登记 `电气知识库 · 质量管理`（version `52c60f3e-a6a4-40c1-9730-19309f8444bf`）。完整 50 题集在项目 `电气知识库检索评测`，切换项目后可查看真实诊断 Run `52fe0dd2-c8e3-44da-b1a1-3d61a7aa4f71`；当前截图项目 `PL-0001` 的 Trace 已恢复可读。
+
+2026-12-16 Modular RAG 追加：截图项目已登记 `Modular RAG · 知识库查询` 和 `Modular RAG · MCP Skills`；流水线保留两次成功运行：PL-0003 `95104ed1-5948-44bd-8881-399fdc6d5370`（5 题检索 Trace，未标金标、指标不适用）和 PL-0002 `242691d3-6786-47b6-9a0e-5fa2ca0c2618`（三技能 Trace，Qwen 3/3）。打开 Run 详情的“用例”或“Trace”即可查看输入、输出、检索阶段、Skill 调用与完整观测。桥接启动命令见本文件第 3 节；当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 界面优化追加：导航已收敛为 9 项，旧“评测报告 / 评测指标 / Trace 分析”页面删除但保留 URL 重定向；项目切换栏在所有页面可见，窄屏使用抽屉导航。评测方案页改为双栏并带实时配置摘要，打开 `http://127.0.0.1:58080/benchmarks` 即可查看。当前状态 `READY_FOR_REVIEW`。
+
+2026-12-16 追加：根据用户确认，恢复“评测指标”独立页面和导航项（`/evaluators`），保留“评测方案”命名，以及旧“评测报告 / Trace 分析”页面移除和 URL 重定向。实验对比已改为自动选择 A/B 运行对，展示固定条件摘要、中文不可比原因、指标差值及逐题对比；打开 `http://127.0.0.1:58080/experiments` 和 `http://127.0.0.1:58080/evaluators` 可查看。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 追加：完成系统规范命名、同 Target 多版本发布、类型化版本对比和完整诊断报告。诊断入口为 Run 详情“诊断”页，接口为 `GET /api/v1/projects/{projectId}/runs/{runId}/diagnosis`，可带 `baselineRunId`；项目内 Skill 位于 `skills/evalhub-run-diagnosis/SKILL.md`。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 工作台展示修复：最近项目改为只保存项目 ID、名称和类型到 `localStorage`，登录后校验仍存在才自动进入；无记录或项目失效时显示可搜索项目选择页，不再自动打开「海关」或最旧项目。数据集只读列表接口补充最新版本排序后的 `caseTypes`，页面按实际 `caseType` 分组、只展示有数据的分组，并把 `kind` 单独作为黄金集/候选集/自定义/演示集等来源展示；新建和导入也把任务类型与来源类型分开提交。评测指标每个名称只显示最新版和 `vN` 标签，旧版本通过展开行查看。流水线合并名称与被测系统、重分配列宽并改为固定表格布局；被测系统、Trace、数据集和指标表都在表格内部横向滚动。Trace 分组接口补充 `canonicalName`/`displayName`，页面按本地时间显示到分钟。用户可见的「RAG」统一为「知识库」，内部枚举值仍为 `RAG`；旧项目分类「海关」按 Agent、「电气」按知识库只读兼容，不改历史数据。全站顶栏不再重复显示项目类型标签，项目总览按类型进入正确创建流程，最近测评使用规范标题，未分类项目不再套用海关流程示例。验证：前端 `50` 个测试文件 / `148` 项通过，`npm run typecheck`、`npm run lint`、`npm run build` 通过；定向 PostgreSQL API 与 Trace 测试 `3` 项通过；浏览器在 `1600`、`1366`、`768`、`390` 四档检查项目总览、数据集、流水线、被测系统、Trace、实验对比、评测指标、评测方案和模型配置，页面无横向溢出，窄屏横向滚动留在表格内部；真实数据核对 50 题集仍为 50 条，`电气知识库检索评测` 可创建知识库测评并列出全部 4 个 RAG 数据集，旧截图项目按知识库/Agent 分组并显示来源标签。未执行独立屏幕阅读器/axe 自动化；无新增交付阻塞。`uv run python scripts/quality_gate.py --level task` 通过（10/10 PASS）。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。
+
+2026-12-16 项目选择器与题库扩展：项目选择器按正式项目优先排序，`130` 个 `phase1b-e2e-*`、`debug-*`、`pytest-e2e-*`、`worker-judge-*` 等自动化记录默认收起，展开后按“类别 · 月日时分”显示，不再直接展示 epoch ID；正式项目标签明确区分“知识库 / 电气知识库检索评测”和“客户演示 · 知识库问答”，旧 ID 仍可搜索。数据集页标题明确显示当前项目名，切换客户演示项目时只显示 8 条演示数据，切换电气项目时显示 16、50、66 三套题库。最近记录若指向自动化项目，登录后不再自动进入，而是回到正式项目选择页并给出提示。原 50 题集保持不动并继续可见；新增 `质量管理 · 16题 V5扩展 · 历史坏例/边界/对抗 · 未审诊断`（dataset `04610e00-ef93-41b1-ab1b-2cb3120bff10`，version `cebed5ed-ce83-4b68-8dca-fc28b266af7b`），含 6 条历史坏例复测、5 条边界、3 条对抗/噪声、2 条规程条款改写，均带固定标准证据、样本设计元数据、确定性检索评分规则和 `UNREVIEWED_CANDIDATE` 标记，没有虚构生产请求。16 题单跑 Run `ed0f4b77-ea19-42fd-b7fe-ebfde5fcd0c5` 为 `COMPLETED`：16/16 成功、16 Trace，Recall@3 `0.500`（8/16）、Precision@3 `0.167`、MRR `0.427`、NDCG@3 `0.446`。随后建立 `质量管理 · 66题 V5 · 50原题及16扩展切片 · 未审诊断`（dataset `97f76315-9629-4873-9848-af464b9d3f5d`，version `03408f0c-b78a-4eb8-a13d-9d8c05247f72`）并完成单次真实复检 Run `6f8977df-dc6e-474b-8351-580b0531d33e`：`COMPLETED`，66/66 成功、66 ExecutionResult、66 Trace、墙钟 `344.10` 秒，Recall@3 `0.682`（45/66）、Precision@3 `0.227`、MRR `0.614`、NDCG@3 `0.631`。66 题 Run 分切片 Recall@3：V4 原题 50 条 `0.740`、历史坏例 6 条 `0.333`、边界 5 条 `0.400`、对抗/噪声 3 条 `1.000`、规程改写 2 条 `0.500`；21 次未命中中 14 次返回已知同摘录副本，严格指标不计为命中，已登记 `KI-028`。复现脚本为 `scripts/electric_quality_extension.py`，16 题入口为 `.evalhub/electric/quality-v5.jsonl` 对应 `--submit`，66 题合并文件由 `--include-base` 生成；临时扩到 2 个 Worker 已完成并恢复为 1 个，最终 Compose 服务全部 healthy。验证：前端 `50` 个测试文件 / `152` 项通过，后端非 PostgreSQL 测试 `320` 项通过，`npm run typecheck`、`npm run lint`、`npm run build`、`uv run ruff check .` 通过；浏览器确认正式项目标签清晰、展开测试记录后名称在桌面和 390px 下均不截断、旧 ID 可搜索、自动化最近项目不会抢占登录入口，数据集页明确显示当前项目并同时可见 16、50、66 三套题库。所有历史原始 50 题数据未改写。`uv run python scripts/quality_gate.py --level task` 通过（10/10 PASS）。当前状态 `READY_FOR_REVIEW`，等待技术负责人独立复核。

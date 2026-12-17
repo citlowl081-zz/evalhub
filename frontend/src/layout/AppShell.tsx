@@ -7,20 +7,22 @@ import {
   ExperimentOutlined,
   FileSearchOutlined,
   FormOutlined,
+  MenuOutlined,
   NodeIndexOutlined,
   SettingOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Form, Input, Modal, Select } from "antd";
-import { useState, type ReactNode } from "react";
+import { Button, Checkbox, Drawer, Form, Input, Modal, Select } from "antd";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation, text } from "../lib/display";
 import { toast } from "../lib/toast";
-import { PROJECT_PLATFORMS, platformLabel, projectPlatform } from "../projects/platform";
+import { projectViews, visibleProjectViews } from "../projects/groupProjects";
+import { PROJECT_PLATFORMS, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
-import { selectedNavKey, sidebarFor } from "./nav";
+import { selectedNavKey, sidebarFor, type SidebarGroup } from "./nav";
 
 const icons: Record<string, ReactNode> = {
   "/": <DashboardOutlined />,
@@ -36,6 +38,54 @@ const icons: Record<string, ReactNode> = {
   "/experiments": <BarChartOutlined />,
 };
 
+function pageLabel(groups: SidebarGroup[], current: string): string {
+  return groups.flatMap((group) => group.items).find((item) => item.key === current)?.label ?? "项目总览";
+}
+
+function NavigationGroups({
+  groups,
+  current,
+  onNavigate,
+}: {
+  groups: SidebarGroup[];
+  current: string;
+  onNavigate: (key: string) => void;
+}) {
+  return (
+    <>
+      {groups.map((group) => (
+        <div key={group.label}>
+          <div className="nav-label">{group.label}</div>
+          {group.items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={item.key === current ? "nav-item active" : "nav-item"}
+              aria-current={item.key === current ? "page" : undefined}
+              onClick={() => onNavigate(item.key)}
+            >
+              {icons[item.key]}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Brand({ username }: { username?: string }) {
+  return (
+    <div className="brand-lockup">
+      <div className="brand-mark">E</div>
+      <div className="brand-copy">
+        <strong>EvalHub</strong>
+        <small>{username}</small>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -44,68 +94,135 @@ export function AppShell() {
   const platform = projectPlatform(session?.category);
   const groups = sidebarFor(platform);
   const current = selectedNavKey(location.pathname, platform);
-  const onOverview = location.pathname === "/";
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [showAutomated, setShowAutomated] = useState(false);
+  const [projectSearch, setProjectSearch] = useState("");
+  const contentRef = useRef<HTMLDivElement>(null);
   const projects = useQuery({
     queryKey: ["workspace-projects", session?.username],
     queryFn: ({ signal }) => api.listWorkspaceProjects(session?.token ?? "", signal),
   });
-  const options = (projects.data?.data ?? []).map((item) => ({
-    value: text(item.id),
-    label: `${platformLabel(text(item.category))} / ${text(item.name)}`,
-    projectName: text(item.name),
-    category: text(item.category) || "未分类",
+  const views = useMemo(
+    () =>
+      projectViews(
+        (projects.data?.data ?? []).map((item) => ({
+          id: text(item.id),
+          name: text(item.name),
+          category: text(item.category) || "未分类",
+          createdAt: text(item.createdAt),
+        })),
+      ),
+    [projects.data],
+  );
+  const automatedCount = views.filter((item) => item.automated).length;
+  const options = visibleProjectViews(views, {
+    showAutomated,
+    query: projectSearch,
+    selectedId: session?.projectId ?? null,
+  }).map((item) => ({
+    value: item.id,
+    label: item.optionLabel,
+    title: item.rawName,
+    searchText: item.searchText,
+    projectName: item.rawName,
+    category: item.category,
   }));
+  const currentView = views.find((item) => item.id === session?.projectId);
+  useEffect(() => {
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+    setNavOpen(false);
+  }, [location.pathname]);
+  const logout = () => {
+    leave();
+    navigate("/login");
+  };
+  const openItem = (key: string) => {
+    navigate(key);
+    setNavOpen(false);
+  };
 
   return (
     <div className="shell">
       <aside className="sidenav">
-        <div className="brand-lockup">
-          <div className="brand-mark">E</div>
-          <div className="brand-copy">
-            <strong>EvalHub</strong>
-            <small>{session?.username}</small>
-          </div>
-        </div>
+        <Brand username={session?.username} />
         <div className="nav-groups">
-          {groups.map((group) => (
-            <div key={group.label}>
-              <div className="nav-label">{group.label}</div>
-              {group.items.map((item) => (
-                <button
-                  key={item.key}
-                  className={item.key === current ? "nav-item active" : "nav-item"}
-                  onClick={() => navigate(item.key)}
-                >
-                  {icons[item.key]}
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          ))}
+          <NavigationGroups groups={groups} current={current} onNavigate={openItem} />
+
         </div>
         <div className="sidenav-foot">
-          <button
-            className="nav-quiet"
-            onClick={() => {
-              leave();
-              navigate("/login");
-            }}
-          >
+          <button type="button" className="nav-quiet" onClick={logout}>
             退出登录
           </button>
         </div>
       </aside>
+      <Drawer
+        className="mobile-nav-drawer"
+        placement="left"
+        width={280}
+        open={navOpen}
+        onClose={() => setNavOpen(false)}
+        title={<Brand username={session?.username} />}
+      >
+        <div className="drawer-nav">
+          <div className="nav-groups">
+            <NavigationGroups groups={groups} current={current} onNavigate={openItem} />
+          </div>
+          <div className="sidenav-foot">
+            <button type="button" className="nav-quiet" onClick={logout}>
+              退出登录
+            </button>
+          </div>
+        </div>
+      </Drawer>
       <div className="shell-main">
-        {onOverview ? (
-          <header className="workspace-bar">
+        <header className="workspace-bar">
+          <div className="workspace-context">
+            <Button
+              className="mobile-nav-toggle"
+              type="text"
+              icon={<MenuOutlined />}
+              aria-label="打开导航"
+              onClick={() => setNavOpen(true)}
+            />
+            <span className="workspace-label">当前项目</span>
             <Select
               className="project-picker"
               value={options.some((item) => item.value === session?.projectId) ? session?.projectId : undefined}
               loading={projects.isLoading}
               options={options}
-              placeholder={session?.projectName ? `${platformLabel(session.category)} / ${session.projectName}` : "选择项目"}
+              showSearch
+              optionFilterProp="searchText"
+              notFoundContent="没有匹配的项目"
+              onSearch={setProjectSearch}
+              onDropdownVisibleChange={(open) => {
+                if (!open) {
+                  setProjectSearch("");
+                }
+              }}
+              dropdownRender={(menu) => (
+                <div className="project-picker-dropdown">
+                  {menu}
+                  {automatedCount > 0 ? (
+                    <div
+                      className="project-picker-toggle"
+                      onMouseDown={(event) => event.stopPropagation()}
+                    >
+                      <Checkbox
+                        checked={showAutomated}
+                        onChange={(event) => setShowAutomated(event.target.checked)}
+                      >
+                        {`显示自动化测试记录（${automatedCount}）`}
+                      </Checkbox>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              aria-label="切换项目"
+              placeholder={currentView?.optionLabel ?? session?.projectName ?? "选择项目"}
               onChange={(value) => {
                 const picked = options.find((item) => item.value === value);
                 if (!picked) {
@@ -116,15 +233,20 @@ export function AppShell() {
                   projectName: picked.projectName,
                   category: picked.category,
                 });
-                navigate("/");
+                navigate(projectChangePath(location.pathname));
               }}
             />
-            <Button type="primary" onClick={() => setCreating(true)}>
+          </div>
+          <div className="workspace-actions">
+            <span className="workspace-page-label">{pageLabel(groups, current)}</span>
+            <Button onClick={() => setCreating(true)}>
               创建项目
             </Button>
-          </header>
-        ) : null}
-        <Outlet key={session?.projectId ?? "no-project"} />
+          </div>
+        </header>
+        <div className="shell-content" ref={contentRef}>
+          <Outlet key={session?.projectId ?? "no-project"} />
+        </div>
       </div>
       <Modal
         title="创建项目"
@@ -178,4 +300,14 @@ export function AppShell() {
       </Modal>
     </div>
   );
+}
+
+function projectChangePath(pathname: string): string {
+  if (/^\/(?:runs|reports)\/[^/]+$/.test(pathname)) {
+    return "/runs";
+  }
+  if (pathname.startsWith("/trace-records/")) {
+    return "/trace-records";
+  }
+  return pathname || "/";
 }
