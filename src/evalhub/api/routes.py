@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import (
     APIRouter,
+    Body,
     Depends,
     File,
     Form,
@@ -27,12 +28,19 @@ from evalhub.api.schemas import (
     AgentCompatibilityRequest,
     BenchmarkCreateRequest,
     BenchmarkVersionRequest,
+    DatasetCaseCreateRequest,
+    DatasetCaseUpdateRequest,
     DatasetCreateRequest,
     DatasetCreateResponse,
+    DatasetUpdateRequest,
+    EvaluationStandardRequest,
+    EvaluationStandardUpdateRequest,
     JudgeConfigRequest,
+    JudgeScoreRequest,
     LoginRequest,
     LoginResponse,
     ModelProviderCreateRequest,
+    ModelProviderUpdateRequest,
     ModelProviderVersionRequest,
     ProjectCreateRequest,
     ProjectCreateResponse,
@@ -52,6 +60,7 @@ from evalhub.application.provenance import (
     public_secret_ref,
     worker_can_execute,
 )
+from evalhub.application.scoring_standards import require_prompt, require_scoring_case_type
 from evalhub.application.task_flows import list_task_flows, require_task_flow
 from evalhub.domain.models import CaseType, ModelProviderPurpose, Project
 from evalhub.persistence.postgres import PostgresRepository
@@ -165,6 +174,39 @@ def list_datasets(
     return _paginate(repository.list_datasets(), page, page_size)
 
 
+@router.patch("/projects/{project_id}/datasets/{dataset_id}")
+def update_dataset(
+    dataset_id: str,
+    payload: DatasetUpdateRequest,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.update_dataset(
+            dataset_id,
+            name=payload.name,
+            kind=payload.kind,
+            description=payload.description,
+        )
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="dataset not found") from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="同名数据集已存在") from exc
+
+
+@router.delete("/projects/{project_id}/datasets/{dataset_id}", status_code=204)
+def delete_dataset(
+    dataset_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_dataset(dataset_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "引用" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="dataset not found") from exc
+
+
 @router.post("/projects/{project_id}/datasets/{dataset_id}/versions/import")
 async def import_dataset(
     dataset_id: str,
@@ -224,6 +266,49 @@ def publish_dataset_version(
     return PublishResponse(versionId=version_id)
 
 
+@router.post(
+    "/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/unfreeze",
+    response_model=PublishResponse,
+)
+def unfreeze_dataset_version(
+    dataset_id: str,
+    version_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> PublishResponse:
+    del dataset_id
+    try:
+        repository.unfreeze_dataset_version(version_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        status_code = 409 if "不能" in message else 404
+        raise HTTPException(status_code=status_code, detail=message) from exc
+    return PublishResponse(status="DRAFT", versionId=version_id)
+
+
+@router.post("/projects/{project_id}/datasets/{dataset_id}/cases")
+def add_dataset_case(
+    dataset_id: str,
+    payload: DatasetCaseCreateRequest,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.add_dataset_case(
+            dataset_id=dataset_id,
+            case_key=payload.caseKey.strip(),
+            case_type=CaseType(payload.caseType),
+            query=payload.query,
+            fields=payload.fields,
+        )
+    except RepositoryError as exc:
+        message = str(exc)
+        if message == "dataset not found" or "not found" in message:
+            raise HTTPException(status_code=404, detail="dataset not found") from exc
+        status_code = 409 if any(word in message for word in ("不能", "解冻", "已存在")) else 422
+        raise HTTPException(status_code=status_code, detail=message) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/projects/{project_id}/dataset-versions/{version_id}")
 def get_dataset_version(
     version_id: str,
@@ -268,6 +353,59 @@ def list_dataset_cases(
     return _page(rows, page, page_size, total)
 
 
+@router.get("/projects/{project_id}/dataset-versions/{version_id}/structure")
+def get_dataset_structure(
+    version_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.dataset_structure(version_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="dataset version not found") from exc
+
+
+@router.patch("/projects/{project_id}/dataset-versions/{version_id}/cases/{case_id}")
+def update_dataset_case(
+    version_id: str,
+    case_id: str,
+    payload: DatasetCaseUpdateRequest,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.update_draft_case(
+            version_id,
+            case_id,
+            query=payload.query,
+            fields=payload.fields,
+        )
+    except RepositoryError as exc:
+        message = str(exc)
+        if "不能" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        status_code = 404 if "not found" in message else 422
+        raise HTTPException(status_code=status_code, detail=message) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/projects/{project_id}/dataset-versions/{version_id}/cases/{case_id}",
+    status_code=204,
+)
+def delete_dataset_case(
+    version_id: str,
+    case_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_draft_case(version_id, case_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "不能" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail=message) from exc
+
+
 @router.get("/projects/{project_id}/dataset-versions/{version_id}/evaluation-view")
 def get_dataset_evaluation_view(
     version_id: str,
@@ -293,9 +431,23 @@ def create_target(
 
 @router.get("/projects/{project_id}/targets")
 def list_targets(
-    repository: PostgresRepository = Depends(get_repository),
+    service: EvalHubService = Depends(get_service),
 ) -> list[dict]:
-    return repository.list_targets()
+    return service.list_targets()
+
+
+@router.delete("/projects/{project_id}/targets/{target_id}", status_code=204)
+def delete_target(
+    target_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_target(target_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "引用" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="target not found") from exc
 
 
 @router.post("/projects/{project_id}/model-providers")
@@ -307,17 +459,77 @@ def create_model_provider(
         provider_id = service.create_model_provider(
             name=payload.name,
             purpose=payload.purpose,
+            case_type=payload.caseType,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"id": provider_id, "name": payload.name, "purpose": payload.purpose}
+    return {
+        "id": provider_id,
+        "name": payload.name,
+        "purpose": payload.purpose,
+        "caseType": payload.caseType,
+    }
+
+
+@router.patch("/projects/{project_id}/model-providers/{provider_id}")
+def update_model_provider(
+    provider_id: str,
+    payload: ModelProviderUpdateRequest,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.update_model_provider(
+            provider_id,
+            name=payload.name,
+            case_type=payload.caseType,
+        )
+    except RepositoryError as exc:
+        message = str(exc)
+        if "不能" in message or "只有" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="model provider not found") from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="同名模型已存在") from exc
+
+
+@router.post("/projects/{project_id}/model-providers/{provider_id}/activation")
+def activate_model_provider(
+    provider_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.activate_model_provider(provider_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "请先" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="model provider not found") from exc
+
+
+@router.delete("/projects/{project_id}/model-providers/{provider_id}", status_code=204)
+def delete_model_provider(
+    provider_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_model_provider(provider_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "不能" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="model provider not found") from exc
 
 
 @router.get("/projects/{project_id}/model-providers")
 def list_model_providers(
     repository: PostgresRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_model_provider_versions()
+    rows = repository.list_model_provider_versions()
+    for row in rows:
+        if row.get("secretRef"):
+            row["secretRef"] = public_secret_ref(str(row["secretRef"]))
+        row["extraParams"] = sanitize_value(row.get("extraParams") or {})
+    return rows
 
 
 @router.post("/projects/{project_id}/model-providers/{provider_id}/versions")
@@ -363,7 +575,6 @@ def get_model_provider_version(
     except RepositoryError as exc:
         raise HTTPException(status_code=404, detail="model provider version not found") from exc
     payload["secretRef"] = public_secret_ref(str(payload["secretRef"]))
-    payload["extraParams"] = None
     return sanitize_value(payload)
 
 
@@ -416,7 +627,7 @@ def get_target_version(
         raise HTTPException(status_code=404, detail="target version not found") from exc
     adapter_name = str(payload["adapterName"])
     payload["adapterConfig"] = sanitize_value(payload["adapterConfig"])
-    payload["executionClass"] = execution_class_for_adapter(adapter_name)
+    payload["executionClass"] = execution_class_for_adapter(adapter_name, payload["adapterConfig"])
     payload["workerExecutable"] = worker_can_execute(adapter_name)
     return payload
 
@@ -441,6 +652,30 @@ def publish_target_version(
     del target_id
     repository.publish_version("target", version_id)
     return PublishResponse(versionId=version_id)
+
+
+@router.post("/projects/{project_id}/electric-knowledge")
+async def electric_knowledge(
+    kb: Annotated[str | None, Body(max_length=36)] = None,
+    query: Annotated[str | None, Body(max_length=2000)] = None,
+    save: Annotated[bool, Body()] = False,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    from evalhub.services.electric import connect
+
+    return sanitize_value(await connect(service, kb, query, save))
+
+
+@router.post("/projects/{project_id}/target-versions/{version_id}/retrieval-preview")
+async def retrieval_preview(
+    version_id: str,
+    query: Annotated[str, Body(embed=True, min_length=1, max_length=2000)],
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(await service.preview_kb(version_id, query))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/targets/{target_id}/versions/{version_id}/connection-tests")
@@ -468,6 +703,13 @@ def create_benchmark(
             description=payload.description,
         )
     }
+
+
+@router.get("/projects/{project_id}/benchmarks/overview")
+def benchmark_overview(
+    service: EvalHubService = Depends(get_service),
+) -> list[dict]:
+    return sanitize_value(service.benchmark_overview())
 
 
 @router.get("/projects/{project_id}/benchmarks")
@@ -564,6 +806,80 @@ def list_agent_environments(
             "dataset version",
         )
     )
+
+
+def _standard_http_error(exc: RepositoryError) -> HTTPException:
+    if str(exc) == "这一类已经有提示词标准":
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=404, detail="evaluation standard not found")
+
+
+@router.get("/projects/{project_id}/evaluation-standards")
+def list_evaluation_standards(
+    repository: PostgresRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_evaluation_standards()
+
+
+@router.post("/projects/{project_id}/evaluation-standards")
+def create_evaluation_standard(
+    payload: EvaluationStandardRequest,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        require_scoring_case_type(payload.caseType)
+        prompt = require_prompt(payload.promptTemplate)
+        return repository.create_evaluation_standard(
+            name=payload.name.strip(),
+            case_type=payload.caseType,
+            prompt_template=prompt,
+            standard_text=payload.standard.strip(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        raise _standard_http_error(exc) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="同一类下已有同名标准") from exc
+
+
+@router.patch("/projects/{project_id}/evaluation-standards/{standard_id}")
+def update_evaluation_standard(
+    standard_id: str,
+    payload: EvaluationStandardUpdateRequest,
+    repository: PostgresRepository = Depends(get_repository),
+) -> dict:
+    try:
+        prompt = None if payload.promptTemplate is None else require_prompt(payload.promptTemplate)
+        if payload.caseType is not None:
+            require_scoring_case_type(payload.caseType)
+        return repository.update_evaluation_standard(
+            standard_id,
+            name=None if payload.name is None else payload.name.strip(),
+            case_type=payload.caseType,
+            prompt_template=prompt,
+            standard_text=None if payload.standard is None else payload.standard.strip(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        raise _standard_http_error(exc) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="同一类下已有同名标准") from exc
+
+
+@router.delete(
+    "/projects/{project_id}/evaluation-standards/{standard_id}",
+    status_code=204,
+)
+def delete_evaluation_standard(
+    standard_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_evaluation_standard(standard_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="evaluation standard not found") from exc
 
 
 @router.get("/projects/{project_id}/judge-configs")
@@ -664,11 +980,12 @@ def create_run(
     service: EvalHubService = Depends(get_service),
 ) -> RunCreateResponse:
     try:
-        run, trials = service.create_run(
+        run, trials = service.start_run(
             name=payload.name,
             experiment_name=payload.experimentName,
             experiment_allowed_changes=payload.experimentAllowedChanges,
             benchmark_version_id=payload.benchmarkVersionId,
+            dataset_version_id=payload.datasetVersionId,
             target_version_id=payload.targetVersionId,
             evaluator_version_ids=payload.evaluatorVersionIds,
             judge_config_version_ids=payload.judgeConfigVersionIds,
@@ -712,6 +1029,26 @@ def list_runs(
     )
 
 
+@router.get("/projects/{project_id}/runs/board")
+def run_board(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+    lane: str | None = Query(default=None, pattern="^(AGENT|RAG|LLM|OTHER)$"),
+    status_filter: str | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, max_length=200),
+    order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return service.run_board(
+        lane=lane,
+        status=status_filter,
+        query=q,
+        newest_first=order == "desc",
+        page=page,
+        page_size=page_size,
+    )
+
+
 @router.get("/projects/{project_id}/runs/{run_id}")
 def get_run(
     run_id: str,
@@ -727,6 +1064,20 @@ def get_run_progress(
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return _not_found(service.run_progress, run_id, "run")
+
+
+@router.delete("/projects/{project_id}/runs/{run_id}", status_code=204)
+def delete_run(
+    run_id: str,
+    repository: PostgresRepository = Depends(get_repository),
+) -> None:
+    try:
+        repository.delete_run(run_id)
+    except RepositoryError as exc:
+        message = str(exc)
+        if "进行" in message:
+            raise HTTPException(status_code=409, detail=message) from exc
+        raise HTTPException(status_code=404, detail="run not found") from exc
 
 
 @router.post("/projects/{project_id}/runs/{run_id}/cancel")
@@ -784,9 +1135,19 @@ def list_trace_records(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     query: str | None = Query(default=None, alias="q", max_length=200),
+    group_by: str | None = Query(default=None, alias="groupBy", pattern="^run$"),
+    hide_legacy: bool = Query(default=False, alias="hideLegacy"),
+    lane: str | None = Query(default=None, pattern="^(RAG|AGENT|LLM|OTHER)$"),
     service: EvalHubService = Depends(get_service),
 ) -> dict:
-    return service.list_trace_records(page=page, page_size=page_size, query=query)
+    return service.list_trace_records(
+        page=page,
+        page_size=page_size,
+        query=query,
+        group_by=group_by,
+        hide_legacy=hide_legacy,
+        lane=lane,
+    )
 
 
 @router.get("/projects/{project_id}/traces/{trace_id}")
@@ -869,8 +1230,53 @@ def rescore_run(
             execution_result_id=payload.executionResultId,
             evaluator_version_ids=payload.evaluatorVersionIds,
             idempotency_key=idempotency_key,
+            judge_config_version_id=payload.judgeConfigVersionId,
         )
     except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/judge-scores",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def judge_score_run(
+    run_id: str,
+    payload: JudgeScoreRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8)],
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return service.judge_score_run(
+            run_id=run_id,
+            standard_id=payload.standardId,
+            idempotency_key=idempotency_key,
+        )
+    except (RepositoryError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/judge-scores")
+def list_judge_scores(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return {"data": sanitize_value(service.judge_scores(run_id))}
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+
+
+@router.post("/projects/{project_id}/runs/{run_id}/analysis")
+async def analyze_run(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(await service.analyze_run(run_id))
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -880,6 +1286,20 @@ def get_report(
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return sanitize_value(_not_found(service.run_report, run_id, "summary"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/diagnosis")
+def get_diagnosis(
+    run_id: str,
+    baseline_run_id: str | None = Query(default=None, alias="baselineRunId"),
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    try:
+        return sanitize_value(
+            service.run_diagnosis(run_id, baseline_run_id=baseline_run_id)
+        )
+    except RepositoryError as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/agent-stability")
@@ -906,6 +1326,14 @@ def get_agent_report(
     service: EvalHubService = Depends(get_service),
 ) -> dict:
     return sanitize_value(_not_found(service.run_agent_report, run_id, "summary"))
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/trace-analysis")
+def get_trace_analysis(
+    run_id: str,
+    service: EvalHubService = Depends(get_service),
+) -> dict:
+    return sanitize_value(_not_found(service.run_trace_analysis, run_id, "run"))
 
 
 @router.get("/projects/{project_id}/runs/{run_id}/attributions")

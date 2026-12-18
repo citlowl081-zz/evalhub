@@ -201,6 +201,27 @@ async def test_step_metrics_and_recovery_rate() -> None:
 
 
 @pytest.mark.asyncio
+async def test_recovery_is_one_when_every_tool_succeeds() -> None:
+    execution = _execution(
+        calls=[
+            ToolCallRecord(
+                tool_call_id="call-ok",
+                sequence_no=0,
+                tool_name="query_order",
+                arguments={"order_id": "1"},
+                status="OK",
+            )
+        ]
+    )
+
+    result = await _evaluate(RecoverySuccessRateEvaluator(threshold=1.0), execution)
+
+    assert result.status.value == "PASSED"
+    assert result.score.value.numeric == 1.0
+    assert result.score.reason == "没有失败的工具"
+
+
+@pytest.mark.asyncio
 async def test_missing_agent_steps_is_data_missing_not_zero() -> None:
     execution = _execution().model_copy(update={"agent_steps": []})
 

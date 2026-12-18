@@ -2,6 +2,12 @@
 
 > 只记录可在代码、测试或历史文档中核实的长期问题。每条必须有根因和防复发规则。
 
+## LL-036 默认零与实测零不能混用
+
+- Phase 4 P4-F02：默认 0、`or 0`、按配置路径标记已采集，以及用正数判断存在性，分别制造虚假零和丢失真实零。序列化后无法靠字段是否出现恢复旧记录的意图。
+- 防复发：按字段保存 null；空列表需要采集证据；仅在有观测时计算统计量；旧格式保留原哈希验证规则。不要把 LLM 调用时长之和当目标延迟。兼容规则应结合旧记录来源，不可只依据缺失标志猜测；Runner 仅在标志为 None 时推断采集，不得覆盖采集方显式 false。
+- 回归：`test_telemetry_only_counts_observed_values`、`test_agent_telemetry_round_trip`、`test_execution_hash_remains_compatible_with_phase2_payload`、`test_legacy_http_empty_mapping_is_unknown_and_immutable`、`test_agent_repeated_trials_report_observed_stability`、`AgentTelemetry.test.tsx`。F-02 为 NEEDS FIX；P4-F02-FIX-01 状态 READY_FOR_REVIEW。
+
 ## LL-001 Claim 时误锁共享 Run 行
 
 - 发生阶段：Phase 1B。
@@ -355,4 +361,172 @@
 - 涉及文件：`src/evalhub/api/routes.py`、`src/evalhub/persistence/postgres.py`。
 - 回归测试：`test_workspace_queries_keep_hidden_context_and_real_pagination`。
 - 防复发规则：一个列表响应只能有一处分页，并返回 total。
+- 当前状态：已解决。
+
+## LL-031 Judge 只看到截断的报告和无用的附件编码
+
+- 发生阶段：Phase 4 海关 Target 联调。
+- 问题描述：海关报告约 30 万字，适配器只存前 2 万字，Judge 一直只评了约 6.6% 的报告；同时 `{input}` 带着 7 万多字符的审计报告 PDF base64。把完整数据放进 `output` 后，Judge 提示词达到 1.4 MB，返回 HTTP 400，Trial 变成 INCOMPLETE。
+- 触发条件：Target 返回大报告或用例带附件，且使用通用 `rubric_judge`。
+- 根本原因：适配器用字符数截断代替内容处理；报告 93% 是内联样式 HTML；Judge 把整个 `target_input` 和 `output` 原样序列化。
+- 修复措施：`output.report` 存去样式后的完整正文（约 2.2 万字）；原始报告和结构化结果放业务终态；Judge 省略 `contentBase64`，提示词超过预算时按 `##` 章节分段评分并按字数加权汇总，任一段失败即 JUDGE_ERROR。Judge 输入从 62,924 token 降到 16,214 token，且覆盖完整报告。
+- 涉及文件：`src/evalhub/adapters/customs.py`、`src/evalhub/evaluators/judge_backed.py`。
+- 回归测试：`tests/unit/test_rubric_judge_report.py`、`test_intake_cases_submit_the_form_and_start_the_analysis`。
+- 防复发规则：不要按字符数截断要评测的内容；先确认 Judge 实际收到的提示词大小和内容。
+- 当前状态：已解决。
+
+## LL-032 页面改动反复构建镜像，把 Docker 虚拟磁盘撑满
+
+- 发生阶段：Phase 4 工作台联调。
+- 问题描述：每次改页面都 `docker compose up --build web`。BuildKit 留下约 1.25GB 的依赖层，缓存堆到几十 GB。`docker_data.vhdx` 只增不减，并且当时不是稀疏文件，引擎在构建时内存不足后停止，工作台打不开。
+- 触发条件：为了看前端改动而重建 web 镜像。
+- 根本原因：镜像构建把 `npm ci` 和 `vite build` 放进 BuildKit；虚拟磁盘的高水位不会随缓存删除下降。
+- 修复措施：页面用宿主机 `npm run build`，`compose.override.yaml` 把 `frontend/dist` 只读挂进 web。构建缓存已清空，虚拟磁盘压缩后约 16.7GB。本机 `daemon.json` 把 BuildKit 保留量限在 8GB。
+- 涉及文件：`AGENTS.md`、`.cursor/rules/docker-dev.mdc`、本机 `compose.override.yaml`（不入库）。
+- 回归测试：无自动化测试。核对 `docker system df` 的 Build Cache 为 0，且 `58080` 返回宿主机包名。
+- 防复发规则：改 `frontend/` 不重建镜像。只有 Python、Dockerfile 或锁文件变了才重建对应服务，并设置 `COMPOSE_BAKE=false`。禁止 `docker system prune -a` 和删除数据卷。
+- 当前状态：已解决。
+
+## LL-033 空项目的实验对比没有去处，切换项目还会留下上一次的选择
+
+- 发生阶段：Phase 4 实验对比页。来自 `wz` 分支，合入时没有改本仓库的页面配色。
+- 问题描述：项目没有评测任务时，两个 Run 下拉框是空的，页面仍提示去选择。切换 Run 后，上一次的批次选择还在；切换项目后，页面本地状态也可能留在上一个项目。
+- 触发条件：空项目打开实验对比，或选中 Run 后切换 Run、切换右上角项目。
+- 根本原因：只处理了比较结果，没有处理 Run 列表为空；上游选择变化时没有清空批次；页面没有按项目重新挂载。
+- 修复措施：没有任务时给出创建入口；左右 Run 不能选同一条；更换 Run 时清空对应批次；项目变化时按 `projectId` 重新挂载页面。
+- 涉及文件：`frontend/src/pages/ExperimentsPage.tsx`、`frontend/src/layout/AppShell.tsx`。
+- 回归测试：`frontend/src/pages/ExperimentsPage.test.tsx`。
+- 防复发规则：远端数据驱动的控件要写明没有数据时怎么办；上游选择一变就清空下游；项目切换要隔离页面本地状态。
+- 当前状态：已解决。
+
+## LL-034 重复 Bootstrap 会撞上同名数据集的唯一约束
+
+- 发生阶段：Phase 4 Agent Golden Path。来自 `wz` 分支。
+- 问题描述：同一项目第二次请求 `agent_demo` Bootstrap 时，再插入同名 Dataset，触发 `datasets_project_id_name_key`。
+- 触发条件：同一项目重复执行 Workspace Bootstrap。
+- 根本原因：Bootstrap 每次都新建父资产，没有把“名称唯一的父资产”和“可以追加的冻结版本”分开。
+- 修复措施：先按名称复用 Dataset、Target、Benchmark，再创建新的版本。旧版本保持不变。
+- 涉及文件：`src/evalhub/services/evalhub.py`。
+- 回归测试：`tests/integration/test_api.py::test_agent_demo_bootstrap_creates_frozen_matching_assets`。
+- 防复发规则：可以重复点的引导只能追加新版本或返回已有快照，不能再插入同名父资产，也不能覆盖旧版本。
+- 当前状态：已解决。
+
+## LL-035 重新评分没有写回运行汇总
+
+- 发生阶段：Phase 4 海关报告。
+- 问题描述：指标已经重新评出分数，页面上的评测覆盖仍按最初那次计算，试用状态也停在不完整。
+- 触发条件：对已有执行做 RESCORE，主批次里同一指标仍是 DATA_MISSING。
+- 根本原因：汇总每个试用只保留一个评分批次，后一次重评分会盖住主批次；重评分结束时也不回写试用状态和汇总。
+- 修复措施：分母沿用主批次的指标清单，同名指标取最新一次结果。重评分结束后更新试用状态并保存汇总。
+- 涉及文件：`src/evalhub/aggregators/default.py`、`src/evalhub/runner/engine.py`。
+- 回归测试：`tests/unit/test_rescore_coverage.py`。
+- 防复发规则：后补的分数必须替换同一指标的旧结果，不能另算一套覆盖率，也不能改试用状态。
+- 当前状态：已解决。
+
+## LL-036 外部知识库空会话复用导致并发 Trial 串话
+
+- 发生阶段：电气知识库 RAG 真实联调。
+- 问题描述：电气知识库 `POST /conversations/` 会复用标题为默认值且尚无消息的空会话；两个 Worker 并发创建 Trial 会话时拿到同一 conversation id，后续问答可能共享上下文。
+- 触发条件：同一账号并发执行多个 `electric-kb` Trial，且首次创建与绑定知识库之间发生重叠。
+- 根本原因：外部会话接口的“复用空会话”语义与评测要求的 Trial 隔离冲突；只绑定知识库不改变默认标题，下一次创建仍可复用该会话。
+- 修复措施：适配器把会话标题改为包含 `run_id`、`trial_id`、`attempt_id` 的唯一标题，绑定后等待稳定窗口并通过会话搜索确认标题仍归本 Trial 所有；冲突时重新创建，最多 3 次，无法取得独占会话则失败关闭。
+- 涉及文件：`src/evalhub/adapters/electric.py`、`tests/unit/test_electric_adapter.py`。
+- 回归测试：`test_shared_conversation_is_replaced_before_asking_the_question`；真实后端 3 路并发验证得到 3 个不同 conversation id。
+- 防复发规则：外部系统提供“获取或复用”对象语义时，评测适配器必须在发送业务输入前验证对象为本次 Trial 独占；不得假定创建接口每次都返回新对象。
+- 当前状态：已解决。
+
+## LL-037 分支切换后旧 schema 数据不可读导致历史 Run 返回 500
+
+- 发生阶段：从 `codex/phase4-convergence` 切回 `main/ljc` 基线后，打开截图项目的历史 `PL-0001` Trace。
+- 问题描述：历史 TargetVersion 因哈希包含 Phase 4 的 `implementation_version=evalhub-v1` 而校验失败；195 条 schema v4 ExecutionResult 带有 `evidenceCoverage`、`evidenceProvenance` 字段，当前模型 `extra=forbid` 直接拒绝，API 返回 Internal Server Error。
+- 触发条件：当前代码读取由另一条分支写入、随后数据库迁移被降级掉字段的历史记录。
+- 根本原因：哈希协议和持久化 schema 演进后，没有保留旧分支数据的只读兼容路径；数据库对齐不能代替应用层兼容校验。
+- 修复措施：TargetVersion 仅接受当前哈希和精确的 `evalhub-v1` 历史变体；ExecutionResult 保留可选证据字段并按 Phase 4 同一规则校验历史哈希；不修改数据库账本历史，新记录仍按当前默认 schema 写入。
+- 涉及文件：`src/evalhub/domain/models.py`、`tests/unit/test_models.py`。
+- 回归测试：`test_target_version_accepts_phase4_catalog_hash`、`test_execution_result_accepts_phase4_evidence_fields`；只读校验当前库 172 个 TargetVersion、195 条 schema v4 ExecutionResult 全部通过，`PL-0001` 报告与 Trace 接口返回 200。
+- 防复发规则：修改冻结哈希或持久化字段前，必须同时设计跨分支只读兼容验证；不得静默重写历史账本行，也不得在降级后假设旧数据不存在。
+- 当前状态：已解决。
+
+## LL-038 外部 Trace 的 Span ID 超过持久化字段长度
+
+- 发生阶段：Modular RAG 本地真实联调。
+- 问题描述：桥接服务把包含完整 `toolCallId` 的字符串用作 `spanId`，HTTP 返回 200 后，Worker 在写入 PostgreSQL `spans.id varchar(36)` 时触发 `StringDataRightTruncation`，5 个 Trial 全部变成 `PLATFORM_FAILED`。
+- 触发条件：外部适配器生成超过 36 字符的 Span ID，且目标执行本身成功。
+- 根本原因：桥接契约只按 Pydantic 字符串接受了指标，没有对齐 PostgreSQL 主键长度；目标响应映射错误没有在外部边界提前暴露。
+- 修复措施：桥接以 `uuid5` 生成 36 字符根/阶段 Span ID，保留真实父子关系；契约测试同时验证 Span ID 长度、父 Span 引用和 ConfigurableHTTPAdapter 映射。
+- 涉及文件：`scripts/modular_rag_bridge.py`、`tests/contract/test_modular_rag_bridge.py`。
+- 回归测试：`test_query_trace_maps_native_stages_tool_call_and_retrieval`、真实 PostgreSQL Run `95104ed1-5948-44bd-8881-399fdc6d5370`。
+- 防复发规则：外部 Trace 入口生成的所有 ID 必须满足 Domain/数据库约束，并在真实持久化前做契约验证；不能把 HTTP 200 当成 Trace 已保存。
+- 当前状态：已解决。
+
+## LL-039 历史 EvaluatorVersion 集合顺序被误判为不可变冲突
+
+- 发生阶段：截图项目 Modular RAG 评测创建。
+- 问题描述：历史 EvaluatorVersion 把 `required_fields`、`supported_modes` 以旧顺序存入 JSONB；`save_evaluator` 按列表顺序比较，导致 `/evaluators` 返回 500、BenchmarkVersion 创建返回 422。
+- 触发条件：读取由旧基线写入、集合内容相同但 JSON 数组顺序不同的内置评测器版本。
+- 根本原因：不可变校验比较了序列化顺序，而不是集合语义；历史行不能被改写。
+- 修复措施：内置评测器版本存在时按集合内容比较 `required_fields` 和 `supported_modes`，语义相同时只读复用，不改写历史行；语义不同仍拒绝覆盖。
+- 涉及文件：`src/evalhub/persistence/postgres.py`、`tests/integration/test_postgres_repository.py`。
+- 回归测试：`test_legacy_unsorted_evaluator_sets_remain_read_only_compatible`；截图项目 `/evaluators` 返回 200，真实评测可创建。
+- 防复发规则：冻结集合字段的比较必须先归一化为集合；跨基线读取保持只读兼容，禁止为了通过校验重写历史账本。
+- 当前状态：已解决。
+
+## LL-040 显式列宽在 Ant Design 自动表格布局下仍会被长文本挤扁
+
+- 发生阶段：Phase 4 测评流水线、被测系统和 Trace 列表的 1366/1600 宽度检查。
+- 问题描述：代码里已经给列分配了宽度，但“名称/数据集/评测运行”等长文本列仍把“进度”“状态”等列挤成竖排。
+- 触发条件：Ant Design/rc-table 未设置 `tableLayout="fixed"`，浏览器按 `table-layout: auto` 重新分配列宽。
+- 根本原因：`scroll.x` 只决定表格最小宽度，不保证自动布局遵循列宽；长单元格会扩张，短列会被压缩。
+- 修复措施：流水线、被测系统、Trace、数据集和指标表显式设置 `tableLayout="fixed"`，为每列定义宽度，并让 `scroll.x` 等于或略高于列宽总和；长文本在单元格内省略并保留完整标题。
+- 涉及文件：`frontend/src/pages/RunsPage.tsx`、`frontend/src/pages/TargetsPage.tsx`、`frontend/src/pages/TraceRecordsPage.tsx`、`frontend/src/pages/DatasetsPage.tsx`、`frontend/src/pages/EvaluatorsPage.tsx`。
+- 回归测试：`RunsPage.test.tsx`、`TargetsPage.test.tsx`、`TraceRecordsPage.test.tsx`；浏览器在 1600、1366、768、390 检查表格列宽与页面溢出。
+- 防复发规则：带显式列宽和内部滚动的表格必须同时设置 `tableLayout="fixed"`，并在真实浏览器检查渲染后的列宽；单元测试断言列宽常量不能替代浏览器列宽检查。
+- 当前状态：已解决。
+
+## LL-041 自动化测试项目混入正式项目选择器，正式评测集像“消失”了
+
+- 发生阶段：Phase 4 工作台多轮 E2E/调试之后。
+- 问题描述：项目下拉中有 130 多个 `phase1b-e2e-*`、`debug-*`、`pytest-e2e-*` 等自动化记录，按创建时间倒序排在正式项目前面；登录后的最近项目还可能是旧测试项目，用户找不到「电气知识库检索评测」中的 50 题集。
+- 触发条件：长期本地联调积累大量测试项目，且测试项目没有与正式项目分开呈现。
+- 根本原因：项目列表直接展示数据库中的全部历史名称和顺序，没有面向用户的项目分类、默认收起策略或自动化记录命名规则。
+- 修复措施：集中建立前端展示模型：正式项目优先，自动化测试项目默认收起并按“类别 · 月日时分”命名；原始项目名保留给搜索和调试；最近记录若是自动化项目，不再抢占登录入口，而是回到正式项目选择页并提示原因。没有删除或改写历史项目。
+- 涉及文件：`frontend/src/projects/groupProjects.ts`、`frontend/src/layout/AppShell.tsx`、`frontend/src/pages/ProjectCatalogPage.tsx`。
+- 回归测试：`groupProjects.test.ts`、`ProjectCatalogPage.test.tsx`、`AppShell.test.tsx`；真实浏览器确认默认只显示 2 个正式项目、130 个自动化记录可展开且名称不截断，旧 ID 仍可搜索。
+- 防复发规则：测试生成的项目必须与正式项目在展示层隔离；不要把内部 ID、epoch 时间戳和测试夹具名直接暴露为主要导航标签。
+- 当前状态：已解决。
+
+## LL-042 通用运行报告漏返回逐题指标，知识库概览显示“没有算出指标”
+
+- 发生阶段：66 题电气知识库复检 Run `PL-0009`（`6f8977df-dc6e-474b-8351-580b0531d33e`）展示核对。
+- 问题描述：报告顶部已有 Recall@3、Precision@3、MRR、NDCG@3 的 66 题汇总值，但下方“检索指标”、综合分析和分析助手显示没有可用指标；数据库中的 Trial、ExecutionResult、Trace 和评分结果均完整存在。
+- 触发条件：知识库或通用 LLM Run 使用通用 `run_report()` 接口，而前端 `LaneReport` 通过报告里的逐题 `metricResults` 构建热力图和总体指标。
+- 根本原因：`run_agent_report()` 已经返回 `metricResults`，通用 `run_report()` 只返回了 `metrics` 汇总，没有把仓库中已有的最新逐题指标结果带入同一报告契约。
+- 修复措施：在 `EvalHubService.run_report()` 返回现有 `_latest_metric_results(run_id)`；不重新评分、不修改历史评分批次或数据库数据，并让报告卡片标题保持单行、说明文字在空间不足时换行。
+- 涉及文件：`src/evalhub/services/evalhub.py`、`tests/unit/test_kb_review.py`、`frontend/src/styles.css`。
+- 回归测试：`test_electric_kb_report_uses_the_shared_knowledge_review` 先复现 `metricResults` 缺失并断言逐题指标；真实 API 核对 `PL-0009` 返回 264 条结果（4 个指标 × 66 个样本），浏览器确认 KPI、热力图、各指标总体/状态、综合分析和分析助手均恢复。
+- 防复发规则：凡是使用共享 `LaneReport` 的报告接口，都必须同时提供 `metrics` 汇总和逐题 `metricResults`；新增报告分支时用同一契约测试覆盖，不得让汇总页与逐题页读取两套不兼容的数据形状。
+- 当前状态：已解决。
+
+## LL-043 项目类型只过滤了部分页面，配置页仍跨类型混排
+
+- 发生阶段：用户要求“选中知识库就全部展示知识库、选中 Agent 就全部展示 Agent”，并反馈部分按钮点击没有反应。
+- 问题描述：总览、流水线和创建表单已经按项目类型过滤，但数据集、被测系统、评测方案、评测指标、模型配置、提示词管理、Trace 记录和实验对比仍展示全部类型；RAG/LLM 空项目还显示 Agent 示例入口。历史分类 `Agent Demo` 被直接当成 `AGENT DEMO` 传给接口，触发 `query.lane` 校验失败并回退到混合内容。
+- 触发条件：切换知识库/Agent 项目，或在 `Agent Demo` 历史项目打开流水线与 Trace；页面级过滤未覆盖分页接口时还会出现总数和页面数据不一致。
+- 根本原因：项目类型没有作为全站唯一作用域读取，各页面各自决定是否过滤；后端 Trace 列表没有类型过滤参数；部分异步按钮只写页面底部结果或只发请求，没有 loading、成功和错误反馈。
+- 修复措施：所有项目页面统一使用 `projectPlatform(session.category)` 归一为 `RAG`、`AGENT` 或 `LLM`；数据集、目标、方案、指标、模型、提示词、实验对比和创建表单按当前类型过滤，未分类项目才保留跨类型选择；Trace 服务端增加 `lane` 过滤后再分页；取消运行、模型连接测试、候选集载入等按钮增加可见 loading、弹窗或 toast 反馈。
+- 涉及文件：`frontend/src/projects/platform.ts`、`frontend/src/pages/DatasetsPage.tsx`、`TargetsPage.tsx`、`BenchmarksPage.tsx`、`EvaluatorsPage.tsx`、`ModelsPage.tsx`、`StandardsPage.tsx`、`TraceRecordsPage.tsx`、`ExperimentsPage.tsx`、`RunCreatePage.tsx`、`RunDetailPage.tsx`、`OverviewPage.tsx`、`frontend/src/targets/ConnectWizard.tsx`、`src/evalhub/services/evalhub.py`、`src/evalhub/api/routes.py`。
+- 回归测试：`platform.test.ts`、`evaluators/catalog.test.ts`、`scoringLanes.test.ts`、`DatasetsPage.test.tsx`、`EvaluatorsPage.test.tsx`、`ModelsPage.test.tsx`、`StandardsPage.test.tsx`、`TargetsPage.test.tsx`、`BenchmarksPage.test.tsx`、`OverviewPage.test.tsx`、`TraceRecordsPage.test.tsx`、`RunCreatePage.test.tsx`、`RunDetailPage.test.tsx`；真实浏览器分别在知识库与 Agent 项目检查全部 10 个工作台页面。
+- 防复发规则：项目作用域只能从统一归一后的平台值派生；所有分页列表必须在后端过滤类型；异步按钮必须给出 loading 和可观察的成功/失败结果。未分类项目才允许展示跨类型分类。
+- 当前状态：已解决。
+
+## LL-044 两个分支重做同一前端流程时，直接二选一会丢失已经验收的能力
+
+- 发生阶段：将 `origin/ljc` 的通用报告、Benchmark 和实验对比重构合入 `codex/rag-evaluation`。
+- 问题描述：双方都重写了评测方案、实验对比、报告、流水线和 Trace 页面；直接保留任一侧都会丢掉一侧已完成的项目类型过滤、知识库检索报告、完整诊断或新的 Benchmark 总览/整批 Trace 分析。合并后还出现两个真实集成缺陷：`Trace` 分析把可空 Token 直接相加，实验自动配对标成了已取消运行。
+- 触发条件：两个分支从同一分叉点各自实现完整页面后，再进行普通 Git merge；页面都重新挂载同一路由，但 API 字段契约存在差异。
+- 根本原因：冲突解决只按文本块选择一边，没有同时核对功能清单、路由入口和共享 API 字段；两个页面各自定义了“可用运行”的集合，自动配对与列表过滤没有共用同一语义。
+- 修复措施：以我们的 `5ff7a54` 为保护点，合并 `ljc` 的 `c39b6de`；保留现有 `/runs`、`/trace-records` 和分类作用域，接入 `Benchmark` 总览、`CaseGrid`、`RunProgress`、`Experiment factors/metrics`、`TracePage` 整批分析及后端只读接口。修复可空 Usage 加总、自动配对排除 `CANCELLED`，并把 `/reports` 保留为重定向、`/reports/:runId` 兼容到现有 Run 详情。
+- 涉及文件：`frontend/src/pages/BenchmarksPage.tsx`、`ExperimentsPage.tsx`、`RunDetailPage.tsx`、`TracePage.tsx`、`LaneReport.tsx`、`frontend/src/App.tsx`、`src/evalhub/services/evalhub.py`、`src/evalhub/application/trace_analysis.py`。
+- 回归测试：`ExperimentsPage.test.tsx`（6 项）、`BenchmarksPage.test.tsx`（2 项）、`test_trace_analysis.py`（6 项）、原有项目类型和报告测试；真实 API/浏览器验证覆盖知识库与 Agent 项目。
+- 防复发规则：分支页面重做冲突必须以“功能清单 + 路由 + API 字段”逐项合并验证，不能简单保留一侧；合并后重新运行类型检查、前后端测试、真实 API 和关键浏览器页面。
 - 当前状态：已解决。

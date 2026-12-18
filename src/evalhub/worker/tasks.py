@@ -240,12 +240,16 @@ def rescore_execution_task(
     run_id: str,
     execution_id: str,
     evaluator_version_ids: list[str],
+    judge_config_version_id: str | None = None,
 ) -> None:
     repository = _repository(project_id)
+    judge_ids = [judge_config_version_id] if judge_config_version_id else None
     runner = create_worker_runner(
         repository,
         run_id,
         worker_id=f"celery-rescore:{self.request.id}",
+        judge_config_version_ids=judge_ids,
+        extra_evaluator_version_ids=evaluator_version_ids,
     )
     trial = next(
         (
@@ -274,5 +278,6 @@ def rescore_execution_task(
                 run_id=run_id,
                 execution_result_id=execution_id,
                 evaluator_version_ids=evaluator_version_ids,
+                judge_config_version_ids=judge_ids,
             )
         )

@@ -5,11 +5,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from evalhub.application.dataset_files import evaluation_field_names, present_target_input
+from evalhub.application.dataset_files import (
+    apply_case_edit,
+    build_dataset_structure,
+    describe_dataset_style,
+    evaluation_field_names,
+    present_target_input,
+)
 from evalhub.domain.models import (
     Attempt,
     AttemptStatus,
@@ -62,6 +68,7 @@ from evalhub.persistence.tables import (
     EvaluationBatchRow,
     EvaluationResultRow,
     EvaluationRunRow,
+    EvaluationStandardRow,
     EvaluatorRow,
     EvaluatorVersionRow,
     ExecutionResultRow,
@@ -298,9 +305,9 @@ class PostgresRepository:
             if existing is not None:
                 if (
                     existing.config_json != evaluator.config
-                    or existing.required_fields != sorted(evaluator.required_fields)
-                    or existing.supported_modes
-                    != sorted(item.value for item in evaluator.supported_modes)
+                    or set(existing.required_fields) != evaluator.required_fields
+                    or set(existing.supported_modes)
+                    != {item.value for item in evaluator.supported_modes}
                 ):
                     raise RepositoryError("evaluator version is immutable")
                 return
@@ -413,16 +420,205 @@ class PostgresRepository:
         *,
         name: str,
         purpose: ModelProviderPurpose,
+        case_type: str | None = None,
     ) -> str:
         with self.session_factory() as session, session.begin():
+            active = False
+            if case_type is not None:
+                taken = session.scalar(
+                    select(ModelProviderRow.id).where(
+                        ModelProviderRow.project_id == self.project_id,
+                        ModelProviderRow.case_type == case_type,
+                        ModelProviderRow.active.is_(True),
+                    )
+                )
+                active = taken is None
             row = ModelProviderRow(
                 id=str(uuid4()),
                 project_id=self.project_id,
                 name=name,
                 purpose=purpose.value,
+                case_type=case_type,
+                active=active,
             )
             session.add(row)
             return row.id
+
+    def update_model_provider(
+        self,
+        provider_id: str,
+        *,
+        name: str | None,
+        case_type: str | None,
+    ) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            row = self._scoring_provider(session, provider_id)
+            if name is not None:
+                row.name = name
+            if case_type is not None and case_type != row.case_type:
+                row.case_type = case_type
+                if row.active:
+                    self._clear_other_active(session, case_type, row.id)
+            return {
+                "id": row.id,
+                "name": row.name,
+                "caseType": row.case_type,
+                "active": row.active,
+            }
+
+    def activate_model_provider(self, provider_id: str) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            row = self._scoring_provider(session, provider_id)
+            if row.case_type not in {"RAG", "LLM", "AGENT"}:
+                raise RepositoryError("请先把评分模型分到 RAG、LLM 或 Agent")
+            self._clear_other_active(session, row.case_type, row.id)
+            row.active = True
+            return {"id": row.id, "caseType": row.case_type, "active": True}
+
+    def delete_model_provider(self, provider_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(ModelProviderRow, provider_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("model provider not found")
+            version_ids = session.scalars(
+                select(ModelProviderVersionRow.id).where(
+                    ModelProviderVersionRow.project_id == self.project_id,
+                    ModelProviderVersionRow.provider_id == provider_id,
+                )
+            ).all()
+            judge_ids = []
+            if version_ids:
+                judge_ids = session.scalars(
+                    select(JudgeConfigRow.id).where(
+                        JudgeConfigRow.provider_version_id.in_(version_ids)
+                    )
+                ).all()
+            if judge_ids and self._judge_configs_are_referenced(session, judge_ids):
+                raise RepositoryError("评分模型已被评测任务引用，不能删除")
+            if judge_ids:
+                session.execute(
+                    delete(JudgeConfigRow).where(JudgeConfigRow.id.in_(judge_ids))
+                )
+            session.delete(row)
+
+    def list_evaluation_standards(self) -> list[dict[str, Any]]:
+        with self.session_factory() as session:
+            rows = session.scalars(
+                select(EvaluationStandardRow)
+                .where(EvaluationStandardRow.project_id == self.project_id)
+                .order_by(EvaluationStandardRow.case_type, EvaluationStandardRow.name)
+            ).all()
+            return [self._standard_payload(row) for row in rows]
+
+    def create_evaluation_standard(
+        self,
+        *,
+        name: str,
+        case_type: str,
+        prompt_template: str,
+        standard_text: str,
+    ) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            self._ensure_one_standard(session, case_type, None)
+            row = EvaluationStandardRow(
+                id=str(uuid4()),
+                project_id=self.project_id,
+                name=name,
+                case_type=case_type,
+                prompt_template=prompt_template,
+                standard_text=standard_text,
+            )
+            session.add(row)
+            session.flush()
+            return self._standard_payload(row)
+
+    def update_evaluation_standard(
+        self,
+        standard_id: str,
+        *,
+        name: str | None,
+        case_type: str | None,
+        prompt_template: str | None,
+        standard_text: str | None,
+    ) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            row = session.get(EvaluationStandardRow, standard_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("evaluation standard not found")
+            if name is not None:
+                row.name = name
+            if case_type is not None and case_type != row.case_type:
+                self._ensure_one_standard(session, case_type, row.id)
+                row.case_type = case_type
+            if prompt_template is not None:
+                row.prompt_template = prompt_template
+            if standard_text is not None:
+                row.standard_text = standard_text
+            return self._standard_payload(row)
+
+    def delete_evaluation_standard(self, standard_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(EvaluationStandardRow, standard_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("evaluation standard not found")
+            session.delete(row)
+
+    def _scoring_provider(self, session: Session, provider_id: str) -> ModelProviderRow:
+        row = session.get(ModelProviderRow, provider_id)
+        if row is None or row.project_id != self.project_id:
+            raise RepositoryError("model provider not found")
+        if row.purpose != ModelProviderPurpose.JUDGE.value:
+            raise RepositoryError("只有评分模型可以修改或选用")
+        return row
+
+    def _clear_other_active(self, session: Session, case_type: str, provider_id: str) -> None:
+        others = session.scalars(
+            select(ModelProviderRow).where(
+                ModelProviderRow.project_id == self.project_id,
+                ModelProviderRow.case_type == case_type,
+                ModelProviderRow.active.is_(True),
+                ModelProviderRow.id != provider_id,
+            )
+        ).all()
+        for other in others:
+            other.active = False
+
+    def _judge_configs_are_referenced(self, session: Session, judge_ids: list[str]) -> bool:
+        wanted = set(judge_ids)
+        evaluator = session.scalar(
+            select(EvaluatorVersionRow.id).where(
+                EvaluatorVersionRow.judge_config_version_id.in_(judge_ids)
+            )
+        )
+        if evaluator is not None:
+            return True
+        runs = session.scalars(
+            select(EvaluationRunRow.judge_config_version_ids).where(
+                EvaluationRunRow.project_id == self.project_id
+            )
+        ).all()
+        return any(wanted.intersection(item or []) for item in runs)
+
+    @staticmethod
+    def _standard_payload(row: EvaluationStandardRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "projectId": row.project_id,
+            "name": row.name,
+            "caseType": row.case_type,
+            "promptTemplate": row.prompt_template,
+            "standard": row.standard_text,
+        }
+
+    def _ensure_one_standard(self, session: Session, case_type: str, except_id: str | None) -> None:
+        rows = session.scalars(
+            select(EvaluationStandardRow).where(
+                EvaluationStandardRow.project_id == self.project_id,
+                EvaluationStandardRow.case_type == case_type,
+            )
+        ).all()
+        if any(row.id != except_id for row in rows):
+            raise RepositoryError("这一类已经有提示词标准")
 
     def get_model_provider(self, provider_id: str) -> dict[str, Any]:
         with self.session_factory() as session:
@@ -498,22 +694,39 @@ class PostgresRepository:
                     ModelProviderVersionRow.version_no.desc(),
                 )
             ).all()
+            parents = {
+                item.id: item
+                for item in session.scalars(
+                    select(ModelProviderRow).where(
+                        ModelProviderRow.project_id == self.project_id
+                    )
+                ).all()
+            }
             return [
                 {
                     "id": row.id,
                     "providerId": row.provider_id,
-                    "name": row.name,
+                    "name": parents[row.provider_id].name,
                     "version": row.version_no,
                     "purpose": row.purpose,
+                    "caseType": parents[row.provider_id].case_type,
+                    "active": parents[row.provider_id].active,
                     "providerName": row.provider_name,
+                    "baseUrl": row.base_url,
                     "modelId": row.model_id,
                     "modelVersion": row.model_version,
+                    "secretRef": row.secret_ref,
+                    "timeoutSeconds": row.timeout_seconds,
+                    "maxTokens": row.max_tokens,
+                    "temperature": row.temperature,
                     "capabilities": row.capabilities,
+                    "extraParams": row.extra_params,
                     "maxConcurrency": row.max_concurrency,
                     "embeddingDimensions": row.embedding_dimensions,
                     "configSha256": row.config_sha256,
                 }
                 for row in rows
+                if row.provider_id in parents
             ]
 
     def create_run(
@@ -838,6 +1051,19 @@ class PostgresRepository:
             trial.status = self._trial_status_for_execution(execution.status).value
             trial.updated_at = utc_now()
 
+    def report_executions(self, trials: list[Trial]) -> dict[str, ExecutionResult]:
+        ids = {t.execution_result_id for t in trials if t.execution_result_id}
+        if not ids:
+            return {}
+        with self.session_factory() as session:
+            rows = session.execute(select(ExecutionResultRow.id, ExecutionResultRow.payload).where(
+                ExecutionResultRow.project_id == self.project_id, ExecutionResultRow.id.in_(ids)
+            ))
+            executions = {key: ExecutionResult.model_validate(payload) for key, payload in rows}
+            if len(executions) != len(ids):
+                raise RepositoryError("execution result not found")
+            return executions
+
     def get_execution(self, execution_result_id: str) -> ExecutionResult:
         with self.session_factory() as session:
             row = session.scalar(
@@ -1109,7 +1335,7 @@ class PostgresRepository:
                             if result.error
                             else None
                         ),
-                        usage_json=result.usage.model_dump(mode="json"),
+                        usage_json={**result.usage.model_dump(mode="json"), "telemetryVersion": 2},
                         created_at=result.created_at,
                     )
                 )
@@ -1283,7 +1509,7 @@ class PostgresRepository:
             row = session.get(RunSummaryRow, run_id)
             if row is None or row.project_id != self.project_id:
                 raise RepositoryError("run summary not found")
-            return RunSummary.model_validate(row.payload)
+            return RunSummary.from_storage(row.payload)
 
     def list_batches(self, execution_result_id: str) -> list[EvaluationBatch]:
         with self.session_factory() as session:
@@ -1316,20 +1542,27 @@ class PostgresRepository:
             return self._batch_from_row(row) if row else None
 
     def list_results(self, batch_id: str) -> list[EvaluationResult]:
+        return self.report_results({batch_id}).get(batch_id, [])
+
+    def report_results(self, batch_ids: set[str]) -> dict[str, list[EvaluationResult]]:
+        grouped: dict[str, list[EvaluationResult]] = {}
+        if not batch_ids:
+            return grouped
         with self.session_factory() as session:
             rows = session.execute(
                 select(EvaluationResultRow, ScoreRow)
                 .join(ScoreRow, ScoreRow.evaluation_result_id == EvaluationResultRow.id)
                 .where(
                     EvaluationResultRow.project_id == self.project_id,
-                    EvaluationResultRow.evaluation_batch_id == batch_id,
+                    EvaluationResultRow.evaluation_batch_id.in_(batch_ids),
                 )
                 .order_by(EvaluationResultRow.created_at)
             ).all()
-            return [
-                self._result_from_rows(result_row, score_row)
-                for result_row, score_row in rows
-            ]
+            for result, score in rows:
+                grouped.setdefault(result.evaluation_batch_id, []).append(
+                    self._result_from_rows(result, score)
+                )
+            return grouped
 
     def list_pending_outbox(self, run_id: str) -> list[str]:
         del run_id
@@ -1750,15 +1983,372 @@ class PostgresRepository:
                 .where(DatasetRow.project_id == self.project_id)
                 .order_by(DatasetRow.created_at.desc())
             ).all()
-            return [
+            versions = session.scalars(
+                select(DatasetVersionRow).where(DatasetVersionRow.project_id == self.project_id)
+            ).all()
+            latest_count: dict[str, tuple[int, str, int]] = {}
+            for version in versions:
+                current = latest_count.get(version.dataset_id)
+                if current is None or version.version_no > current[0]:
+                    latest_count[version.dataset_id] = (
+                        version.version_no,
+                        version.id,
+                        version.case_count,
+                    )
+            version_ids = [item[1] for item in latest_count.values()]
+            markers: dict[str, list[str]] = {}
+            case_types: dict[str, set[str]] = {}
+            if version_ids:
+                case_rows = session.execute(
+                    select(
+                        TestCaseRow.dataset_version_id,
+                        TestCaseRow.case_type,
+                        TestCaseRow.metadata_json,
+                    ).where(TestCaseRow.dataset_version_id.in_(version_ids))
+                ).all()
+                version_to_dataset = {
+                    item[1]: dataset_id for dataset_id, item in latest_count.items()
+                }
+                for version_id, case_type, metadata in case_rows:
+                    dataset_id = version_to_dataset.get(version_id)
+                    if dataset_id is None:
+                        continue
+                    if case_type:
+                        case_types.setdefault(dataset_id, set()).add(str(case_type))
+                    if not isinstance(metadata, dict):
+                        continue
+                    marker = str(metadata.get("sourceFormat") or metadata.get("sourcePath") or "")
+                    if marker:
+                        markers.setdefault(dataset_id, []).append(marker)
+            listed = []
+            for row in rows:
+                _version_no, _version_id, case_count = latest_count.get(row.id, (0, "", 0))
+                listed.append(
+                    {
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": row.kind,
+                        "description": row.description,
+                        "caseCount": case_count,
+                        "caseTypes": sorted(case_types.get(row.id, set())),
+                        "dataType": (
+                            "未导入"
+                            if case_count == 0
+                            else describe_dataset_style(markers.get(row.id, []))
+                        ),
+                    }
+                )
+            return listed
+
+    def update_dataset(
+        self,
+        dataset_id: str,
+        *,
+        name: str | None,
+        kind: str | None,
+        description: str | None,
+    ) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            row = session.get(DatasetRow, dataset_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("dataset not found")
+            if name is not None:
+                row.name = name
+            if kind is not None:
+                row.kind = kind
+            if description is not None:
+                row.description = description or None
+            return {
+                "id": row.id,
+                "name": row.name,
+                "kind": row.kind,
+                "description": row.description,
+            }
+
+    def delete_dataset(self, dataset_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(DatasetRow, dataset_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("dataset not found")
+            version_ids = session.scalars(
+                select(DatasetVersionRow.id).where(
+                    DatasetVersionRow.project_id == self.project_id,
+                    DatasetVersionRow.dataset_id == dataset_id,
+                )
+            ).all()
+            if version_ids:
+                referenced = session.scalar(
+                    select(BenchmarkVersionRow.id).where(
+                        BenchmarkVersionRow.dataset_version_id.in_(version_ids)
+                    )
+                )
+                if referenced is not None:
+                    raise RepositoryError("数据集已被评测基准引用，不能删除")
+            session.delete(row)
+
+    def delete_target(self, target_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(TargetRow, target_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("target not found")
+            version_ids = list(
+                session.scalars(
+                    select(TargetVersionRow.id).where(
+                        TargetVersionRow.project_id == self.project_id,
+                        TargetVersionRow.target_id == target_id,
+                    )
+                ).all()
+            )
+            if version_ids:
+                referenced = session.scalar(
+                    select(EvaluationRunRow.id).where(
+                        EvaluationRunRow.project_id == self.project_id,
+                        EvaluationRunRow.target_version_id.in_(version_ids),
+                    )
+                )
+                if referenced is not None:
+                    raise RepositoryError("被测系统已被测评引用，不能删除")
+            session.delete(row)
+
+    def delete_run(self, run_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            row = session.get(EvaluationRunRow, run_id)
+            if row is None or row.project_id != self.project_id:
+                raise RepositoryError("run not found")
+            if row.status in {RunStatus.QUEUED.value, RunStatus.RUNNING.value}:
+                raise RepositoryError("测评还在进行，不能删除")
+            trial_ids = list(
+                session.scalars(
+                    select(TrialRow.id).where(
+                        TrialRow.project_id == self.project_id,
+                        TrialRow.run_id == run_id,
+                    )
+                ).all()
+            )
+            execution_ids = (
+                list(
+                    session.scalars(
+                        select(ExecutionResultRow.id).where(
+                            ExecutionResultRow.project_id == self.project_id,
+                            ExecutionResultRow.trial_id.in_(trial_ids),
+                        )
+                    ).all()
+                )
+                if trial_ids
+                else []
+            )
+            batch_ids = (
+                list(
+                    session.scalars(
+                        select(EvaluationBatchRow.id).where(
+                            EvaluationBatchRow.project_id == self.project_id,
+                            EvaluationBatchRow.trial_id.in_(trial_ids),
+                        )
+                    ).all()
+                )
+                if trial_ids
+                else []
+            )
+            result_filters = []
+            if batch_ids:
+                result_filters.append(EvaluationResultRow.evaluation_batch_id.in_(batch_ids))
+            if execution_ids:
+                result_filters.append(EvaluationResultRow.execution_result_id.in_(execution_ids))
+            result_ids = (
+                list(
+                    session.scalars(
+                        select(EvaluationResultRow.id).where(
+                            EvaluationResultRow.project_id == self.project_id,
+                            or_(*result_filters),
+                        )
+                    ).all()
+                )
+                if result_filters
+                else []
+            )
+            if result_ids:
+                session.execute(delete(ScoreRow).where(ScoreRow.evaluation_result_id.in_(result_ids)))
+                session.execute(delete(EvaluationResultRow).where(EvaluationResultRow.id.in_(result_ids)))
+            if batch_ids:
+                session.execute(
+                    delete(EvaluationAttemptRow).where(
+                        EvaluationAttemptRow.evaluation_batch_id.in_(batch_ids)
+                    )
+                )
+                session.execute(delete(EvaluationBatchRow).where(EvaluationBatchRow.id.in_(batch_ids)))
+            if execution_ids:
+                trace_ids = list(
+                    session.scalars(
+                        select(TraceRow.id).where(TraceRow.execution_result_id.in_(execution_ids))
+                    ).all()
+                )
+                if trace_ids:
+                    session.execute(delete(SpanRow).where(SpanRow.trace_id.in_(trace_ids)))
+                    session.execute(delete(TraceRow).where(TraceRow.id.in_(trace_ids)))
+                session.execute(
+                    delete(ExecutionResultRow).where(ExecutionResultRow.id.in_(execution_ids))
+                )
+            if trial_ids:
+                session.execute(delete(AttemptRow).where(AttemptRow.trial_id.in_(trial_ids)))
+                session.execute(delete(TrialRow).where(TrialRow.id.in_(trial_ids)))
+            aggregate_ids = [run_id, *trial_ids, *execution_ids]
+            session.execute(
+                delete(OutboxEventRow).where(
+                    OutboxEventRow.project_id == self.project_id,
+                    OutboxEventRow.aggregate_id.in_(aggregate_ids),
+                )
+            )
+            session.delete(row)
+
+    def dataset_structure(self, version_id: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            version = self._get_version_row(session, DatasetVersionRow, version_id)
+            rows = session.scalars(
+                select(TestCaseRow)
+                .where(
+                    TestCaseRow.project_id == self.project_id,
+                    TestCaseRow.dataset_version_id == version_id,
+                )
+                .order_by(TestCaseRow.ordinal)
+            ).all()
+            cases = [
                 {
                     "id": row.id,
-                    "name": row.name,
-                    "kind": row.kind,
-                    "description": row.description,
+                    "caseKey": row.case_key,
+                    "caseType": row.case_type,
+                    "targetInput": present_target_input(row.target_input),
+                    "evaluationFieldNames": evaluation_field_names(row.evaluation_context),
+                    "metadata": row.metadata_json,
                 }
                 for row in rows
             ]
+            return {
+                "versionId": version.id,
+                "status": version.status,
+                "caseCount": version.case_count,
+                "folders": build_dataset_structure(cases),
+            }
+
+    def update_draft_case(
+        self,
+        version_id: str,
+        case_id: str,
+        *,
+        query: str | None,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            version, dataset = self._draft_dataset(session, version_id)
+            updated = [
+                apply_case_edit(case, query=query, fields=fields) if case.id == case_id else case
+                for case in dataset.cases
+            ]
+            if not any(case.id == case_id for case in dataset.cases):
+                raise RepositoryError("case not found")
+            revised = self._replace_draft_cases(session, version, dataset, updated)
+            case = next(item for item in revised.cases if item.id == case_id)
+            return {
+                "id": case.id,
+                "caseKey": case.case_key,
+                "query": case.target_input.query,
+            }
+
+    def delete_draft_case(self, version_id: str, case_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            version, dataset = self._draft_dataset(session, version_id)
+            if not any(case.id == case_id for case in dataset.cases):
+                raise RepositoryError("case not found")
+            self._replace_draft_cases(
+                session,
+                version,
+                dataset,
+                [case for case in dataset.cases if case.id != case_id],
+            )
+
+    def _draft_dataset(
+        self, session: Session, version_id: str
+    ) -> tuple[DatasetVersionRow, DatasetVersion]:
+        version = self._get_version_row(session, DatasetVersionRow, version_id)
+        if version.status != "DRAFT":
+            raise RepositoryError("已发布的版本不能直接修改，请先解冻")
+        return version, self._dataset_from_rows(session, version)
+
+    def unfreeze_dataset_version(self, version_id: str) -> None:
+        with self.session_factory() as session, session.begin():
+            version = self._get_version_row(session, DatasetVersionRow, version_id)
+            referenced = session.scalar(
+                select(BenchmarkVersionRow.id).where(
+                    BenchmarkVersionRow.dataset_version_id == version_id
+                )
+            )
+            if referenced is not None:
+                raise RepositoryError("数据集已被评测基准引用，不能解冻")
+            version.status = "DRAFT"
+            version.published_at = None
+
+    def add_draft_case(self, version_id: str, case: TestCase) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            version, dataset = self._draft_dataset(session, version_id)
+            revised = self._replace_draft_cases(session, version, dataset, [*dataset.cases, case])
+            return {
+                "id": case.id,
+                "versionId": revised.id,
+                "caseKey": case.case_key,
+                "caseCount": len(revised.cases),
+            }
+
+    def _replace_draft_cases(
+        self,
+        session: Session,
+        version: DatasetVersionRow,
+        dataset: DatasetVersion,
+        cases: list,
+    ) -> DatasetVersion:
+        revised = DatasetVersion(
+            id=dataset.id,
+            dataset_id=dataset.dataset_id,
+            version=dataset.version,
+            cases=cases,
+            created_at=dataset.created_at,
+        )
+        kept = {case.id: case for case in revised.cases}
+        existing = session.scalars(
+            select(TestCaseRow).where(TestCaseRow.dataset_version_id == version.id)
+        ).all()
+        seen = {row.id for row in existing}
+        for row in existing:
+            if row.id not in kept:
+                session.delete(row)
+                continue
+            case = kept[row.id]
+            row.target_input = case.target_input.model_dump(mode="json")
+            row.case_key = case.case_key
+            row.ordinal = revised.cases.index(case)
+        for ordinal, case in enumerate(revised.cases):
+            if case.id in seen:
+                continue
+            session.add(
+                TestCaseRow(
+                    id=case.id,
+                    project_id=self.project_id,
+                    dataset_version_id=version.id,
+                    ordinal=ordinal,
+                    case_key=case.case_key,
+                    case_type=case.case_type.value,
+                    capabilities=sorted(item.value for item in case.capabilities),
+                    target_input=case.target_input.model_dump(mode="json"),
+                    evaluation_context=case.evaluation_context.model_dump(mode="json"),
+                    environment_initialization=(
+                        case.environment_initialization.model_dump(mode="json")
+                        if case.environment_initialization
+                        else None
+                    ),
+                    metadata_json=case.metadata,
+                )
+            )
+        version.content_sha256 = revised.content_sha256
+        version.case_count = len(revised.cases)
+        return revised
 
     def list_benchmarks(self) -> list[dict[str, Any]]:
         with self.session_factory() as session:
@@ -1828,6 +2418,9 @@ class PostgresRepository:
                 case_count = getattr(row, "case_count", None)
                 if isinstance(case_count, int):
                     item["caseCount"] = case_count
+                adapter_name = getattr(row, "adapter_name", None)
+                if isinstance(adapter_name, str):
+                    item["adapterName"] = adapter_name
                 listed.append(item)
             return listed
 
@@ -1885,6 +2478,7 @@ class PostgresRepository:
                 "embeddingDimensions": row.embedding_dimensions,
                 "allowedHosts": row.allowed_hosts,
                 "capabilities": sorted(row.capabilities),
+                "extraParams": row.extra_params,
                 "configSha256": row.config_sha256,
                 "createdAt": _utc(row.created_at).isoformat(),
             }
@@ -2229,7 +2823,7 @@ class PostgresRepository:
             evaluator_version_id=result_row.evaluator_version_id,
             judge_config_version_id=result_row.judge_config_version_id,
             status=MetricStatus(result_row.status),
-            usage=Usage.model_validate(result_row.usage_json or {}),
+            usage=Usage.from_storage(result_row.usage_json or {}),
             score=Score(
                 metric_key=score_row.metric_key,
                 metric_name=score_row.metric_name,

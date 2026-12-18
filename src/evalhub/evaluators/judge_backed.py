@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from typing import Any
 
 from evalhub.domain.models import (
     CaseType,
@@ -10,8 +12,10 @@ from evalhub.domain.models import (
     ExecutionResult,
     JudgeConfigVersion,
     JudgeRequest,
+    JudgeResponse,
     RagExpected,
     TestCase,
+    Usage,
 )
 from evalhub.evaluators.base import data_missing, non_applicable, numeric_score
 from evalhub.protocols.core import EvaluationRuntime
@@ -58,17 +62,74 @@ class RubricJudgeEvaluator:
                 "JUDGE_NOT_CONFIGURED",
                 "judge provider is not configured",
             )
-        prompt = self.judge_config.prompt_template.format(
-            input=json.dumps(case.target_input.model_dump(mode="json"), ensure_ascii=False),
+        output = execution.output or {}
+        prompt = self._prompt(case, output)
+        report = output.get("report")
+        if not isinstance(report, str) or len(prompt) <= _PROMPT_CHAR_BUDGET:
+            response = await self._ask(prompt, runtime)
+            if response.status != "PARSED" or response.parsed is None:
+                return self._failed(response)
+            result = numeric_score(
+                metric_key=self.name,
+                value=float(response.parsed["score"]),
+                threshold=None,
+                reason=str(response.parsed["reason"]),
+                evidence={"judge": response.parsed},
+            )
+            return result.model_copy(update={"usage": response.usage})
+        overhead = len(prompt) - len(json.dumps(report, ensure_ascii=False)) + _PART_LABEL
+        sections = report_sections(report, max(_PROMPT_CHAR_BUDGET - overhead, _MIN_SECTION))
+        scored = []
+        usages: list[Usage] = []
+        for index, (title, text) in enumerate(sections, start=1):
+            part = {**output, "report": text, "reportPart": f"{index}/{len(sections)} {title}"}
+            response = await self._ask(self._prompt(case, part), runtime)
+            if response.status != "PARSED" or response.parsed is None:
+                return self._failed(response)
+            usages.append(response.usage)
+            scored.append(
+                {
+                    "section": title,
+                    "chars": len(text),
+                    "score": float(response.parsed["score"]),
+                    "reason": str(response.parsed["reason"]),
+                }
+            )
+        total = sum(item["chars"] for item in scored)
+        result = numeric_score(
+            metric_key=self.name,
+            value=sum(item["score"] * item["chars"] for item in scored) / total,
+            threshold=None,
+            reason="\n".join(f"[{item['section']}] {item['reason']}" for item in scored),
+            evidence={"judge": {"segmented": True, "sections": scored}},
+        )
+        costs = [item.cost for item in usages]
+        usage = Usage(
+            input_tokens=sum(item.input_tokens for item in usages),
+            output_tokens=sum(item.output_tokens for item in usages),
+            cost=None if None in costs else sum(cost for cost in costs if cost is not None),
+            latency_ms=sum(item.latency_ms for item in usages),
+        )
+        return result.model_copy(update={"usage": usage})
+
+    def _prompt(self, case: TestCase, output: dict[str, Any]) -> str:
+        return self.judge_config.prompt_template.format(
+            input=json.dumps(
+                _without_binary(case.target_input.model_dump(mode="json")), ensure_ascii=False
+            ),
             expected=json.dumps(
                 case.evaluation_context.expected.model_dump(mode="json")
                 if hasattr(case.evaluation_context.expected, "model_dump")
                 else case.evaluation_context.expected,
                 ensure_ascii=False,
             ),
-            output=json.dumps(execution.output or {}, ensure_ascii=False),
+            output=json.dumps(output, ensure_ascii=False),
         )
-        response = await runtime.judge_provider.invoke(
+
+    async def _ask(self, prompt: str, runtime: EvaluationRuntime) -> JudgeResponse:
+        if runtime.judge_provider is None:
+            raise RuntimeError("judge provider is not configured")
+        return await runtime.judge_provider.invoke(
             JudgeRequest(
                 prompt=prompt,
                 response_schema=self.response_schema,
@@ -77,20 +138,55 @@ class RubricJudgeEvaluator:
             ),
             runtime,
         )
-        if response.status != "PARSED" or response.parsed is None:
-            return _judge_error(
-                self.name,
-                response.error.code if response.error else f"JUDGE_{response.status}",
-                response.error.message if response.error else f"judge status is {response.status}",
-            )
-        output = numeric_score(
-            metric_key=self.name,
-            value=float(response.parsed["score"]),
-            threshold=None,
-            reason=str(response.parsed["reason"]),
-            evidence={"judge": response.parsed},
+
+    def _failed(self, response: JudgeResponse) -> EvaluatorOutput:
+        return _judge_error(
+            self.name,
+            response.error.code if response.error else f"JUDGE_{response.status}",
+            response.error.message if response.error else f"judge status is {response.status}",
         )
-        return output.model_copy(update={"usage": response.usage})
+
+
+# Characters, not tokens: a conservative bound that keeps Chinese reports inside a 32k context.
+_PROMPT_CHAR_BUDGET = 60_000
+_MIN_SECTION = 4_000
+_PART_LABEL = 100
+
+
+def report_sections(report: str, limit: int) -> list[tuple[str, str]]:
+    """Split a long report on its chapters, packing small chapters together up to `limit`."""
+    chapters = [part for part in re.split(r"(?m)^(?=## )", report) if part.strip()]
+    pieces: list[tuple[str, str]] = []
+    for chapter in chapters:
+        title = chapter.strip().splitlines()[0].lstrip("# ").strip()[:60]
+        if len(chapter) <= limit:
+            pieces.append((title, chapter))
+            continue
+        for start in range(0, len(chapter), limit):
+            pieces.append((f"{title}（{start // limit + 1}）", chapter[start : start + limit]))
+    sections: list[tuple[str, str]] = []
+    for title, text in pieces:
+        if sections and len(sections[-1][1]) + len(text) <= limit:
+            sections[-1] = (f"{sections[-1][0]}；{title}", sections[-1][1] + text)
+        else:
+            sections.append((title, text))
+    return sections
+
+
+def _without_binary(value: Any) -> Any:
+    """Judges cannot read base64 attachments; describe them instead of spending the context."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                f"<附件内容已省略，{len(item)} 个 base64 字符>"
+                if key == "contentBase64" and isinstance(item, str)
+                else _without_binary(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_binary(item) for item in value]
+    return value
 
 
 class FaithfulnessJudgeEvaluator:
@@ -146,9 +242,7 @@ class FaithfulnessJudgeEvaluator:
                 or execution.retrieval.initial_items
                 or execution.retrieval.items
             )
-            contexts = [
-                item.content for item in context_items if item.content is not None
-            ]
+            contexts = [item.content for item in context_items if item.content is not None]
         prompt = self.judge_config.prompt_template.format(
             answer=json.dumps(execution.output, ensure_ascii=False),
             claims=json.dumps(expected.answer_claims, ensure_ascii=False),

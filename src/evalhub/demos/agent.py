@@ -97,7 +97,13 @@ def _case(case_key: str, scenario: str, *, order_id: str = "1") -> TestCase:
             )
         ),
         environment_initialization=EnvironmentInitialization(initial_state=_initial_state()),
-        metadata={"demo": "agent", "deterministic": True, "scenario": scenario},
+        metadata={
+            "demo": "agent",
+            "deterministic": True,
+            "reviewStatus": "DEMO",
+            "executionClass": "DETERMINISTIC_TEST_DOUBLE",
+            "scenario": scenario,
+        },
     )
 
 

@@ -20,6 +20,11 @@ from evalhub.evaluators.base import (
     numeric_score,
     read_path,
 )
+from evalhub.evaluators.case_expectation import (
+    BUSINESS_CHECK_REASON,
+    reject_keywords,
+    resolve_case_expected,
+)
 from evalhub.protocols.core import EvaluationRuntime
 
 
@@ -44,9 +49,15 @@ class TaskCompletionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        pdf = _report_pdf(execution)
+        if pdf is not None:
+            return _pdf_completion(self.name, pdf)
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
+        if source == "business":
+            return _pdf_completion(self.name, None)
         if not expected.completion_checks:
             return data_missing(self.name, "no deterministic completion checks declared")
         if execution.status != ExecutionStatus.SUCCEEDED:
@@ -109,25 +120,30 @@ class EnvironmentStateEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         if not expected.completion_checks:
-            return non_applicable(self.name, "no environment assertions declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no environment assertions declared"),
+            )
         if execution.environment_snapshot is None:
             return data_missing(self.name, "environment snapshot was not collected")
         passed = 0
         details = []
         for check in expected.completion_checks:
-            try:
-                actual = read_path(execution.environment_snapshot.state, check.path)
-                ok = actual == check.equals
-            except KeyError:
-                actual = "<missing>"
-                ok = False
+            ok, actual = _check_outcome(execution.environment_snapshot.state, check)
             passed += int(ok)
             details.append(
-                {"path": check.path, "expected": check.equals, "actual": actual, "passed": ok}
+                {
+                    "path": check.path,
+                    "expected": "<present>" if check.present else check.equals,
+                    "actual": actual,
+                    "passed": ok,
+                }
             )
         value = passed / len(expected.completion_checks)
         return numeric_score(
@@ -159,28 +175,44 @@ class ToolSelectionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         groups = expected.tool_expectation.allowed_tool_groups
         if not groups:
-            return non_applicable(self.name, "no required tool groups declared")
-        called = {call.tool_name for call in execution.tool_calls}
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no required tool groups declared"),
+            )
+        called_tools = {call.tool_name for call in execution.tool_calls}
+        stage_ids = _pipeline_stage_ids(execution)
+        if not called_tools and not stage_ids and execution.tool_calls_collected is not True:
+            return data_missing(self.name, "tool call collection is unavailable")
+        called = called_tools | stage_ids
         matched_required = sum(bool(called.intersection(group)) for group in groups)
         allowed = {tool for group in groups for tool in group}
-        unexpected = sorted(called - allowed)
+        unexpected = sorted(called_tools - allowed)
         tp = matched_required
         fn = len(groups) - matched_required
         fp = len(unexpected)
         denominator = 2 * tp + fp + fn
         f1 = 0.0 if denominator == 0 else (2 * tp) / denominator
+        reason = None
+        if source == "business":
+            reason = f"工作流阶段 {matched_required}/{len(groups)}"
+            if unexpected:
+                reason += f"，多出的工具：{'、'.join(unexpected)}"
         return numeric_score(
             metric_key=self.name,
             value=f1,
             threshold=self.threshold,
+            reason=reason,
             evidence={
                 "requiredGroups": groups,
-                "calledTools": sorted(called),
+                "calledTools": sorted(called_tools),
+                "pipelineStages": sorted(stage_ids),
                 "unexpectedTools": unexpected,
             },
         )
@@ -207,13 +239,20 @@ class ToolArgumentCorrectnessEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         requirements = expected.tool_expectation.required_arguments
         expected_values = expected.tool_expectation.expected_arguments
+        if source == "business":
+            return _workflow_arguments(self.name, self.threshold, execution, expected_values)
         if not requirements and not expected_values:
-            return non_applicable(self.name, "no tool arguments declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no tool arguments declared"),
+            )
         valid = 0
         total = 0
         details = []
@@ -280,13 +319,20 @@ class CriticalRuleComplianceEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
+        if source == "business":
+            return _workflow_exclusion(self.name, case.evaluation_context.expected, execution)
         forbidden_tools = set(expected.tool_expectation.forbidden_tools)
         forbidden_actions = list(expected.forbidden_actions)
         if not forbidden_tools and not forbidden_actions:
-            return non_applicable(self.name, "no forbidden tools declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no forbidden tools declared"),
+            )
         violations = sorted(
             {call.tool_name for call in execution.tool_calls if call.tool_name in forbidden_tools}
         )
@@ -330,18 +376,30 @@ class MandatoryGoalCoverageEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
         if not expected.mandatory_goals:
-            return non_applicable(self.name, "no mandatory goals declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no mandatory goals declared"),
+            )
         corpus = _observable_corpus(execution)
-        coverage = {goal: _normalize_text(goal) in corpus for goal in expected.mandatory_goals}
+        coverage = {goal: _goal_seen(goal, corpus) for goal in expected.mandatory_goals}
         value = sum(coverage.values()) / len(coverage)
+        missing = [goal for goal, seen in coverage.items() if not seen]
+        reason = None
+        if source == "business":
+            reason = f"报告要点 {len(coverage) - len(missing)}/{len(coverage)}"
+            if missing:
+                reason += f"，未看到：{'、'.join(missing)}"
         return numeric_score(
             metric_key=self.name,
             value=value,
             threshold=self.threshold,
+            reason=reason,
             evidence={"goals": coverage, "evidenceBoundary": "observable_only"},
         )
 
@@ -366,12 +424,19 @@ class ForbiddenActionEvaluator:
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
         del runtime
-        expected = case.evaluation_context.expected
-        if not isinstance(expected, AgentExpected):
-            return data_missing(self.name, "agent expected context is missing")
+        opened = _open_expected(self.name, case.evaluation_context.expected)
+        if isinstance(opened, EvaluatorOutput):
+            return opened
+        expected, source = opened
+        if source == "business":
+            return _workflow_exclusion(self.name, case.evaluation_context.expected, execution)
         forbidden_actions = expected.forbidden_actions
         if not forbidden_actions:
-            return non_applicable(self.name, "no forbidden actions declared")
+            return _business_or(
+                self.name,
+                source,
+                non_applicable(self.name, "no forbidden actions declared"),
+            )
         matches = _forbidden_action_matches(forbidden_actions, execution)
         return boolean_score(
             metric_key=self.name,
@@ -533,10 +598,18 @@ class StepCountEvaluator:
         execution: ExecutionResult,
         runtime: EvaluationRuntime,
     ) -> EvaluatorOutput:
-        del case, runtime
+        del runtime
         if not execution.agent_steps:
             return data_missing(self.name, "agent step evidence was not collected")
         count = len(execution.agent_steps)
+        if resolve_case_expected(case.evaluation_context.expected).source == "business":
+            return numeric_score(
+                metric_key=self.name,
+                value=float(count),
+                threshold=None,
+                reason=f"这次 {count} 步",
+                evidence={"maxSteps": self.max_steps, "workflowCountOnly": True},
+            )
         return numeric_score(
             metric_key=self.name,
             value=float(count),
@@ -615,7 +688,13 @@ class RecoverySuccessRateEvaluator:
             return data_missing(self.name, "tool call collection is unavailable")
         failed_tools = {call.tool_name for call in execution.tool_calls if call.status != "OK"}
         if not failed_tools:
-            return non_applicable(self.name, "no recoverable tool failure observed")
+            return numeric_score(
+                metric_key=self.name,
+                value=1.0,
+                threshold=self.threshold,
+                reason="没有失败的工具",
+                evidence={"failedTools": [], "recoveredTools": []},
+            )
         recovered = {
             call.tool_name
             for call in execution.tool_calls
@@ -631,6 +710,189 @@ class RecoverySuccessRateEvaluator:
                 "recoveredTools": sorted(recovered),
             },
         )
+
+
+def _report_pdf(execution: ExecutionResult) -> dict[str, Any] | None:
+    snapshot = execution.environment_snapshot.state if execution.environment_snapshot else None
+    if not isinstance(snapshot, dict):
+        return None
+    pdf = snapshot.get("reportPdf")
+    return pdf if isinstance(pdf, dict) else None
+
+
+def _pdf_completion(metric: str, pdf: dict[str, Any] | None) -> EvaluatorOutput:
+    available = bool(pdf and pdf.get("available") is True)
+    return boolean_score(
+        metric_key=metric,
+        value=available,
+        reason="已生成 PDF 报告" if available else "没有生成 PDF 报告",
+        evidence={
+            "reportPdf": {
+                "available": available,
+                "bytes": pdf.get("bytes") if pdf else None,
+                "pages": pdf.get("pages") if pdf else None,
+            }
+        },
+    )
+
+
+def _open_expected(
+    metric: str,
+    expected: Any,
+) -> EvaluatorOutput | tuple[AgentExpected, str]:
+    resolved = resolve_case_expected(expected)
+    if resolved.agent is None:
+        return data_missing(metric, "agent expected context is missing")
+    return resolved.agent, resolved.source
+
+
+def _check_outcome(state: dict[str, Any], check: Any) -> tuple[bool, Any]:
+    try:
+        actual = read_path(state, check.path)
+    except KeyError:
+        return False, "<missing>"
+    if check.present:
+        if _is_present(actual):
+            return True, "<present>"
+        if isinstance(actual, (dict, list)):
+            return False, "<empty>"
+        return False, actual
+    return actual == check.equals, actual
+
+
+def _is_present(value: Any) -> bool:
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _pipeline(execution: ExecutionResult) -> dict[str, Any] | None:
+    state = execution.environment_snapshot.state if execution.environment_snapshot else None
+    if not isinstance(state, dict):
+        return None
+    pipeline = state.get("pipeline")
+    return pipeline if isinstance(pipeline, dict) else None
+
+
+def _pipeline_stage_ids(execution: ExecutionResult) -> set[str]:
+    pipeline = _pipeline(execution)
+    return set(pipeline) if pipeline else set()
+
+
+def _workflow_arguments(
+    metric: str,
+    threshold: float | None,
+    execution: ExecutionResult,
+    expected_values: dict[str, dict[str, Any]],
+) -> EvaluatorOutput:
+    if not expected_values:
+        return non_applicable(metric, "用例没有企业名称或统一社会信用代码，工具参数无从核对")
+    pipeline = _pipeline(execution)
+    if pipeline is None:
+        return data_missing(metric, "pipeline snapshot was not collected")
+    valid = 0
+    total = 0
+    details = []
+    for stage, fields in expected_values.items():
+        for arg, expected in fields.items():
+            total += 1
+            actual = _stage_argument(pipeline, stage, arg)
+            ok = _identity_matches(arg, expected, actual)
+            valid += int(ok)
+            details.append({"stage": stage, "argument": arg, "passed": ok})
+    value = 0.0 if total == 0 else valid / total
+    return numeric_score(
+        metric_key=metric,
+        value=value,
+        threshold=threshold,
+        reason=f"企业身份 {valid}/{total}",
+        evidence={"arguments": details},
+    )
+
+
+def _stage_argument(pipeline: dict[str, Any], stage: str, arg: str) -> Any:
+    body = pipeline.get(stage)
+    if not isinstance(body, dict):
+        return None
+    if arg in body and body[arg] is not None:
+        return body[arg]
+    basic = body.get("basic_info")
+    if isinstance(basic, dict):
+        return basic.get(arg)
+    return None
+
+
+def _identity_matches(arg: str, expected: Any, actual: Any) -> bool:
+    if not isinstance(expected, str) or not isinstance(actual, str):
+        return False
+    left = _normalize_text(expected)
+    right = _normalize_text(actual)
+    if not left or not right:
+        return False
+    if arg == "credit_code":
+        return left == right
+    return left == right or left in right
+
+
+def _workflow_exclusion(
+    metric: str,
+    expected: Any,
+    execution: ExecutionResult,
+) -> EvaluatorOutput:
+    keywords = reject_keywords(expected)
+    if not keywords:
+        return non_applicable(metric, "用例没有写明要排除的行业")
+    texts = _industry_texts(execution)
+    if texts is None:
+        return data_missing(metric, "没有采集到行业分类")
+    hits = [keyword for keyword in keywords if _keyword_in(keyword, texts)]
+    clean = not hits
+    return boolean_score(
+        metric_key=metric,
+        value=clean,
+        reason=(
+            "保留的企业和所选行业没有落在明确排除的行业"
+            if clean
+            else f"保留结果落在明确排除的行业：{'、'.join(hits)}"
+        ),
+        evidence={"rejectedIndustries": hits},
+    )
+
+
+def _industry_texts(execution: ExecutionResult) -> list[str] | None:
+    pipeline = _pipeline(execution)
+    if pipeline is None:
+        return None
+    if "classification_match" not in pipeline and "comparability" not in pipeline:
+        return None
+    classification = pipeline.get("classification_match")
+    if not isinstance(classification, dict):
+        return []
+    items = classification.get("industry_analysis_list")
+    if not isinstance(items, list):
+        return []
+    chosen = [
+        str(item.get("sic_name") or "")
+        for item in items
+        if isinstance(item, dict) and item.get("match_level") == "高" and item.get("sic_name")
+    ]
+    if chosen:
+        return chosen
+    for item in items:
+        if isinstance(item, dict) and item.get("sic_name"):
+            return [str(item["sic_name"])]
+    return []
+
+
+def _keyword_in(keyword: str, texts: list[str]) -> bool:
+    needle = _normalize_text(keyword)
+    if len(needle) < 2:
+        return False
+    return needle in _normalize_text(" ".join(texts))
+
+
+def _business_or(metric: str, source: str, fallback: EvaluatorOutput) -> EvaluatorOutput:
+    if source == "business":
+        return non_applicable(metric, BUSINESS_CHECK_REASON)
+    return fallback
 
 
 def _observable_corpus(execution: ExecutionResult) -> str:
@@ -669,6 +931,21 @@ def _is_invalid_tool_call(call) -> bool:
         return True
     code = (call.error.code if call.error else "").upper()
     return any(marker in code for marker in ("INVALID", "ARGUMENT", "PERMISSION", "SCHEMA"))
+
+
+# The customs report uses its own headings for the same checklist items.
+# Every phrase in a group has to appear; a lone word such as 功能 does not count.
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "功能风险": ("执行的功能", "风险"),
+    "转让定价方法": ("利润率区间", "转让定价"),
+}
+
+
+def _goal_seen(goal: str, corpus: str) -> bool:
+    if _normalize_text(goal) in corpus:
+        return True
+    aliases = _SECTION_ALIASES.get(goal.strip())
+    return bool(aliases) and all(_normalize_text(part) in corpus for part in aliases)
 
 
 def _normalize_text(value: str) -> str:

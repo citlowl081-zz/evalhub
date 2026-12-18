@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EvalHub · RAG 评测演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#18263d;font:16px/1.65 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:36px 24px 56px}header{padding:36px;background:#112341;color:#fff;border-radius:16px}
+h1,h2,h3,p{margin:0 0 12px}h1{font-size:clamp(28px,5vw,44px);line-height:1.2}h2{font-size:23px}h3{font-size:17px}
+.meta{color:#b6c9e7;font-size:14px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}
+.card,section{background:white;border:1px solid #dce4ef;border-radius:12px;padding:20px}section{margin-top:16px}.card strong{display:block;font-size:29px;color:#124888}
+summary{cursor:pointer;font-weight:650;padding:10px 0}details+details{border-top:1px solid #dce4ef}dl{display:grid;grid-template-columns:6em 1fr;gap:6px 14px;margin:10px 0 16px}dt{font-weight:600}dd{margin:0;overflow-wrap:anywhere}footer{font-size:13px;color:#455777;margin-top:18px;overflow-wrap:anywhere}
+@media print{body{background:white}main{padding:0}section,.card{break-inside:avoid}header{background:white;color:#18263d;border:1px solid #dce4ef}.meta{color:#455777}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<p class="meta">EvalHub · 知识库问答 · 2026 年 12 月 14 日</p>
+<h1>RAG 检索质量评测</h1>
+<p>使用 8 条示例问题和标准证据，评估知识库是否找到了正确资料。</p>
+<p class="meta">本地实跑结果快照 · 内置示例语料 · BM25 召回 5 条候选 · Top 3 评分与上下文 · 抽取式回答</p>
+</header>
+<div class="grid" aria-label="检索评分">
+<div class="card">Recall@3<strong>0.875</strong>标准证据召回</div>
+<div class="card">Precision@3<strong>0.292</strong>检索结果相关比例</div>
+<div class="card">MRR<strong>0.875</strong>首条相关结果排名</div>
+<div class="card">NDCG@3<strong>0.875</strong>相关结果排序质量</div>
+</div>
+<section>
+<h2>评测结果</h2>
+<p>任务状态 <strong>COMPLETED</strong>。8 条用例产生 32 项有效评分，其中 28 项达到阈值，4 项未达到阈值。评测覆盖率为 100%。</p>
+</section>
+<section>
+<h2>样本与检索证据</h2>
+<details open id="refund-1">
+<summary>refund-1 · 命中 · 退款申请期限</summary>
+<dl><dt>问题</dt><dd>签收后多少天内需要提交退款申请？</dd><dt>实际回答</dt><dd>退款申请需要在签收后 30 天内提交。</dd><dt>最终排名</dt><dd>refund#1 → invoice#2 → invoice#1。标准证据 refund#1 排在第 1 位。</dd><dt>样本评分</dt><dd>Recall@3 1.000、Precision@3 0.333、MRR 1.000、NDCG@3 1.000</dd></dl>
+</details>
+<details open id="account-2">
+<summary>account-2 · 未命中 · 登录短信</summary>
+<dl><dt>问题</dt><dd>登录时收不到短信怎么办？</dd><dt>实际回答</dt><dd>依法需要保留的交易记录不随账号注销立即删除。</dd><dt>最终排名</dt><dd>privacy#2 → payment#1 → service#2。前三条均未命中标准证据。这一条用例产生了四项未达标评分。</dd><dt>样本评分</dt><dd>Recall@3 0.000、Precision@3 0.000、MRR 0.000、NDCG@3 0.000</dd></dl>
+</details>
+</section>
+<section>
+<h2>从低分追到检索</h2>
+<p><strong>account-2</strong> 的时间轴依次为 <code>bm25</code>、<code>context_selection</code>、<code>generation</code>。BM25 的 5 条候选依次为 <code>privacy#2</code>、<code>payment#1</code>、<code>service#2</code>、<code>refund#1</code>、<code>service#1</code>。上下文选择保留前三条。进入抽取式回答的上下文没有标准证据，排查从检索和上下文选择开始。</p>
+<p>Trace 编号 <code>6fce92b5-12dc-40e2-8437-62a4db5ca4aa</code></p>
+</section>
+<footer>运行编号 ddda7096-cf52-40a4-8af7-025b911a3cc6。评分来自内置示例数据。本页为固定结果快照。</footer>
+</main>
+</body>
+</html>

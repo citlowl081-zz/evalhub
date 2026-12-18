@@ -40,6 +40,35 @@ def compare_runs(left: RunSpec, right: RunSpec) -> ComparabilityResult:
     )
 
 
+def comparison_factors(left: RunSpec, right: RunSpec) -> list[dict[str, object]]:
+    """Every manifest factor with both values and how compare_runs judged it."""
+    required = left.experiment.required_equal | right.experiment.required_equal
+    allowed = left.experiment.allowed_changes | right.experiment.allowed_changes
+    rows: list[dict[str, object]] = []
+    for factor in sorted(left.manifest.keys() | right.manifest.keys()):
+        in_left = factor in left.manifest
+        in_right = factor in right.manifest
+        left_value = left.manifest.get(factor)
+        right_value = right.manifest.get(factor)
+        if not (in_left and in_right):
+            status = "ALLOWED_CHANGE" if factor in allowed and factor not in required else "MISSING"
+        elif left_value == right_value:
+            status = "SAME"
+        else:
+            status = "ALLOWED_CHANGE" if factor in allowed else "UNDECLARED_CHANGE"
+        rows.append(
+            {
+                "factor": factor,
+                "left": left_value,
+                "right": right_value,
+                "status": status,
+                "required": factor in required,
+                "allowed": factor in allowed,
+            }
+        )
+    return rows
+
+
 def compare_batches(left: EvaluationBatch, right: EvaluationBatch) -> ComparabilityResult:
     if left.execution_result_id != right.execution_result_id:
         return ComparabilityResult(

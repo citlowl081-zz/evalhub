@@ -1,14 +1,14 @@
-import { Alert, Button, Form, Input } from "antd";
+import { Button, Form, Input } from "antd";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { errorPresentation } from "../lib/display";
+import { toast } from "../lib/toast";
 import { useSession } from "../session";
 
 export function AccessPage() {
   const navigate = useNavigate();
   const { enter } = useSession();
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   return (
@@ -16,20 +16,18 @@ export function AccessPage() {
       <section className="gate-card">
         <div className="brand-mark">E</div>
         <h1>EvalHub</h1>
-        <p>使用用户名和密码进入。登录后先按分类选择项目，再查看项目里的会话记录。</p>
-        {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} /> : null}
+        <p>使用用户名和密码进入。登录后会打开最近项目；没有记录时先选择项目，右上角可以切换。</p>
         <Form
           layout="vertical"
           onFinish={async (values: { username: string; password: string }) => {
             setBusy(true);
-            setError(null);
             try {
               const loggedIn = await api.login(values.username.trim(), values.password);
               enter({ username: loggedIn.username, token: loggedIn.token });
-              navigate("/projects");
+              navigate("/");
             } catch (caught) {
               const presentation = errorPresentation(caught);
-              setError(presentation.detail || presentation.title);
+              toast(presentation.detail || presentation.title, "bad");
             } finally {
               setBusy(false);
             }

@@ -1,142 +1,338 @@
+import { PlayCircleOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "antd";
+import { Button, Tag } from "antd";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, type JsonRecord } from "../api/client";
+import { api } from "../api/client";
 import { CapabilityCharts } from "../components/CapabilityCharts";
-import { categoryOf } from "../datasets/catalog";
-import { EVALUATION_FLOWS, flowById, readTaskFlowId } from "../flows/evaluationFlows";
-import { asRecord, text } from "../lib/display";
+import {
+  errorPresentation,
+  formatMetric,
+  idempotencyKey,
+  isActiveRun,
+  numberOrNull,
+  text,
+} from "../lib/display";
+import { overviewPulse } from "../overview/boardCharts";
+import { platformCreateLabel, projectPlatform } from "../projects/platform";
 import { useSession } from "../session";
 
-const SAMPLE_PREVIEWS = [
-  {
-    title: "可比公司样本",
-    kind: "Agent",
-    lines: ["沪关可比A", "行业分类", "营收 / 利润", "独立性"],
-  },
-  {
-    title: "附件解析样本",
-    kind: "解析",
-    lines: ["营收字段", "利润字段", "资产字段", "改动前后"],
-  },
-  {
-    title: "问答样本",
-    kind: "RAG",
-    lines: ["问题", "检索片段", "回答", "证据"],
-  },
-];
+const STATUS_LABEL: Record<string, { label: string; color: string }> = {
+  QUEUED: { label: "排队中", color: "default" },
+  RUNNING: { label: "运行中", color: "processing" },
+  COMPLETED: { label: "已完成", color: "success" },
+  COMPLETED_WITH_ERRORS: { label: "评测不完整", color: "warning" },
+  INCOMPLETE: { label: "未完成", color: "warning" },
+  FAILED: { label: "失败", color: "error" },
+  CANCELLED: { label: "已取消", color: "default" },
+};
 
 export function OverviewPage() {
   const { session } = useSession();
   const navigate = useNavigate();
   const token = session?.token ?? "";
   const projectId = session?.projectId ?? "";
-  const datasets = useQuery({
-    queryKey: ["datasets", projectId],
-    queryFn: ({ signal }) => api.listDatasets(token, projectId, 1, signal),
+  const platform = projectPlatform(session?.category);
+  const createPath = platform ? `/runs?create=1&module=${platform}` : "/runs?create=1";
+  const createLabel = platformCreateLabel(platform);
+  const board = useQuery({
+    queryKey: ["run-board", projectId, "overview", platform],
+    queryFn: ({ signal }) =>
+      api.runBoard(token, projectId, { page: 1, pageSize: 30, order: "desc", lane: platform ?? undefined }, signal),
+    refetchInterval: (state) =>
+      (state.state.data?.data ?? []).some((row) => isActiveRun(row.status)) ? 5000 : false,
   });
-  const flow = flowById(EVALUATION_FLOWS, readTaskFlowId());
-  const live = (datasets.data?.data ?? []).slice(0, 3);
-  const liveKey = live.map((row) => text(row.id)).join(",");
-  const details = useQuery({
-    queryKey: ["overview-dataset-preview", projectId, liveKey],
-    enabled: datasets.isSuccess && live.length > 0,
-    queryFn: ({ signal }) => loadPreviews(token, projectId, live, signal),
+  const runs = useQuery({
+    queryKey: ["overview-runs", projectId],
+    queryFn: ({ signal }) => api.listRuns(token, projectId, { page: 1, pageSize: 1 }, signal),
   });
-  const previews: PreviewCard[] = datasets.isSuccess && live.length === 0
-    ? SAMPLE_PREVIEWS.map((item) => ({ ...item, key: item.title, sample: true, snippet: "", count: "" }))
-    : (details.data ??
-      live.map((row) => ({
-        key: text(row.id),
-        title: text(row.name) || "未命名数据集",
-        kind: categoryOf(text(row.kind)).label,
-        lines: [],
-        sample: false,
-        snippet: "",
-        count: "",
-      })));
+  const [goldenPathBusy, setGoldenPathBusy] = useState(false);
+  const [goldenPathError, setGoldenPathError] = useState<string | null>(null);
+  const goldenPathLock = useRef(false);
+  const activeProjectId = useRef(projectId);
+  const mounted = useRef(true);
+  const pendingGoldenPath = useRef<{
+    benchmarkVersionId: string;
+    targetVersionId: string;
+    idempotencyKey: string;
+  } | null>(null);
+  activeProjectId.current = projectId;
+  useEffect(() => {
+    goldenPathLock.current = false;
+    pendingGoldenPath.current = null;
+    setGoldenPathBusy(false);
+    setGoldenPathError(null);
+  }, [projectId]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const showGoldenPath =
+    platform !== "RAG" &&
+    platform !== "LLM" &&
+    runs.isSuccess &&
+    runs.data.pagination.total === 0;
+  const rows = board.data?.data ?? [];
+  const pulse = overviewPulse(board.data?.statusCounts, rows);
+  const openRun = (runId: string) => navigate(`/runs/${runId}`);
 
   return (
     <div className="page overview-page">
-      <div className="page-heading">
-        <div className="overview-title">
+      <div className="page-heading overview-heading">
+        <div>
           <h1>项目总览</h1>
-          <p>
-            {session?.category || "未分类"} / {session?.projectName}
-          </p>
+          <p>已保存的测评。没有分数的不画进图里，也不写成 0。</p>
+        </div>
+        <div className="overview-actions">
+          <Button type="primary" size="large" onClick={() => navigate(createPath)}>
+            {createLabel}
+          </Button>
+          {showGoldenPath ? (
+            <div className="golden-path-entry" aria-busy={goldenPathBusy}>
+              <Button
+                size="large"
+                icon={<PlayCircleOutlined />}
+                loading={goldenPathBusy}
+                disabled={goldenPathBusy}
+                onClick={async () => {
+                  if (goldenPathLock.current) {
+                    return;
+                  }
+                  const requestProjectId = projectId;
+                  const currentProject = () =>
+                    mounted.current && activeProjectId.current === requestProjectId;
+                  goldenPathLock.current = true;
+                  setGoldenPathBusy(true);
+                  setGoldenPathError(null);
+                  try {
+                    let pending = pendingGoldenPath.current;
+                    if (!pending) {
+                      const bootstrap = await api.bootstrap(token, projectId, "agent_demo");
+                      const benchmarkVersionId = text(bootstrap.benchmarkVersionId);
+                      const targetVersionId = text(bootstrap.targetVersionId);
+                      if (!benchmarkVersionId || !targetVersionId) {
+                        throw new Error("确定性 Agent 示例缺少冻结版本标识");
+                      }
+                      if (!currentProject()) {
+                        return;
+                      }
+                      pending = {
+                        benchmarkVersionId,
+                        targetVersionId,
+                        idempotencyKey: idempotencyKey(),
+                      };
+                      pendingGoldenPath.current = pending;
+                    }
+                    if (!currentProject()) {
+                      return;
+                    }
+                    const created = await api.createRun(
+                      token,
+                      projectId,
+                      {
+                        name: "确定性 Agent Golden Path",
+                        benchmarkVersionId: pending.benchmarkVersionId,
+                        targetVersionId: pending.targetVersionId,
+                        maxConcurrency: 2,
+                        timeoutSeconds: 30,
+                        maxAttempts: 1,
+                        evaluatorMaxAttempts: 1,
+                        seed: 42,
+                      },
+                      pending.idempotencyKey,
+                    );
+                    if (!currentProject()) {
+                      return;
+                    }
+                    pendingGoldenPath.current = null;
+                    navigate(`/runs/${text(created.id)}?tab=agent`);
+                  } catch (caught) {
+                    if (!currentProject()) {
+                      return;
+                    }
+                    const presentation = errorPresentation(caught);
+                    setGoldenPathError(
+                      presentation.title === "请求失败"
+                        ? presentation.detail
+                        : `${presentation.title}：${presentation.detail}`,
+                    );
+                  } finally {
+                    if (currentProject()) {
+                      goldenPathLock.current = false;
+                      setGoldenPathBusy(false);
+                    }
+                  }
+                }}
+              >
+                运行确定性 Agent 示例
+              </Button>
+              <span className="golden-path-note">
+                DEMO / DETERMINISTIC_TEST_DOUBLE · 非真实模型 · 非公司黄金集
+              </span>
+              {goldenPathError ? (
+                <span className="golden-path-error" role="alert">
+                  {goldenPathError}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
       <div className="overview-board">
         <section className="panel overview-panel">
           <div className="panel-head">
-            <h2>评估能力</h2>
-            <span className="effect-badge">效果示意，不是本次评分</span>
-            <Button type="link" onClick={() => navigate("/reports")}>
-              报告
+            <h2>结果</h2>
+            <Button type="link" onClick={() => navigate("/runs")}>
+              全部测评
             </Button>
           </div>
-          <CapabilityCharts />
+          <div className="overview-pulse">
+            <PulseTile label="测评" value={String(pulse.total)} />
+            <PulseTile label="已完成" value={String(pulse.completed)} tone="good" />
+            <PulseTile label="需要关注" value={String(pulse.attention)} tone={pulse.attention > 0 ? "warn" : undefined} />
+            <PulseTile label="最近分数" value={pulse.latestScore === null ? "未评分" : formatMetric(pulse.latestScore)} tone={pulse.latestScore === null ? "empty" : undefined} />
+          </div>
+          {board.isLoading ? <p className="muted">正在读取</p> : null}
+          {board.error ? <p className="trace-status bad">测评没有读到</p> : null}
+          {board.isSuccess ? (
+            <CapabilityCharts
+              rows={rows}
+              statusCounts={board.data?.statusCounts}
+              laneCounts={board.data?.laneCounts}
+              hideLanes={Boolean(platform)}
+              onOpen={openRun}
+            />
+          ) : null}
         </section>
         <div className="overview-lower">
           <section className="panel overview-panel">
             <div className="panel-head">
-              <h2>数据集预览</h2>
-              <Button type="link" onClick={() => navigate("/datasets")}>
+              <h2>最近测评</h2>
+              <Button type="link" onClick={() => navigate("/runs")}>
                 全部
               </Button>
             </div>
-            {datasets.isLoading ? <p className="muted">正在读取</p> : null}
-            {datasets.error ? <p className="trace-status bad">数据集没有读到</p> : null}
-            <div
-              className="preview-board"
-              style={{ gridTemplateColumns: `repeat(${Math.max(previews.length, 1)}, minmax(0, 1fr))` }}
-            >
-              {previews.map((item) => (
-                <article key={item.key} className="preview-sheet">
-                  <header>
-                    <strong>{item.title}</strong>
-                    <span>{item.sample ? "预览示意" : [item.kind, item.count].filter(Boolean).join(" · ")}</span>
-                  </header>
-                  <div className="preview-page">
-                    <p>{item.snippet || (item.sample ? item.lines[0] : "还没有可预览的条目")}</p>
-                    {item.sample ? (
-                      <div className="preview-tags">
-                        {item.lines.slice(1).map((line) => (
-                          <em key={line}>{line}</em>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="preview-lines" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
+            {board.isLoading ? <p className="muted">正在读取</p> : null}
+            {board.error ? <p className="trace-status bad">测评没有读到</p> : null}
+            {board.isSuccess && rows.length === 0 ? <p className="muted">还没有测评。</p> : null}
+            {rows.length > 0 ? (
+              <div className="overview-runs">
+                {rows.slice(0, 8).map((row) => {
+                  const status = STATUS_LABEL[text(row.status)];
+                  const score = numberOrNull(row.averageScore);
+                  return (
+                    <button key={text(row.id)} type="button" className="overview-run" onClick={() => openRun(text(row.id))}>
+                      <span className="pipeline-code">{text(row.pipelineCode) || "—"}</span>
+                      <span className="overview-run-name">
+                        {text(row.canonicalName) || text(row.displayName) || text(row.name) || "未命名"}
+                      </span>
+                      <Tag color={status?.color}>{status?.label ?? text(row.status)}</Tag>
+                      <strong className={score === null ? "is-empty" : undefined}>{score === null ? "未评分" : formatMetric(score)}</strong>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </section>
           <section className="panel overview-panel">
             <div className="panel-head">
-              <h2>测评流程</h2>
-              <Button type="link" onClick={() => navigate("/traces")}>
-                完整轨迹
-              </Button>
+              <h2>{platform === "AGENT" ? "测评流程" : "评测方式"}</h2>
+              {platform === "AGENT" ? (
+                <Button type="link" onClick={() => navigate("/trace-records")}>
+                  Trace 记录
+                </Button>
+              ) : null}
             </div>
-            <p className="overview-kicker">{flow.name} · 流程示例，不是模型结果</p>
-            <ol className="process-map">
-              {flow.steps.map((step, index) => (
-                <li key={step.id}>
-                  <span>{index + 1}</span>
-                  <div>
-                    <strong>{step.name}</strong>
-                    <small>{step.summary}</small>
-                  </div>
-                  {step.confirmBefore ? <em className="flow-gate">确认</em> : null}
-                </li>
-              ))}
-            </ol>
+            {platform === "RAG" ? (
+              <>
+                <p className="overview-kicker">创建测评时选一种。没有公司测试集时，可以载入仓库里的未审核候选集，它不是黄金集。</p>
+                <ol className="process-map">
+                  <li>
+                    <span>1</span>
+                    <div>
+                      <strong>只评检索</strong>
+                      <small>看召回、精确率、MRR 和 nDCG。不评生成的回答。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <strong>只评生成</strong>
+                      <small>问题里已经带上上下文，只看回答。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <strong>检索加生成</strong>
+                      <small>先检索，再根据检索到的内容生成回答，两边都评。</small>
+                    </div>
+                  </li>
+                </ol>
+              </>
+            ) : platform === "LLM" ? (
+              <>
+                <p className="overview-kicker">只看最终回答。没有检索指标，也没有工具轨迹。</p>
+                <ol className="process-map">
+                  <li>
+                    <span>1</span>
+                    <div>
+                      <strong>准备问答</strong>
+                      <small>数据集里是问题和参考答案。参考答案不会发给被测系统。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <strong>调用被测模型</strong>
+                      <small>记录实际回答。失败和没采集到的字段分开写。</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <strong>对照打分</strong>
+                      <small>用这个项目正在使用的提示词和打分模型。没有分数不写成 0。</small>
+                    </div>
+                  </li>
+                </ol>
+              </>
+            ) : (
+              <>
+                <p className="overview-kicker">
+                  {platform === "AGENT"
+                    ? "样本、隔离执行和终态验证分开看，不把一段文字当成全部结果。"
+                    : "这个项目还没有设置评测类型。可从右上角切换已分类项目，或新建项目。"}
+                </p>
+                {platform === "AGENT" ? (
+                  <ol className="process-map">
+                    <li>
+                      <span>1</span>
+                      <div>
+                        <strong>准备样本</strong>
+                        <small>保存用户目标、初始环境、预期终态、工具和约束；参考轨迹只作补充。</small>
+                      </div>
+                    </li>
+                    <li>
+                      <span>2</span>
+                      <div>
+                        <strong>隔离执行</strong>
+                        <small>在隔离的 Mock 或测试环境里运行，记录回答、工具调用和步骤。</small>
+                      </div>
+                    </li>
+                    <li>
+                      <span>3</span>
+                      <div>
+                        <strong>验证终态</strong>
+                        <small>按业务终态、关键规则和必要目标评分；缺失证据不写成 0 分。</small>
+                      </div>
+                    </li>
+                  </ol>
+                ) : null}
+              </>
+            )}
           </section>
         </div>
       </div>
@@ -144,47 +340,11 @@ export function OverviewPage() {
   );
 }
 
-type PreviewCard = {
-  key: string;
-  title: string;
-  kind: string;
-  lines: string[];
-  sample: boolean;
-  snippet: string;
-  count: string;
-};
-
-async function loadPreviews(
-  token: string,
-  projectId: string,
-  rows: JsonRecord[],
-  signal: AbortSignal,
-): Promise<PreviewCard[]> {
-  const cards: PreviewCard[] = [];
-  for (const row of rows) {
-    const id = text(row.id);
-    let snippet = "";
-    let count = "";
-    try {
-      const versions = await api.listVersions(token, projectId, "datasets", id, signal);
-      const versionId = text(versions[0]?.id);
-      if (versionId) {
-        const page = await api.listCases(token, projectId, versionId, 1, signal);
-        snippet = text(asRecord(page.data[0]?.targetInput)?.query);
-        count = `${page.pagination.total} 条`;
-      }
-    } catch {
-      snippet = "";
-    }
-    cards.push({
-      key: id,
-      title: text(row.name) || "未命名数据集",
-      kind: categoryOf(text(row.kind)).label,
-      lines: [],
-      sample: false,
-      snippet,
-      count,
-    });
-  }
-  return cards;
+function PulseTile({ label, value, tone }: { label: string; value: string; tone?: "good" | "warn" | "empty" }) {
+  return (
+    <article className={tone ? `overview-tile ${tone}` : "overview-tile"}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </article>
+  );
 }

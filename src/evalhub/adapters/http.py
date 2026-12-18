@@ -47,9 +47,7 @@ def effective_allowed_hosts(
         raise ValueError("global host allowlist is empty")
     expanded = configured - allowed
     if expanded:
-        raise ValueError(
-            f"target allowed_hosts expands the global allowlist: {sorted(expanded)}"
-        )
+        raise ValueError(f"target allowed_hosts expands the global allowlist: {sorted(expanded)}")
     return configured or allowed
 
 
@@ -194,8 +192,18 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
     if mapping.get("citations"):
         output["citations"] = _get_path(payload, mapping["citations"])
     retrieval = None
-    if mapping.get("retrieval"):
+    if "retrieval" in mapping:
         try:
+            path = mapping["retrieval"]
+            if isinstance(path, dict):
+                path = path.get("items")
+            stages_only = (
+                isinstance(mapping["retrieval"], dict)
+                and "items" not in mapping["retrieval"]
+                and mapping["retrieval"].get("actualGenerationContexts")
+            )
+            if not stages_only and (not isinstance(path, str) or not path.strip()):
+                raise ValueError("Missing ranked retrieval items path")
             if isinstance(mapping["retrieval"], dict):
                 fields = mapping["retrieval"]
                 retrieval = RetrievalObservation(
@@ -218,19 +226,23 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
                     items=_retrieval_items(payload, mapping["retrieval"]),
                     top_k=config.get("top_k"),
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _target_error("HTTP_RETRIEVAL_MAPPING", str(exc))
+        except Exception:  # noqa: BLE001
+            return _target_error(
+                "HTTP_RETRIEVAL_MAPPING", "Invalid retrieval data or field mapping"
+            )
     tool_calls = []
+    tool_calls_collected = None
     tool_calls_path = mapping.get("toolCalls") or mapping.get("tool_calls")
     if tool_calls_path:
         try:
-            tool_calls = [
-                ToolCallRecord.model_validate(item)
-                for item in (_get_path(payload, tool_calls_path) or [])
-            ]
+            raw_calls = _optional_path(payload, tool_calls_path)
+            if raw_calls is not None:
+                if not isinstance(raw_calls, list):
+                    raise ValueError("tool calls must be an array")
+                tool_calls = [ToolCallRecord.model_validate(item) for item in raw_calls]
+                tool_calls_collected = True
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_TOOL_MAPPING", str(exc))
-    tool_calls_collected = True if tool_calls_path else None
     llm_calls = []
     if mapping.get("llmCalls"):
         try:
@@ -267,25 +279,29 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
             ]
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_MESSAGE_MAPPING", str(exc))
-    usage = Usage()
-    if mapping.get("usage"):
-        usage = Usage.model_validate(_get_path(payload, mapping["usage"]) or {})
-    if mapping.get("latencyMs"):
-        usage = usage.model_copy(
-            update={"latency_ms": int(_get_path(payload, mapping["latencyMs"]) or 0)}
-        )
+    try:
+        raw_usage = _optional_path(payload, mapping.get("usage"))
+        usage = Usage.model_validate({} if raw_usage is None else raw_usage)
+        latency = _optional_path(payload, mapping.get("latencyMs"))
+        if latency is not None:
+            usage = Usage.model_validate(
+                {**usage.model_dump(by_alias=False, exclude_unset=True), "latency_ms": latency}
+            )
+    except (TypeError, ValueError):
+        return _target_error("HTTP_USAGE_MAPPING", "invalid usage or latency")
     trace = None
     if mapping.get("trace"):
         try:
-            trace = Trace.model_validate(_get_path(payload, mapping["trace"]))
+            raw_trace = _optional_path(payload, mapping["trace"])
+            if raw_trace is not None:
+                trace = Trace.model_validate(raw_trace)
         except Exception as exc:  # noqa: BLE001
             return _target_error("HTTP_TRACE_MAPPING", str(exc))
     elif mapping.get("traceId"):
-        trace = Trace(
-            external_trace_id=str(_get_path(payload, mapping["traceId"])),
-            trace_schema="CUSTOM",
-        )
-    trace_collected = True if mapping.get("trace") or mapping.get("traceId") else None
+        trace_id = _optional_path(payload, mapping["traceId"])
+        if trace_id is not None and str(trace_id).strip():
+            trace = Trace(external_trace_id=str(trace_id), trace_schema="CUSTOM")
+    trace_collected = True if trace is not None else None
     try:
         initial_snapshot = _environment_snapshot(
             payload,
@@ -298,9 +314,7 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
     except (TypeError, ValueError) as exc:
         return _target_error("HTTP_ENVIRONMENT_MAPPING", str(exc))
     environment_collected = (
-        True
-        if mapping.get("environmentSnapshot") or mapping.get("initialEnvironmentSnapshot")
-        else None
+        True if terminal_snapshot is not None or initial_snapshot is not None else None
     )
     finish_reason = None
     if mapping.get("finishReason"):
@@ -336,7 +350,10 @@ def _map_response(payload: dict[str, Any], config: dict[str, Any]) -> TargetObse
 def _retrieval_items(payload: dict[str, Any], path: str | None) -> list[RetrievalItem]:
     if not path:
         return []
-    return [RetrievalItem.model_validate(item) for item in (_get_path(payload, path) or [])]
+    items = _get_path(payload, path)
+    if not isinstance(items, list):
+        raise ValueError("Mapped retrieval field must be an array")
+    return [RetrievalItem.model_validate(item) for item in items]
 
 
 def _environment_snapshot(
@@ -353,6 +370,13 @@ def _environment_snapshot(
     if not isinstance(value, dict):
         raise ValueError("environment snapshot mapping must resolve to an object")
     return EnvironmentSnapshot(state=value)
+
+
+def _optional_path(data: Any, path: str | None) -> Any:
+    try:
+        return _get_path(data, path) if path else None
+    except IndexError:
+        return None
 
 
 def _get_path(data: Any, path: str) -> Any:

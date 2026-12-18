@@ -49,7 +49,7 @@ export function contractFromCase(row: Record<string, unknown>): ContractSample {
 
 export function contractBlockers(contract: AgentContract, samples: ContractSample[]): string[] {
   if (samples.length === 0) {
-    return ["这个 Benchmark 还没有样本，看不出智能体的输入输出。"];
+    return ["这个评测方案还没有样本，看不出智能体的输入输出。"];
   }
   const problems: string[] = [];
   if (contract.input === "query" && samples.some((item) => !item.hasQuery)) {

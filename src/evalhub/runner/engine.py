@@ -185,7 +185,7 @@ class EvaluationRunner:
                         "environment_snapshot_collected": True,
                     }
                 )
-            if observation.tool_calls:
+            if observation.tool_calls and observation.tool_calls_collected is None:
                 observation = observation.model_copy(update={"tool_calls_collected": True})
             if observation.trace is not None:
                 observation = observation.model_copy(update={"trace_collected": True})
@@ -218,10 +218,7 @@ class EvaluationRunner:
                 self.repository.complete_claim(claim, final_trial)
                 return final_trial
 
-            if execution.status not in {
-                ExecutionStatus.SUCCEEDED,
-                ExecutionStatus.PARTIAL,
-            }:
+            if not is_scorable(execution):
                 final_trial = self._finalize_trial_from_execution(claim.trial, execution)
                 self.repository.complete_claim(claim, final_trial)
                 return final_trial
@@ -291,21 +288,27 @@ class EvaluationRunner:
         execution_result_id: str,
         evaluator_version_ids: list[str] | None = None,
         supersedes_batch_id: str | None = None,
+        judge_config_version_ids: list[str] | None = None,
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(run_id)
         execution = self.repository.get_execution(execution_result_id)
+        if not is_scorable(execution):
+            raise ValueError(f"执行失败（{execution.status.value}）的结果不能评分")
         trial = next(
             trial
             for trial in self.repository.list_trials(run.id)
             if trial.execution_result_id == execution.id
         )
-        return await self._evaluate_execution(
+        batch, results = await self._evaluate_execution(
             trial=trial,
             execution=execution,
             evaluator_version_ids=evaluator_version_ids,
             supersedes_batch_id=supersedes_batch_id,
             kind=EvaluationBatchKind.RESCORE,
+            judge_config_version_ids=judge_config_version_ids,
         )
+        self._adopt_latest_scores(trial)
+        return batch, results
 
     async def evaluate_existing_trial(
         self,
@@ -318,6 +321,11 @@ class EvaluationRunner:
         if trial.execution_result_id is None:
             raise ValueError("trial has no ExecutionResult to score")
         execution = self.repository.get_execution(trial.execution_result_id)
+        if not is_scorable(execution):
+            trial = self._finalize_trial_from_execution(trial, execution)
+            self.repository.save_trial(trial)
+            self.finalize_if_complete(run_id)
+            return trial
         existing = [
             batch
             for batch in self.repository.list_batches(execution.id)
@@ -380,18 +388,20 @@ class EvaluationRunner:
         supersedes_batch_id: str | None = None,
         kind: EvaluationBatchKind = EvaluationBatchKind.MAIN,
         existing_batch: EvaluationBatch | None = None,
+        judge_config_version_ids: list[str] | None = None,
     ) -> tuple[EvaluationBatch, list[EvaluationResult]]:
         run = self.repository.get_run(trial.run_id)
         benchmark = self.repository.get_benchmark(run.spec.benchmark_version_id)
         case = self._find_case(trial)
         selected_ids = list(dict.fromkeys(evaluator_version_ids or run.spec.evaluator_version_ids))
+        judge_ids = judge_config_version_ids or run.spec.judge_config_version_ids
         batch = existing_batch or EvaluationBatch(
             execution_result_id=execution.id,
             trial_id=trial.id,
             status=EvaluationBatchStatus.INCOMPLETE,
             kind=kind,
             evaluator_version_ids=selected_ids,
-            judge_config_version_ids=run.spec.judge_config_version_ids,
+            judge_config_version_ids=judge_ids,
             supersedes_batch_id=supersedes_batch_id,
         )
         if existing_batch is None:
@@ -423,7 +433,7 @@ class EvaluationRunner:
                         execution,
                         evaluator_id,
                         output,
-                        _judge_config_id_for_evaluator(evaluator, run),
+                        _judge_config_id_for_evaluator(evaluator, judge_ids),
                         None,
                     )
                 )
@@ -442,7 +452,7 @@ class EvaluationRunner:
                     execution,
                     evaluator_id,
                     output,
-                    _judge_config_id_for_evaluator(evaluator, run),
+                    _judge_config_id_for_evaluator(evaluator, judge_ids),
                     evaluation_attempt_id,
                 )
             )
@@ -499,7 +509,7 @@ class EvaluationRunner:
                         "usage": output.usage.model_copy(
                             update={
                                 "latency_ms": max(
-                                    output.usage.latency_ms,
+                                    output.usage.latency_ms or 0,
                                     int((time.monotonic() - started) * 1000),
                                 )
                             }
@@ -599,7 +609,24 @@ class EvaluationRunner:
         final.error = execution.error
         return final
 
-    def _finalize_run(self, run_id: str) -> EvaluationRun:
+    def _adopt_latest_scores(self, trial: Trial) -> None:
+        """A rescore writes a new batch. The trial and the run summary follow the newest score."""
+        if trial.execution_result_id is None:
+            return
+        from evalhub.aggregators.default import fold_metric_results
+
+        batches = [
+            batch
+            for batch in self.repository.list_batches(trial.execution_result_id)
+            if batch.status != EvaluationBatchStatus.CANCELLED
+        ]
+        grouped = {batch.id: self.repository.list_results(batch.id) for batch in batches}
+        _expected, latest = fold_metric_results(batches, grouped)
+        updated = trial.model_copy(update={"status": _trial_status_for_results(latest)})
+        self.repository.save_trial(updated)
+        self._save_summary(trial.run_id)
+
+    def _save_summary(self, run_id: str):
         run = self.repository.get_run(run_id)
         trials = self.repository.list_trials(run_id)
         executions = [
@@ -621,6 +648,11 @@ class EvaluationRunner:
             results=results,
         )
         self.repository.save_summary(summary)
+        return summary
+
+    def _finalize_run(self, run_id: str) -> EvaluationRun:
+        run = self.repository.get_run(run_id)
+        summary = self._save_summary(run_id)
         if run.status == RunStatus.CANCELLED:
             return run
         if summary.incomplete_count or summary.infrastructure_error_count:
@@ -684,14 +716,14 @@ def _apply_threshold_policy(
 
 def _judge_config_id_for_evaluator(
     evaluator: Evaluator,
-    run: EvaluationRun,
+    judge_config_version_ids: list[str],
 ) -> str | None:
     if (
         evaluator.name == "rubric_judge"
         or evaluator.name.startswith("ragas_")
         or evaluator.name.startswith("deepeval_")
     ):
-        return run.spec.judge_config_version_ids[0] if run.spec.judge_config_version_ids else None
+        return judge_config_version_ids[0] if judge_config_version_ids else None
     return evaluator.version.judge_config_version_id
 
 
@@ -705,6 +737,10 @@ def _empty_score(metric_key: str, reason: str):
         status=MetricStatus.NOT_APPLICABLE,
         reason=reason,
     )
+
+
+def is_scorable(execution: ExecutionResult) -> bool:
+    return execution.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.PARTIAL}
 
 
 def _trial_status_for_results(results: list[EvaluationResult]) -> TrialStatus:

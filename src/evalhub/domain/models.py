@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -334,7 +335,8 @@ class RagExpected(StrictModel):
 
 class CompletionCheck(StrictModel):
     path: str
-    equals: Any
+    equals: Any = None
+    present: bool = False
     mandatory: bool = True
     message: str | None = None
 
@@ -461,19 +463,25 @@ class TargetVersion(StrictModel):
 
     @model_validator(mode="after")
     def fill_hash(self) -> TargetVersion:
+        payload = {
+            "version": self.version,
+            "adapter_name": self.adapter_name,
+            "capabilities": sorted(item.value for item in self.capabilities),
+            "adapter_config": self.adapter_config,
+        }
+        expected = content_hash(payload)
+        if self.config_sha256 and self.config_sha256 != expected:
+            # Phase 4 catalog versions hashed with this initial implementation label.
+            historical = content_hash({**payload, "implementation_version": "evalhub-v1"})
+            if self.config_sha256 != historical:
+                raise ValueError("TargetVersion hash mismatch")
+            return self
         object.__setattr__(
             self,
             "config_sha256",
             verify_or_set_hash(
                 self.config_sha256,
-                content_hash(
-                    {
-                        "version": self.version,
-                        "adapter_name": self.adapter_name,
-                        "capabilities": sorted(item.value for item in self.capabilities),
-                        "adapter_config": self.adapter_config,
-                    }
-                ),
+                expected,
                 "TargetVersion",
             ),
         )
@@ -702,6 +710,12 @@ class RetrievalObservation(StrictModel):
     final_context_items: list[RetrievalItem] = Field(default_factory=list)
     actual_generation_contexts: list[str] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def unique_ranks(self) -> RetrievalObservation:
+        if len({item.rank for item in self.items}) != len(self.items):
+            raise ValueError("duplicate retrieval rank")
+        return self
+
 
 class ToolCallRecord(StrictModel):
     tool_call_id: str | None = None
@@ -770,11 +784,45 @@ class EnvironmentSnapshot(StrictModel):
         return self
 
 
+T = TypeVar("T", int, float)
+
+
+def observed_sum(values: Iterable[T | None]) -> T | None:
+    observed = [value for value in values if value is not None]
+    return sum(observed) if observed else None
+
+
 class Usage(StrictModel):
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
     cost: float | None = Field(default=None, ge=0)
-    latency_ms: int = Field(default=0, ge=0)
+    latency_ms: int | None = Field(default=None, ge=0)
+
+    @classmethod
+    def combine(cls, items: Iterable[Usage]) -> Usage:
+        rows = list(items)
+        return cls(
+            input_tokens=observed_sum(row.input_tokens for row in rows),
+            output_tokens=observed_sum(row.output_tokens for row in rows),
+            latency_ms=observed_sum(row.latency_ms for row in rows),
+            cost=observed_sum(row.cost for row in rows),
+        )
+
+    @classmethod
+    def from_storage(cls, payload: dict[str, Any]) -> Usage:
+        data = dict(payload)
+        version = data.pop("telemetryVersion", 1)
+        usage = cls.model_validate(data)
+        return usage.without_legacy_zeros() if version < 2 else usage
+
+    def without_legacy_zeros(self) -> Usage:
+        # Legacy writers filled absent counters with 0; cost already allowed null.
+        return Usage(
+            input_tokens=self.input_tokens or None,
+            output_tokens=self.output_tokens or None,
+            latency_ms=self.latency_ms or None,
+            cost=self.cost,
+        )
 
 
 class AgentStep(StrictModel):
@@ -852,13 +900,56 @@ class ExecutionResult(StrictModel):
     tool_calls_collected: bool | None = None
     trace_collected: bool | None = None
     environment_snapshot_collected: bool | None = None
-    result_schema_version: int = Field(default=2, ge=1)
+    evidence_coverage: dict[str, Any] | None = None
+    evidence_provenance: dict[str, Any] | None = None
+    result_schema_version: int = Field(default=3, ge=1)
     recorded_at: datetime = Field(default_factory=utc_now)
     content_sha256: str = ""
 
+    @property
+    def tool_call_count(self) -> int | None:
+        return len(self.tool_calls) if self.tool_calls_collected is True else None
+
+    @property
+    def observed_usage(self) -> Usage:
+        usage = self.usage
+        if not self.llm_calls:
+            return usage
+        calls = Usage.combine(call.usage for call in self.llm_calls)
+        return Usage(
+            input_tokens=(
+                usage.input_tokens if usage.input_tokens is not None else calls.input_tokens
+            ),
+            output_tokens=(
+                usage.output_tokens if usage.output_tokens is not None else calls.output_tokens
+            ),
+            cost=usage.cost if usage.cost is not None else calls.cost,
+            latency_ms=usage.latency_ms,
+        )
+
+    @model_validator(mode="before")
+    @classmethod
+    def identify_legacy(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and (data.get("contentSha256") or data.get("content_sha256"))
+            and not {"resultSchemaVersion", "result_schema_version"}.intersection(data)
+        ):
+            return {**data, "resultSchemaVersion": 1}
+        return data
+
     @model_validator(mode="after")
     def fill_hash(self) -> ExecutionResult:
-        payload = _execution_hash_payload(self.model_dump(mode="json", exclude={"content_sha256"}))
+        raw = self.model_dump(mode="json", exclude={"content_sha256"})
+        if self.result_schema_version < 3:
+            # Reconstruct the original serialized defaults for hash verification only.
+            for row in [raw, *raw["llmCalls"]]:
+                for key in ("inputTokens", "outputTokens", "latencyMs"):
+                    if row["usage"][key] is None:
+                        row["usage"][key] = 0
+        payload = _execution_hash_payload(raw)
+        if self.result_schema_version >= 3:
+            payload["resultSchemaVersion"] = self.result_schema_version
         object.__setattr__(
             self,
             "content_sha256",
@@ -868,6 +959,16 @@ class ExecutionResult(StrictModel):
                 "ExecutionResult",
             ),
         )
+        if self.result_schema_version < 3:
+            object.__setattr__(self, "usage", self.usage.without_legacy_zeros())
+            object.__setattr__(
+                self,
+                "llm_calls",
+                [
+                    call.model_copy(update={"usage": call.usage.without_legacy_zeros()})
+                    for call in self.llm_calls
+                ],
+            )
         return self
 
 
@@ -1059,12 +1160,31 @@ class RunSummary(StrictModel):
     evaluation_coverage: float | None = None
     infrastructure_error_rate: float | None = None
     judge_error_rate: float | None = None
-    total_input_tokens: int = 0
-    total_output_tokens: int = 0
+    telemetry_version: int = 2
+    total_input_tokens: int | None = None
+    total_output_tokens: int | None = None
     average_target_latency_ms: float | None = None
     p95_target_latency_ms: float | None = None
     stability: StabilityReport | None = None
     metrics: dict[str, MetricSummary] = Field(default_factory=dict)
+
+    @classmethod
+    def from_storage(cls, payload: dict[str, Any]) -> RunSummary:
+        summary = cls.model_validate(payload)
+        if summary.task_success_count + summary.task_failure_count == 0:
+            summary.end_to_end_task_success_rate = None
+        if "telemetryVersion" not in payload and "telemetry_version" not in payload:
+            summary.total_input_tokens = summary.total_input_tokens or None
+            summary.total_output_tokens = summary.total_output_tokens or None
+            for case in summary.stability.cases if summary.stability else []:
+                for distribution in (
+                    case.input_token_distribution,
+                    case.output_token_distribution,
+                    case.tool_call_count_distribution,
+                    case.latency_ms_distribution,
+                ):
+                    distribution.pop("0", None)
+        return summary
 
 
 class ComparabilityResult(StrictModel):
@@ -1114,6 +1234,10 @@ _EXECUTION_V2_NESTED_DEFAULT_FIELDS = {
     "parallelGroup",
 }
 _EXECUTION_HASH_IGNORED_FIELDS = {"resultSchemaVersion"}
+_EXECUTION_OPTIONAL_EVIDENCE_FIELDS = {
+    "evidenceCoverage",
+    "evidenceProvenance",
+}
 
 
 def _execution_hash_payload(value: Any) -> Any:
@@ -1139,15 +1263,18 @@ def _strip_execution_hash_defaults(
             for key, item in value.items()
             if key not in _EXECUTION_HASH_IGNORED_FIELDS
             if not (
-                (root and key in _EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS)
-                or (
-                    key in _EXECUTION_V2_NESTED_DEFAULT_FIELDS
-                    and (key != "toolCalls" or parent_key == "messages")
-                )
+                root
+                and key in _EXECUTION_OPTIONAL_EVIDENCE_FIELDS
+                and item is None
             )
-            or not (
-                key
-                in (_EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS | _EXECUTION_V2_NESTED_DEFAULT_FIELDS)
+            if not (
+                (
+                    (root and key in _EXECUTION_V2_TOP_LEVEL_DEFAULT_FIELDS)
+                    or (
+                        key in _EXECUTION_V2_NESTED_DEFAULT_FIELDS
+                        and (key != "toolCalls" or parent_key == "messages")
+                    )
+                )
                 and item in (None, "", [], {})
             )
         }

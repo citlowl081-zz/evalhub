@@ -4,10 +4,12 @@ export type ObservationRow = {
   id: string;
   parentId: string;
   type: string;
+  level: string;
   name: string;
   status: string;
   depth: number;
   durationMs: number | null;
+  offsetMs: number | null;
   left: number;
   width: number;
   input: unknown;
@@ -16,29 +18,40 @@ export type ObservationRow = {
 };
 
 export const OBSERVATION_LABEL: Record<string, string> = {
-  LLM: "模型",
-  TOOL: "工具",
-  RETRIEVER: "检索",
   AGENT: "Agent",
+  CHAIN: "阶段",
+  TOOL: "工具",
+  GENERATION: "模型",
+  EVENT: "事件",
+  SPAN: "请求",
+  RETRIEVER: "检索",
+  EVALUATOR: "评估",
+  EMBEDDING: "向量",
+  GUARDRAIL: "护栏",
+  LLM: "模型",
   DB: "数据库",
   HTTP: "HTTP",
   BASE: "步骤",
 };
 
+export const LEVEL_LABEL: Record<string, string> = {
+  DEBUG: "调试",
+  WARNING: "警告",
+  ERROR: "错误",
+};
+
+const KIND: Record<string, string> = {
+  LLM: "llm",
+  GENERATION: "llm",
+  TOOL: "tool",
+  RETRIEVER: "retriever",
+  AGENT: "agent",
+  CHAIN: "chain",
+  EVENT: "event",
+};
+
 export function observationKind(type: string): string {
-  if (type === "LLM") {
-    return "llm";
-  }
-  if (type === "TOOL") {
-    return "tool";
-  }
-  if (type === "RETRIEVER") {
-    return "retriever";
-  }
-  if (type === "AGENT") {
-    return "agent";
-  }
-  return "other";
+  return KIND[type] ?? "other";
 }
 
 export function formatDuration(ms: number | null): string {
@@ -62,7 +75,8 @@ export function layoutObservations(value: unknown): ObservationRow[] {
     return {
       id: text(row.id) || `observation-${index}`,
       parentId: text(row.parentId),
-      type: text(row.type) || "BASE",
+      type: text(row.observationType) || text(row.type) || "BASE",
+      level: text(row.level) || (text(row.status) === "ERROR" ? "ERROR" : "DEFAULT"),
       name: text(row.name) || "未命名观测",
       status: text(row.status) || "OK",
       durationMs: typeof row.durationMs === "number" ? row.durationMs : null,
@@ -94,11 +108,15 @@ export function layoutObservations(value: unknown): ObservationRow[] {
   for (const row of parsed) {
     depth(row.id, new Set());
   }
+  const starts = parsed.flatMap((row) => (row.start === null ? [] : [row.start]));
+  const origin = starts.length > 0 ? Math.min(...starts) : null;
 
-  return placeBars(parsed).map((row) => ({
+  return placeBars(treeOrder(parsed, ids)).map((row) => ({
+    offsetMs: origin === null || row.start === null ? null : row.start - origin,
     id: row.id,
     parentId: row.parentId,
     type: row.type,
+    level: row.level,
     name: row.name,
     status: row.status,
     depth: depthOf.get(row.id) ?? 0,
@@ -109,6 +127,34 @@ export function layoutObservations(value: unknown): ObservationRow[] {
     output: row.output,
     metadata: row.metadata,
   }));
+}
+
+function treeOrder<T extends { id: string; parentId: string; start: number | null }>(
+  rows: T[],
+  ids: Set<string>,
+): T[] {
+  const children = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = row.parentId && ids.has(row.parentId) && row.parentId !== row.id ? row.parentId : "";
+    children.set(key, [...(children.get(key) ?? []), row]);
+  }
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+  const visit = (key: string) => {
+    const siblings = [...(children.get(key) ?? [])].sort(
+      (a, b) => (a.start ?? Number.MAX_SAFE_INTEGER) - (b.start ?? Number.MAX_SAFE_INTEGER),
+    );
+    for (const row of siblings) {
+      if (seen.has(row.id)) {
+        continue;
+      }
+      seen.add(row.id);
+      ordered.push(row);
+      visit(row.id);
+    }
+  };
+  visit("");
+  return [...ordered, ...rows.filter((row) => !seen.has(row.id))];
 }
 
 function placeBars<T extends { start: number | null; durationMs: number | null }>(
